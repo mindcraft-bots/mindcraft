@@ -1266,10 +1266,14 @@ export async function giveToPlayer(bot, itemType, username, num=1) {
     return false;
 }
 
-async function swimToSurface(bot, max_seconds=20) {
+export async function swimToSurface(bot, max_seconds=20) {
     /**
-     * Swim up until the bot's head is out of the water. The pathfinder can't plan a path that starts deep under water.
+     * Swim straight up until your head is out of the water, to breathe.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {number} max_seconds, how long to keep trying. Defaults to 20.
      * @returns {Promise<boolean>} true if the bot's head is above water.
+     * @example
+     * await skills.swimToSurface(bot);
      **/
     const headInWater = () => bot.blockAt(bot.entity.position.offset(0, 1.62, 0))?.name === 'water';
     if (!headInWater()) return true;
@@ -1433,18 +1437,34 @@ export async function goToGoal(bot, goal) {
 
     // whatever the reason, a bot that has neither moved nor dug for this long is not going to arrive.
     // this also catches the cases where the pathfinder goes quiet and never reports being stuck.
+    // progress is getting somewhere, finishing a dig, or placing or picking up a block. jumping on the spot is not,
+    // and neither is the pathfinder saying it is mining or building, since it can say so forever.
     const max_stalled_ms = 30000;
+    const max_dig_ms = 60000; // one block can take a while, obsidian under water for example
+    const itemCount = () => bot.inventory.items().reduce((sum, item) => sum + item.count, 0);
     let last_progress = Date.now();
     let last_pos = bot.entity.position.clone();
+    let last_item_count = itemCount();
+    let dig_block = null;
+    let dig_start = 0;
+    const onDigCompleted = () => { last_progress = Date.now(); };
+    bot.on('diggingCompleted', onDigCompleted);
     const stallInterval = setInterval(() => {
-        const working = bot.targetDigBlock || bot.pathfinder.isMining() || bot.pathfinder.isBuilding();
-        if (working || bot.entity.position.distanceTo(last_pos) > 0.5) {
-            last_progress = Date.now();
-            last_pos = bot.entity.position.clone();
+        const now = Date.now();
+        const digging = bot.targetDigBlock?.position.toString() ?? null;
+        if (digging !== dig_block) {
+            dig_block = digging;
+            dig_start = now;
         }
-        else if (Date.now() - last_progress > max_stalled_ms && !goal.isEnd(bot.entity.position.floored())) {
+        const item_count = itemCount();
+        if ((digging && now - dig_start < max_dig_ms) || item_count !== last_item_count || bot.entity.position.distanceTo(last_pos) > 2) {
+            last_progress = now;
+            last_pos = bot.entity.position.clone();
+            last_item_count = item_count;
+        }
+        else if (now - last_progress > max_stalled_ms && !goal.isEnd(bot.entity.position.floored())) {
             stuck_error = new Error(`Stopped making progress at ${bot.entity.position.floored()}`);
-            last_progress = Date.now();
+            last_progress = now;
             bot.pathfinder.setGoal(null);
         }
     }, 1000);
@@ -1467,6 +1487,7 @@ export async function goToGoal(bot, goal) {
     } finally {
         clearInterval(doorCheckInterval);
         clearInterval(stallInterval);
+        bot.removeListener('diggingCompleted', onDigCompleted);
         bot.removeListener('path_reset', onPathReset);
     }
 }
@@ -2342,7 +2363,18 @@ export async function digDown(bot, distance = 10) {
      **/
 
     let start_block_pos = bot.blockAt(bot.entity.position).position;
+    const inWater = () => [0, 1].some(dy => bot.blockAt(bot.entity.position.offset(0, dy, 0))?.name === 'water');
+    if (inWater()) {
+        log(bot, `Cannot dig down while standing in water, the shaft would flood. Move to dry ground first.`);
+        return false;
+    }
     for (let i = 1; i <= distance; i++) {
+        // water from above or the side follows the bot down
+        if (inWater()) {
+            log(bot, `Dug down ${i-1} blocks, then water flowed into the shaft. Swimming back up.`);
+            await swimToSurface(bot);
+            return false;
+        }
         const targetBlock = bot.blockAt(start_block_pos.offset(0, -i, 0));
         let belowBlock = bot.blockAt(start_block_pos.offset(0, -i-1, 0));
 

@@ -35,7 +35,14 @@ const modes_list = [
             let blockAbove = bot.blockAt(bot.entity.position.offset(0, 1, 0));
             if (!block) block = {name: 'air'}; // hacky fix when blocks are not loaded
             if (!blockAbove) blockAbove = {name: 'air'};
-            if (blockAbove.name === 'water') {
+            if (blockAbove.name === 'water' && bot.oxygenLevel !== undefined && bot.oxygenLevel < 8) {
+                // whatever the current action is doing under water, it is about to drown the bot
+                say(agent, 'I\'m running out of air!');
+                execute(this, agent, async () => {
+                    await skills.swimToSurface(bot);
+                });
+            }
+            else if (blockAbove.name === 'water') {
                 // does not call execute so does not interrupt other actions
                 if (!bot.pathfinder.goal) {
                     bot.setControlState('jump', true);

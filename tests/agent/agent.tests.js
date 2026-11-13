@@ -283,6 +283,26 @@ export const tests = [
         }
     },
     {
+        name: 'comes up for air when an action keeps it under water',
+        gamemode: 'survival',
+        modes: ['self_preservation'],
+        rules: () => [
+            { match: 'hold your breath', respond: '!newAction("Sit on the bottom of the pool.")' },
+            // the mode makes an idle bot float, so the action has to keep undoing that to stay down
+            { match: 'Code generation started', respond: code(`const sink = () => bot.setControlState('jump', false);\nbot.on('physicsTick', sink);\ntry {\n    for (let i = 0; i < 600; i++) {\n        await skills.wait(bot, 100);\n    }\n} finally {\n    bot.removeListener('physicsTick', sink);\n}`) },
+        ],
+        run: async ({ agent, fill, teleport, at }) => {
+            await fill(4, 0, 4, 10, 5, 10, 'stone');
+            await fill(5, 1, 5, 9, 5, 9, 'water');
+            await teleport(7, 1, 7, agent.name);
+            agent.say('hold your breath');
+            await agent.expectOutput(/running out of air/, 40000);
+            // it should be back at the surface well before it would have drowned
+            await waitFor(() => agent.state.gameplay.position.y >= at(7, 4, 7).y, 15000, 'the agent to reach the surface');
+            assert.ok(agent.state.gameplay.health >= 16, `health dropped to ${agent.state.gameplay.health}`);
+        }
+    },
+    {
         name: 'walks through a closed door to a goal inside a hut',
         gamemode: 'survival',
         run: async ({ agent, fill, at }) => {

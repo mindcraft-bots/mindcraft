@@ -1,5 +1,5 @@
 diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflayer-pathfinder/index.js
-index b38bd30..2ca8205 100644
+index b38bd30..6a0707a 100644
 --- a/node_modules/mineflayer-pathfinder/index.js
 +++ b/node_modules/mineflayer-pathfinder/index.js
 @@ -14,6 +14,7 @@ const interactableBlocks = require('./lib/interactable.json')
@@ -10,7 +10,15 @@ index b38bd30..2ca8205 100644
    const ladderId = bot.registry.blocksByName.ladder.id
    const vineId = bot.registry.blocksByName.vine.id
    let stateMovements = new Movements(bot)
-@@ -61,6 +62,10 @@ function inject (bot) {
+@@ -26,6 +27,7 @@ function inject (bot) {
+   let digging = false
+   let placing = false
+   let placingBlock = null
++  let placingStart = 0
+   let lastNodeTime = performance.now()
+   let returningPos = null
+   let stopPathing = false
+@@ -61,6 +63,10 @@ function inject (bot) {
    }
  
    bot.pathfinder.getPathTo = (movements, goal, timeout) => {
@@ -21,7 +29,7 @@ index b38bd30..2ca8205 100644
      const generator = bot.pathfinder.getPathFromTo(movements, bot.entity.position, goal, { timeout })
      const { value: { result, astarContext: context } } = generator.next()
      astarContext = context
-@@ -170,6 +175,16 @@ function inject (bot) {
+@@ -170,6 +176,16 @@ function inject (bot) {
        const curPoint = path[i]
        if (curPoint.toBreak.length > 0 || curPoint.toPlace.length > 0) break
        const b = bot.blockAt(new Vec3(curPoint.x, curPoint.y, curPoint.z))
@@ -38,7 +46,81 @@ index b38bd30..2ca8205 100644
        if (b && (b.type === waterType || ((b.type === ladderId || b.type === vineId) && i + 1 < path.length && path[i + 1].y < curPoint.y))) {
          curPoint.x = Math.floor(curPoint.x) + 0.5
          curPoint.y = Math.floor(curPoint.y)
-@@ -524,6 +539,9 @@ function inject (bot) {
+@@ -204,6 +220,19 @@ function inject (bot) {
+     return newPath
+   }
+ 
++  function distanceSquaredToSegment (pos, a, b) {
++    const abx = b.x - a.x
++    const aby = b.y - a.y
++    const abz = b.z - a.z
++    const length = abx * abx + aby * aby + abz * abz
++    let t = length === 0 ? 0 : ((pos.x - a.x) * abx + (pos.y - a.y) * aby + (pos.z - a.z) * abz) / length
++    t = Math.max(0, Math.min(1, t))
++    const dx = pos.x - (a.x + abx * t)
++    const dy = pos.y - (a.y + aby * t)
++    const dz = pos.z - (a.z + abz * t)
++    return dx * dx + dy * dy + dz * dz
++  }
++
+   function pathFromPlayer (path) {
+     if (path.length === 0) return
+     let minI = 0
+@@ -226,9 +255,16 @@ function inject (bot) {
+     const reached = Math.abs(dx) <= 0.35 && Math.abs(dz) <= 0.35 && Math.abs(dy) < 1
+     if (minI + 1 < path.length && n1.toBreak.length === 0 && n1.toPlace.length === 0) {
+       const n2 = path[minI + 1]
+-      const d2 = bot.entity.position.distanceSquared(n2)
+-      const d12 = n1.distanceSquared(n2)
+-      minI += d12 > d2 || reached ? 1 : 0
++      // Being nearer to n2 than n1 is does not mean the bot is past n1. When the path doubles back,
++      // as it does climbing out of a hole, the stretch after n1 runs right over the bot's head, and
++      // skipping n1 leaves a path the bot can't follow. So the bot is past n1 only if it got there,
++      // or if it is standing nearer to the stretch after n1 than to the one leading up to it.
++      let passed = reached
++      if (!passed && minI > 0 && bot.entity.onGround) {
++        const pos = bot.entity.position
++        passed = distanceSquaredToSegment(pos, n1, n2) < distanceSquaredToSegment(pos, path[minI - 1], n1)
++      }
++      minI += passed ? 1 : 0
+     }
+ 
+     path.splice(0, minI)
+@@ -444,8 +480,16 @@ function inject (bot) {
+       results.path = postProcessPath(results.path)
+       pathFromPlayer(results.path)
+       bot.emit('path_update', results)
++      const previousNode = path[0]
+       path = results.path
+       astartTimedout = results.status === 'partial'
++      // A placement that was started for a node of the old path means nothing on the new one.
++      // Left alone, the bot would keep jumping to place a block it can no longer reach.
++      if (placing && path[0] !== previousNode) {
++        placing = false
++        bot.setControlState('jump', false)
++        bot.setControlState('sneak', false)
++      }
+     }
+ 
+     if (bot.pathfinder.LOSWhenPlacingBlocks && returningPos) {
+@@ -514,9 +558,16 @@ function inject (bot) {
+     if (placing || nextPoint.toPlace.length > 0) {
+       if (!placing) {
+         placing = true
++        placingStart = performance.now()
+         placingBlock = nextPoint.toPlace.shift()
+         fullStop()
+       }
++      // Everything below returns early, so without this a placement that can't be made,
++      // for lack of height or of the item, would never be noticed.
++      if (performance.now() - placingStart > 8000) {
++        resetPath('stuck')
++        return
++      }
+ 
+       // Open gates or doors
+       if (placingBlock?.useOne) {
+@@ -524,6 +575,9 @@ function inject (bot) {
          bot.activateBlock(bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z))).then(() => {
            lockUseBlock.release()
            placingBlock = nextPoint.toPlace.shift()
@@ -48,7 +130,7 @@ index b38bd30..2ca8205 100644
          }, err => {
            console.error(err)
            lockUseBlock.release()
-@@ -550,6 +568,7 @@ function inject (bot) {
+@@ -550,6 +604,7 @@ function inject (bot) {
              lockEquipItem.release()
              const refBlock = bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z), false)
              if (!lockPlaceBlock.tryAcquire()) return
@@ -56,7 +138,7 @@ index b38bd30..2ca8205 100644
              if (interactableBlocks.includes(refBlock.name)) {
                bot.setControlState('sneak', true)
              }
-@@ -557,6 +576,7 @@ function inject (bot) {
+@@ -557,6 +612,7 @@ function inject (bot) {
                .then(function () {
                  // Dont release Sneak if the block placement was not successful
                  bot.setControlState('sneak', false)
@@ -64,7 +146,7 @@ index b38bd30..2ca8205 100644
                  if (bot.pathfinder.LOSWhenPlacingBlocks && placingBlock.returnPos) returningPos = placingBlock.returnPos.clone()
                })
                .catch(_ignoreError => {
-@@ -576,7 +596,7 @@ function inject (bot) {
+@@ -576,7 +632,7 @@ function inject (bot) {
      let dx = nextPoint.x - p.x
      const dy = nextPoint.y - p.y
      let dz = nextPoint.z - p.z
@@ -73,7 +155,7 @@ index b38bd30..2ca8205 100644
        // arrived at next point
        lastNodeTime = performance.now()
        if (stopPathing) {
-@@ -611,6 +631,9 @@ function inject (bot) {
+@@ -611,6 +667,9 @@ function inject (bot) {
      if (bot.entity.isInWater) {
        bot.setControlState('jump', true)
        bot.setControlState('sprint', false)

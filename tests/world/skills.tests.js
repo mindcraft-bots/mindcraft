@@ -284,6 +284,28 @@ export const tests = [
         }
     },
     {
+        name: 'goToPosition follows a path that doubles back while it is still being worked out, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode }) => {
+            // the way out of this pit is a step up on one side and then a jump back across to the other.
+            // with so little time to think per tick the search always takes several ticks, as it does for
+            // far away goals, and the bot starts moving on the partial path in the meantime
+            await fill(4, 0, 4, 10, 3, 10, 'dirt');
+            await fill(7, 1, 7, 7, 3, 7, 'air');
+            await fill(8, 2, 7, 8, 3, 7, 'air');
+            await fill(6, 3, 7, 6, 3, 7, 'air');
+            await teleport(7, 1, 7);
+            await gamemode('survival');
+            const tick_timeout = bot.pathfinder.tickTimeout;
+            bot.pathfinder.tickTimeout = 1;
+            try {
+                const goal = at(1, 0, 1);
+                assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+            } finally {
+                bot.pathfinder.tickTimeout = tick_timeout;
+            }
+        }
+    },
+    {
         name: 'goToPosition digs itself out when buried in gravel, in survival',
         run: async ({ bot, at, fill, teleport, gamemode }) => {
             // a column of gravel comes down on the bot, as happens when mining under it
@@ -330,6 +352,19 @@ export const tests = [
             assert.ok(bot.vehicle, 'the bot did not get into the boat');
             const goal = at(1, 0, 1);
             assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+        }
+    },
+    {
+        name: 'digDown refuses to dig a shaft while standing in water, in survival',
+        run: async ({ bot, fill, teleport, gamemode, give, block }) => {
+            await fill(4, 0, 4, 10, 2, 10, 'stone');
+            await fill(5, 2, 5, 9, 2, 9, 'water');
+            await teleport(7, 2, 7);
+            await gamemode('survival');
+            await give('stone_pickaxe');
+            assert.equal(await skills.digDown(bot, 2), false);
+            assert.match(bot.output, /standing in water/);
+            assert.equal(block(7, 1, 7).name, 'stone');
         }
     },
     {
