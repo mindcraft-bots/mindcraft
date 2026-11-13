@@ -548,12 +548,21 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
     // Blocks to ignore safety for, usually next to lava/water
     const unsafeBlocks = ['obsidian'];
 
-    for (let i=0; i<num; i++) {
+    // a block that can't be collected is tried once more, then skipped, so one bad block doesn't use up the whole request
+    const max_failures = Math.max(5, num);
+    const failures_at = {};
+    let failures = 0;
+
+    while (collected < num && failures < max_failures) {
         let blocks = world.getNearestBlocksWhere(bot, block => {
             if (!blocktypes.includes(block.name)) {
                 return false;
             }
-            if (exclude) {
+            // the search first asks about each kind of block without a position, then about each block
+            if (block.position && failures_at[block.position.toString()] >= 2) {
+                return false;
+            }
+            if (exclude && block.position) {
                 for (let position of exclude) {
                     if (block.position.x === position.x && block.position.y === position.y && block.position.z === position.z) {
                         return false;
@@ -607,6 +616,10 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             }
             if (success)
                 collected++;
+            else {
+                failures++;
+                failures_at[block.position.toString()] = (failures_at[block.position.toString()] || 0) + 1;
+            }
             await autoLight(bot);
         }
         catch (err) {
@@ -614,8 +627,24 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
                 log(bot, `Failed to collect ${blockType}: Inventory full, no place to deposit.`);
                 break;
             }
+            else if (!isLiquid && bot.blockAt(block.position)?.name !== block.name) {
+                // the block was mined and the error came afterwards, usually from walking to the dropped item
+                collected++;
+                try {
+                    await pickupNearbyItems(bot);
+                } catch (pickup_err) {
+                    log(bot, `Mined ${blockType} at ${block.position} but could not reach what it dropped.`);
+                }
+                if (bot.interrupt_code)
+                    break;
+                continue;
+            }
             else {
-                log(bot, `Failed to collect ${blockType}: ${err}.`);
+                log(bot, `Failed to collect ${blockType} at ${block.position}: ${err}.`);
+                failures++;
+                failures_at[block.position.toString()] = (failures_at[block.position.toString()] || 0) + 1;
+                if (bot.interrupt_code)
+                    break;
                 continue;
             }
         }

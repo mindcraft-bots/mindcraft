@@ -1,18 +1,19 @@
 // Runs the ability tests in a live Minecraft world. No model or API key is needed.
 // Open a world to LAN with cheats on, at the host and port in settings.js, then run:
 //
-//   node tests/world/run.js [--filter text] [--at x,y,z] [--name skill_tester] [--port 55916]
+//   node tests/world/run.js [--filter text] [--at x,z] [--y 200] [--name skill_tester] [--port 55916]
 //
-// The bot builds inside an empty patch of flat ground that it finds near itself, and clears it again afterwards.
+// The bot builds a platform in the air, by default above where it joins, tests on it and removes it afterwards.
 
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
-import { connect, findSite, makeContext, sleep, SITE_SIZE } from './harness.js';
+import { connect, buildSite, removeSite, makeContext, sleep } from './harness.js';
 import { tests } from './skills.tests.js';
 
 const argv = yargs(hideBin(process.argv))
     .option('filter', { type: 'string', describe: 'Only run tests whose name contains this text' })
-    .option('at', { type: 'string', describe: 'Teleport the bot to x,y,z before looking for a place to build' })
+    .option('at', { type: 'string', describe: 'Build the test platform above x,z instead of above the bot' })
+    .option('y', { type: 'number', describe: 'Height of the test platform, 200 by default' })
     .option('name', { type: 'string', default: 'skill_tester', describe: 'Username of the test bot' })
     .option('host', { type: 'string', describe: 'Overrides the host in settings.js' })
     .option('port', { type: 'number', describe: 'Overrides the port in settings.js' })
@@ -21,15 +22,13 @@ const argv = yargs(hideBin(process.argv))
 const TEST_TIMEOUT = 90000;
 
 let bot;
+let site;
+let exit_code = 1;
 try {
     bot = await connect(argv);
-    if (argv.at) {
-        bot.chat(`/tp @s ${argv.at.split(',').join(' ')}`);
-        await sleep(1500);
-    }
-    const site = await findSite(bot);
+    site = await buildSite(bot, argv);
     const context = makeContext(bot, site);
-    console.log(`Testing at (${site.x}, ${site.y}, ${site.z}), in a ${SITE_SIZE}x${SITE_SIZE} area.\n`);
+    console.log(`Testing on a platform at (${site.x}, ${site.y}, ${site.z}).\n`);
 
     const selected = tests.filter(test => !argv.filter || test.name.toLowerCase().includes(argv.filter.toLowerCase()));
     const failures = [];
@@ -46,7 +45,7 @@ try {
         } catch (err) {
             // stop whatever the skill was still doing before the next test starts
             bot.interrupt_code = true;
-            bot.pathfinder.stop();
+            bot.pathfinder.setGoal(null);
             await sleep(500);
             failures.push(test.name);
             console.log(`  FAIL  ${test.name}`);
@@ -56,14 +55,13 @@ try {
             clearTimeout(timer);
         }
     }
-    await context.reset();
 
     console.log(`\n${selected.length - failures.length} of ${selected.length} passed.`);
-    bot.quit();
-    await sleep(500);
-    process.exit(failures.length > 0 ? 1 : 0);
+    exit_code = failures.length > 0 ? 1 : 0;
 } catch (err) {
     console.error(err.message);
-    if (bot) bot.quit();
-    process.exit(1);
 }
+if (bot && site) await removeSite(bot, site).catch(() => {});
+if (bot) bot.quit();
+await sleep(500);
+process.exit(exit_code);

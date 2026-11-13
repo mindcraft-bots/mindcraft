@@ -233,12 +233,15 @@ Some of the node modules that we depend on have bugs in them. To add a patch, ch
 
 ## Testing
 
-There are two kinds of tests, and neither needs a model or an API key.
+There are three kinds of tests, and none of them needs a model or an API key.
 
 - `npm test` runs the unit tests in `tests/unit`. They cover logic that does not need a Minecraft world, like command parsing and how generated code is prepared for execution.
-- `npm run test:world` runs the ability tests in `tests/world` against a live world. Open a world to LAN with cheats enabled, on the host and port in `settings.js`. A bot named `skill_tester` joins, finds an empty patch of flat ground, calls skills like `placeBlock` directly, checks the blocks, and clears up after itself. Use `--filter text` to run some of the tests and `--at x,y,z` to choose where it builds.
+- `npm run test:world` runs the ability tests in `tests/world`. A bot named `skill_tester` joins the world and calls skills like `placeBlock` and `collectBlock` directly, then checks the blocks and its inventory.
+- `npm run test:agent` runs the agent tests in `tests/agent`. They start a real agent process through `main.js`, with the scripted `mock` model in place of a language model, and talk to it through the MindServer. This covers what the other two can't: commands, the conversation loop, and writing and running code.
 
-To add a world test, add an entry to `tests/world/skills.tests.js`. Each test gets an empty site and helpers that use coordinates relative to its corner.
+The last two need a world open to LAN with cheats enabled, on the host and port in `settings.js`. They work on a platform that the test bot builds high in the air and removes afterwards, so the terrain is left alone. Use `--filter text` to run some of the tests, and `--at x,z` or `--y` to move the platform.
+
+To add a test, add an entry to `tests/world/skills.tests.js` or `tests/agent/agent.tests.js`. Each test gets an empty site and helpers that use coordinates relative to its corner. An agent test can also give rules for what the mock model answers, see `src/models/mock.js`.
 
 To message a running agent from the terminal, use `node tests/talk.js <agent> "<message>"`. A message that contains a command, like `!stats`, runs that command directly without the model, which is handy for trying out commands.
 

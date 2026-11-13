@@ -139,6 +139,41 @@ export const tests = [
         }
     },
     {
+        name: 'collectBlock in survival collects a stack of logs',
+        run: async ({ bot, fill, teleport, gamemode, count }) => {
+            await fill(5, 0, 5, 5, 3, 5, 'oak_log');
+            await teleport(2, 0, 5);
+            await gamemode('survival');
+            assert.equal(await skills.collectBlock(bot, 'oak_log', 4), true, bot.output);
+            assert.equal(count('oak_log'), 4, bot.output);
+        }
+    },
+    {
+        name: 'collectBlock in survival refuses a block it has no tool for',
+        run: async ({ bot, fill, teleport, gamemode, block }) => {
+            await fill(5, 0, 5, 5, 0, 5, 'iron_ore');
+            await teleport(3, 0, 5);
+            await gamemode('survival');
+            assert.equal(await skills.collectBlock(bot, 'iron_ore', 1), false);
+            assert.match(bot.output, /Don't have right tools/);
+            assert.equal(block(5, 0, 5).name, 'iron_ore');
+        }
+    },
+    {
+        name: 'craftRecipe in survival crafts planks, then a table, then a pickaxe on it',
+        run: async ({ bot, teleport, gamemode, give, count }) => {
+            await teleport(3, 0, 3);
+            await gamemode('survival');
+            await give('oak_log', 3);
+            assert.equal(await skills.craftRecipe(bot, 'oak_planks', 3), true, bot.output);
+            assert.equal(count('oak_planks'), 12);
+            assert.equal(await skills.craftRecipe(bot, 'stick', 1), true, bot.output);
+            assert.equal(await skills.craftRecipe(bot, 'crafting_table', 1), true, bot.output);
+            assert.equal(await skills.craftRecipe(bot, 'wooden_pickaxe', 1), true, bot.output);
+            assert.equal(count('wooden_pickaxe'), 1, bot.output);
+        }
+    },
+    {
         name: 'goToPosition walks across the site',
         run: async ({ bot, at, teleport }) => {
             await teleport(0, 0, 0);

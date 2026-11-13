@@ -181,7 +181,9 @@ export class Agent {
 
         this.bot.on('whisper', respondFunc);
         
-        this.bot.on('chat', (username, message) => {
+        this.bot.on('chat', (username, message, translate) => {
+            // the output of another player's command, like "[steve: Set the time to 1000]", looks like chat from them
+            if (translate === 'chat.type.admin') return;
             if (serverProxy.getNumOtherAgents() > 0) return;
             // only respond to open chat messages when there are no other agents
             respondFunc(username, message);

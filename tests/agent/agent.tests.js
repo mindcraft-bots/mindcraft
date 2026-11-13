@@ -1,0 +1,252 @@
+// Tests of a whole agent process driven by the mock model. Each test may give rules for what the model says,
+// which only apply to that test. The agent starts each test at site position (2, 0, 2) with an empty inventory
+// and an empty chat history. Coordinates are relative to the corner of the test site, as in the world tests.
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'fs';
+import { sleep } from '../world/harness.js';
+
+const code = (source) => '```\n' + source + '\n```';
+const xyz = (pos) => `${pos.x}, ${pos.y}, ${pos.z}`;
+
+export const tests = [
+    {
+        name: 'runs a direct command without the model',
+        run: async ({ agent }) => {
+            agent.command('!stats');
+            const stats = await agent.expectOutput(/STATS/);
+            assert.match(stats, /Gamemode: creative/);
+        }
+    },
+    {
+        name: 'says what the model answers',
+        rules: () => [{ match: 'ping', respond: 'pong from the mock' }],
+        run: async ({ agent }) => {
+            agent.say('ping');
+            await agent.expectOutput(/pong from the mock/);
+        }
+    },
+    {
+        name: 'runs a command for the model and gives it the result',
+        rules: () => [
+            { match: 'what are you carrying', respond: 'Let me look. !inventory' },
+            { match: 'INVENTORY', respond: 'I looked at my inventory.' },
+        ],
+        run: async ({ agent }) => {
+            agent.say('what are you carrying?');
+            await agent.expectOutput(/I looked at my inventory/);
+        }
+    },
+    {
+        name: 'tells the model when a command does not exist',
+        rules: () => [
+            { match: 'do a flip', respond: 'Sure! !doAFlip' },
+            { match: 'does not exist', respond: 'I can not do that.' },
+        ],
+        run: async ({ agent }) => {
+            agent.say('do a flip');
+            await agent.expectOutput(/I can not do that/);
+        }
+    },
+    {
+        name: 'tells the model when a command has bad arguments',
+        rules: () => [
+            { match: 'come over', respond: '!goToCoordinates(1, 2)' },
+            { match: 'given 2 args, but requires 4', respond: 'I got the arguments wrong.' },
+        ],
+        run: async ({ agent }) => {
+            agent.say('come over');
+            await agent.expectOutput(/I got the arguments wrong/);
+        }
+    },
+    {
+        name: 'does not take the output of another player\'s command for chat',
+        rules: () => [{ match: 'Set the weather', respond: 'Thanks for telling me about the weather.' }],
+        run: async ({ agent, command, readLog }) => {
+            // operators are shown each other's command output as "[skill_tester: Set the weather to clear]"
+            await command('/weather clear');
+            await sleep(1500);
+            assert.ok(!/received message from skill_tester/.test(readLog()), 'the agent treated command output as a chat message');
+            assert.equal(agent.outputs.length, 0);
+        }
+    },
+    {
+        name: 'fills blocks by hand with the fillBlocks command',
+        run: async ({ agent, at, expectBlock }) => {
+            agent.command(`!fillBlocks("oak_planks", ${xyz(at(4, 0, 2))}, ${xyz(at(5, 0, 3))})`);
+            await agent.expectOutput(/Filled 4 of 4 blocks/);
+            for (const [x, z] of [[4, 2], [4, 3], [5, 2], [5, 3]])
+                await expectBlock(x, 0, z, 'oak_planks');
+        }
+    },
+    {
+        name: 'scans a region with the scanRegion command',
+        run: async ({ agent, at, fill }) => {
+            await fill(4, 0, 2, 4, 1, 2, 'gold_block');
+            agent.command(`!scanRegion(${xyz(at(3, 0, 2))}, ${xyz(at(5, 1, 2))})`);
+            const scan = await agent.expectOutput(/gold_block: 2/);
+            assert.match(scan, /\.A\./);
+        }
+    },
+    {
+        name: 'writes and runs code for newAction',
+        rules: ({ at }) => [
+            { match: 'build a pillar', respond: 'On it. !newAction("Build a 3 high cobblestone pillar.")' },
+            { match: 'Code generation started', respond: code(`for (let i = 0; i < 3; i++) {\n    await skills.placeBlock(bot, 'cobblestone', ${at(5, 0, 2).x}, ${at(5, 0, 2).y} + i, ${at(5, 0, 2).z});\n}`) },
+            { match: 'Agent wrote this code', respond: 'The pillar is up.' },
+        ],
+        run: async ({ agent, expectBlock }) => {
+            agent.say('build a pillar');
+            await agent.expectOutput(/The pillar is up/, 30000);
+            for (let y = 0; y < 3; y++) await expectBlock(5, y, 2, 'cobblestone');
+        }
+    },
+    {
+        name: 'gives code output back to the model, with if/else working as written',
+        rules: () => [
+            { match: 'count things', respond: '!newAction("Count.")' },
+            { match: 'Code generation started', respond: code(`let ok = 0;\nconst bad = [];\nfor (const n of [1, 2, 3]) {\n    if (n > 0) ok++;\n    else bad.push(n);\n}\nawait skills.wait(bot, 10);\nlog(bot, ok + ' ok, ' + bad.length + ' bad');`) },
+            { match: '3 ok, 0 bad', respond: 'Counted correctly.' },
+            { match: 'ok, \\d bad', respond: 'The count came out wrong.' },
+        ],
+        run: async ({ agent }) => {
+            agent.say('count things');
+            await agent.expectOutput(/Counted correctly/, 30000);
+        }
+    },
+    {
+        name: 'asks for new code when the code has a syntax error',
+        rules: ({ at }) => [
+            { match: 'place some gold', respond: '!newAction("Place a gold block.")' },
+            { match: 'Code generation started', respond: code('let where = ;') },
+            { match: 'Code lint error', respond: code(`await skills.placeBlock(bot, 'gold_block', ${xyz(at(5, 0, 2))});`) },
+            { match: 'Agent wrote this code', respond: 'Placed the gold.' },
+        ],
+        run: async ({ agent, expectBlock }) => {
+            agent.say('place some gold');
+            await agent.expectOutput(/Placed the gold/, 30000);
+            await expectBlock(5, 0, 2, 'gold_block');
+        }
+    },
+    {
+        name: 'asks for new code when the response was cut off',
+        rules: ({ at }) => [
+            { match: 'place some iron', respond: '!newAction("Place an iron block.")' },
+            { match: 'Code generation started', respond: '```\nawait skills.placeBlock(bot, ' },
+            { match: 'never closed', respond: code(`await skills.placeBlock(bot, 'iron_block', ${xyz(at(5, 0, 2))});`) },
+            { match: 'Agent wrote this code', respond: 'Placed the iron.' },
+        ],
+        run: async ({ agent, expectBlock }) => {
+            agent.say('place some iron');
+            await agent.expectOutput(/Placed the iron/, 30000);
+            await expectBlock(5, 0, 2, 'iron_block');
+        }
+    },
+    {
+        name: 'asks for new code when the code throws, and shows the error',
+        rules: ({ at }) => [
+            { match: 'place some coal', respond: '!newAction("Place a coal block.")' },
+            { match: 'Code generation started', respond: code('await skills.wait(bot, 10);\nthrow new Error("the first try always fails");') },
+            { match: 'THREW ERROR: Error: the first try always fails', respond: code(`await skills.placeBlock(bot, 'coal_block', ${xyz(at(5, 0, 2))});`) },
+            { match: 'Agent wrote this code', respond: 'Placed the coal.' },
+        ],
+        run: async ({ agent, expectBlock }) => {
+            agent.say('place some coal');
+            await agent.expectOutput(/Placed the coal/, 30000);
+            await expectBlock(5, 0, 2, 'coal_block');
+        }
+    },
+    {
+        name: 'rejects code that calls a skill that does not exist',
+        rules: () => [
+            { match: 'teleport home', respond: '!newAction("Teleport home.")' },
+            { match: 'Code generation started', respond: code('await skills.teleportHome(bot);') },
+            { match: 'These functions do not exist:\\s*skills.teleportHome', respond: code("await skills.wait(bot, 10);\nlog(bot, 'There is no such skill.');") },
+            { match: 'There is no such skill', respond: 'I can not teleport.' },
+        ],
+        run: async ({ agent }) => {
+            agent.say('teleport home');
+            await agent.expectOutput(/I can not teleport/, 30000);
+        }
+    },
+    {
+        name: 'stops code that would never end, and keeps running',
+        rules: () => [
+            { match: 'wait forever', respond: '!newAction("Wait forever.")' },
+            { match: 'Code generation started', respond: code('while (true) {\n    await skills.wait(bot, 200);\n}') },
+        ],
+        run: async ({ agent, readLog }) => {
+            agent.say('wait forever');
+            await agent.untilAction('action:newAction');
+            agent.command('!stop');
+            await agent.expectOutput(/Agent stopped/, 15000);
+            await agent.untilIdle();
+            agent.outputs.length = 0;
+            agent.command('!stats');
+            await agent.expectOutput(/STATS/);
+            assert.ok(!/Restarting agent|exited with code/.test(readLog()), 'the agent process restarted');
+        }
+    },
+    {
+        name: 'saves the conversation so it survives a restart',
+        rules: () => [{ match: 'remember the word', respond: 'I will remember marmalade.' }],
+        run: async ({ agent }) => {
+            agent.say('remember the word marmalade');
+            await agent.expectOutput(/I will remember marmalade/);
+            await sleep(500);
+            const saved = JSON.parse(readFileSync(`./bots/${agent.name}/memory.json`, 'utf8'));
+            const turns = saved.turns.map(turn => turn.content).join('\n');
+            assert.match(turns, /remember the word marmalade/);
+            assert.match(turns, /I will remember marmalade/);
+        }
+    },
+    {
+        name: 'collects blocks and crafts in survival',
+        gamemode: 'survival',
+        run: async ({ agent, fill }) => {
+            await fill(5, 0, 2, 5, 1, 2, 'oak_log');
+            agent.command('!collectBlocks("oak_log", 2)');
+            await agent.expectOutput(/Collected 2 oak_log/, 40000);
+            agent.outputs.length = 0;
+            agent.command('!craftRecipe("oak_planks", 2)');
+            await agent.expectOutput(/crafted/i, 20000);
+            await agent.untilIdle();
+            assert.equal(agent.inventory.oak_planks, 8);
+        }
+    },
+    {
+        name: 'places a block from its inventory in survival',
+        gamemode: 'survival',
+        run: async ({ agent, command, at, expectBlock }) => {
+            await command(`/give ${agent.name} cobblestone 4`);
+            agent.command(`!fillBlocks("cobblestone", ${xyz(at(4, 0, 2))}, ${xyz(at(4, 0, 3))})`);
+            await agent.expectOutput(/Filled 2 of 2 blocks/);
+            await expectBlock(4, 0, 3, 'cobblestone');
+            await agent.untilIdle();
+            assert.equal(agent.inventory.cobblestone, 2);
+        }
+    },
+    {
+        name: 'walks through a closed door to a goal inside a hut',
+        gamemode: 'survival',
+        run: async ({ agent, fill, at }) => {
+            // a hut with a raised floor, so the door is one block above the ground outside
+            await fill(6, 0, 6, 10, 3, 10, 'oak_planks hollow');
+            await fill(8, 1, 6, 8, 2, 6, 'air');
+            await fill(8, 1, 6, 8, 1, 6, 'oak_door[facing=south,half=lower]');
+            await fill(8, 2, 6, 8, 2, 6, 'oak_door[facing=south,half=upper]');
+            agent.command(`!goToCoordinates(${xyz(at(8, 1, 8))}, 0)`);
+            await agent.expectOutput(/You have reached/, 45000);
+        }
+    },
+    {
+        name: 'gives up on a goal it can not reach instead of hanging',
+        gamemode: 'survival',
+        run: async ({ agent, fill, at }) => {
+            await fill(6, 0, 6, 10, 4, 10, 'bedrock hollow');
+            agent.command(`!goToCoordinates(${xyz(at(8, 1, 8))}, 0)`);
+            await agent.expectOutput(/Pathfinding stopped|Unable to reach|Path not found/, 60000);
+            await agent.untilIdle(60000);
+        }
+    },
+];
