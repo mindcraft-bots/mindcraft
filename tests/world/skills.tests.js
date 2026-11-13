@@ -174,6 +174,22 @@ export const tests = [
         }
     },
     {
+        name: 'the inventory still matches the server after crafting, in survival',
+        run: async ({ bot, teleport, gamemode, give }) => {
+            await teleport(3, 0, 3);
+            await gamemode('survival');
+            await give('oak_log', 6);
+            await give('cobblestone', 11);
+            for (const [item, times] of [['oak_planks', 6], ['stick', 2], ['crafting_table', 1], ['wooden_pickaxe', 1], ['stone_pickaxe', 1], ['furnace', 1], ['oak_door', 1]]) {
+                assert.equal(await skills.craftRecipe(bot, item, times), true, bot.output);
+            }
+            // a click with an impossible state id makes the server send the real inventory
+            const believed = world.getInventoryCounts(bot);
+            await bot._syncWindow(bot.inventory);
+            assert.deepEqual(believed, world.getInventoryCounts(bot));
+        }
+    },
+    {
         name: 'goToPosition walks across the site',
         run: async ({ bot, at, teleport }) => {
             await teleport(0, 0, 0);

@@ -232,6 +232,21 @@ export const tests = [
         }
     },
     {
+        name: 'smelts without restarting, and can craft with what it smelted',
+        gamemode: 'survival',
+        run: async ({ agent, command, readLog }) => {
+            await command(`/give ${agent.name} furnace 1`);
+            await command(`/give ${agent.name} raw_iron 2`);
+            await command(`/give ${agent.name} coal 1`);
+            agent.command('!smeltItem("raw_iron", 2)');
+            await agent.expectOutput(/Successfully smelted raw_iron, got 2 iron_ingot/, 60000);
+            agent.outputs.length = 0;
+            agent.command('!craftRecipe("shears", 1)');
+            await agent.expectOutput(/Successfully crafted shears/, 20000);
+            assert.ok(!/Restarting agent|exited with code/.test(readLog()), 'the agent process restarted');
+        }
+    },
+    {
         name: 'places a block from its inventory in survival',
         gamemode: 'survival',
         run: async ({ agent, command, at, expectBlock }) => {

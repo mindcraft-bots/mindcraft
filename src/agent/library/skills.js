@@ -14,6 +14,21 @@ export function log(bot, message) {
     bot.output += message + '\n';
 }
 
+async function syncInventory(bot) {
+    /**
+     * Ask the server for the bot's real inventory. The bot's own copy can drift, most often after crafting,
+     * and then it holds items that don't exist, so later crafts and placements fail for no visible reason.
+     **/
+    if (!bot._syncWindow || bot.currentWindow) return;
+    // closing the inventory makes the server put back anything left on the cursor or in the crafting grid,
+    // which is where items end up when a craft goes wrong
+    bot._client.write('close_window', { windowId: 0 });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const sync = bot._syncWindow(bot.inventory);
+    sync.catch(() => {});
+    await Promise.race([sync, new Promise(resolve => setTimeout(resolve, 2000))]);
+}
+
 async function autoLight(bot) {
     if (world.shouldPlaceTorch(bot)) {
         try {
@@ -105,7 +120,17 @@ export async function craftRecipe(bot, itemName, num=1) {
     const requiredIngredients = mc.ingredientsFromPrismarineRecipe(recipe); //Items required to use the recipe once.
     const craftLimit = mc.calculateLimitingResource(inventory, requiredIngredients);
     
-    await bot.craft(recipe, Math.min(craftLimit.num, num), craftingTable);
+    try {
+        await bot.craft(recipe, Math.min(craftLimit.num, num), craftingTable);
+    } catch (err) {
+        await syncInventory(bot);
+        log(bot, `Crafting ${itemName} failed: ${err.message}. You have ${world.getInventoryCounts(bot)[itemName] || 0} ${itemName}.`);
+        if (placedTable) {
+            await collectBlock(bot, 'crafting_table', 1);
+        }
+        return false;
+    }
+    await syncInventory(bot);
     if(craftLimit.num<num) log(bot, `Not enough ${craftLimit.limitingResource} to craft ${num}, crafted ${craftLimit.num}. You now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
     else log(bot, `Successfully crafted ${itemName}, you now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
     if (placedTable) {
@@ -360,6 +385,7 @@ export async function smeltItem(bot, itemName, num=1) {
     }
 
     await bot.closeWindow(furnace);
+    await syncInventory(bot);
 
     if (placedFurnace) {
         await collectBlock(bot, 'furnace', 1);
@@ -947,7 +973,10 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
             return true;
         }
     } catch (err) {
-        log(bot, `Failed to place ${blockType} at ${target_dest}: ${err.message}`);
+        // a refusal can mean the item in hand is not really there, so check with the server before the next try
+        await syncInventory(bot);
+        const left = bot.inventory.findInventoryItem(item_name) ? '' : ` You have no ${item_name} left.`;
+        log(bot, `Failed to place ${blockType} at ${target_dest}: ${err.message}.${left}`);
         return false;
     }
 }
