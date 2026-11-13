@@ -161,7 +161,7 @@ export function makeContext(bot, site) {
             const b = site.offset(SITE_SIZE, SITE_HEIGHT - 1, SITE_SIZE);
             await command(`/fill ${a.x} ${a.y} ${a.z} ${b.x} ${b.y} ${b.z} air`);
             await command(`/fill ${a.x} ${a.y - 1} ${a.z} ${b.x} ${a.y - 1} ${b.z} ${FLOOR}`);
-            await command(`/kill @e[type=item,distance=..40]`);
+            await command(`/kill @e[type=!player,distance=..40]`);
             if (bot.game.gameMode !== 'creative') await command('/gamemode creative');
             bot.modes.setOn('cheat', false);
             bot.output = '';

@@ -155,16 +155,28 @@ const modes_list = [
     },
     {
         name: 'self_defense',
-        description: 'Attack nearby enemies. Interrupts all actions.',
+        description: 'Attack nearby enemies, or get away from them when health is low. Interrupts all actions.',
         interrupts: ['all'],
         on: true,
         active: false,
+        cornered_until: 0,
         update: async function (agent) {
             const enemy = world.getNearestEntityWhere(agent.bot, entity => mc.isHostile(entity), 8);
             if (enemy && await world.isClearPath(agent.bot, enemy)) {
+                if (agent.bot.health < skills.RETREAT_HEALTH && Date.now() > this.cornered_until) {
+                    // fighting on at low health is how most deaths happen, so get away and recover instead
+                    say(agent, `Too hurt to fight, getting away from the ${enemy.name}!`);
+                    execute(this, agent, async () => {
+                        const escaped = await skills.avoidEnemies(agent.bot, 24, 15);
+                        // with nowhere to run, fighting is all that is left
+                        if (!escaped) this.cornered_until = Date.now() + 30000;
+                    });
+                    return;
+                }
                 say(agent, `Fighting ${enemy.name}!`);
+                const cornered = Date.now() <= this.cornered_until;
                 execute(this, agent, async () => {
-                    await skills.defendSelf(agent.bot, 8);
+                    await skills.defendSelf(agent.bot, 8, cornered ? 0 : skills.RETREAT_HEALTH);
                 });
             }
         }

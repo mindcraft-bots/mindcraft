@@ -421,6 +421,7 @@ export class Agent {
             for (let username of settings.only_chat_with) {
                 this.bot.whisper(username, message);
             }
+            sendOutputToServer(this.name, message);
         }
         else {
             if (settings.speak) {

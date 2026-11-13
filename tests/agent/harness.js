@@ -95,8 +95,8 @@ export async function startAgent(options) {
         load_memory: false,
         init_message: '',
         chat_ingame: false,
-        narrate_behavior: false,
-        only_chat_with: [],
+        narrate_behavior: true, // modes say what they are doing, which tests can wait for
+        only_chat_with: ['tester', 'skill_tester'], // so chat from players and other bots in the world can't disturb a test
         speak: false,
         base_profile: 'survival',
         blocked_actions: [],
@@ -130,6 +130,7 @@ export async function startAgent(options) {
 
     const socket = io(`http://localhost:${port}`, { reconnectionDelay: 500 });
     const agent = new TestAgent(name, socket);
+    agent.process_started = Date.now();
     socket.on('connect', () => socket.emit('listen-to-agents'));
     try {
         await waitFor(() => exited || agent.state?.gameplay, 60000, `${name} to join the world`);

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import * as skills from '../../src/agent/library/skills.js';
 import * as world from '../../src/agent/library/world.js';
-import { SITE_SIZE } from './harness.js';
+import { SITE_SIZE, sleep } from './harness.js';
 
 export const tests = [
     {
@@ -181,6 +181,83 @@ export const tests = [
             const goal = at(far, 0, far);
             assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
             assert.ok(bot.entity.position.distanceTo(goal) <= 2.5, `ended ${bot.entity.position.distanceTo(goal).toFixed(1)} blocks away`);
+        }
+    },
+    {
+        name: 'goToPosition climbs out of a pit by digging, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode, give }) => {
+            // a 3 deep hole, one block wide, in a block of stone
+            await fill(4, 0, 4, 10, 3, 10, 'stone');
+            await fill(7, 1, 7, 7, 3, 7, 'air');
+            await teleport(7, 1, 7);
+            await gamemode('survival');
+            await give('stone_pickaxe');
+            const goal = at(1, 0, 1);
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+        }
+    },
+    {
+        name: 'goToPosition swims out of deep water, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode }) => {
+            // a pool with sheer sides, full to the brim, with the bot at the bottom and nothing to build with
+            await fill(4, 0, 4, 10, 4, 10, 'stone');
+            await fill(5, 1, 5, 9, 4, 9, 'water');
+            await teleport(7, 1, 7);
+            await gamemode('survival');
+            const goal = at(4, 5, 4);
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+            assert.ok(bot.health > 10, `health dropped to ${bot.health}`);
+        }
+    },
+    {
+        name: 'goToPosition goes around stone it has no pickaxe for, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode }) => {
+            // a stone wall with a gap at the far end, digging straight through would be shorter
+            await fill(7, 0, 0, 7, 2, 11, 'stone');
+            await teleport(5, 0, 2);
+            await gamemode('survival');
+            const goal = at(9, 0, 2);
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+        }
+    },
+    {
+        name: 'goToPosition gets down from the top of a tree, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode }) => {
+            await fill(7, 0, 7, 7, 5, 7, 'oak_log');
+            await fill(5, 4, 5, 9, 5, 9, 'oak_leaves[persistent=true]');
+            await fill(7, 4, 7, 7, 5, 7, 'oak_log');
+            await fill(6, 6, 6, 8, 6, 8, 'oak_leaves[persistent=true]');
+            await teleport(7, 7, 7);
+            await gamemode('survival');
+            const goal = at(1, 0, 1);
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+            assert.ok(bot.health >= 14, `health dropped to ${bot.health}`);
+        }
+    },
+    {
+        name: 'goToPosition breaks out of a sealed room, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode, give }) => {
+            await fill(5, 0, 5, 9, 3, 9, 'cobblestone hollow');
+            await teleport(7, 1, 7);
+            await gamemode('survival');
+            await give('stone_pickaxe');
+            const goal = at(1, 0, 1);
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+        }
+    },
+    {
+        name: 'digDown stops at the bottom and goToSurface climbs back out, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode, give }) => {
+            await fill(4, 0, 4, 10, 5, 10, 'stone');
+            await teleport(7, 6, 7);
+            await gamemode('survival');
+            await give('stone_pickaxe');
+            assert.equal(await skills.digDown(bot, 4), true, bot.output);
+            await sleep(1000);
+            assert.ok(bot.entity.position.y <= at(7, 2, 7).y + 0.1, `only got down to y=${bot.entity.position.y}`);
+            bot.output = '';
+            assert.equal(await skills.goToSurface(bot), true, bot.output);
+            assert.ok(bot.entity.position.y >= at(7, 6, 7).y - 0.1, `only got up to y=${bot.entity.position.y}, expected ${at(7, 6, 7).y}`);
         }
     },
     {

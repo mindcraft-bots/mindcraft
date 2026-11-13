@@ -39,9 +39,12 @@ export class History {
         }
         this.memory = new_memory;
 
-        if (this.memory.length > 500) {
-            this.memory = this.memory.slice(0, 500);
-            this.memory += '...(Memory truncated to 500 chars. Compress it more next time)';
+        // the prompt asks for less than this. models tend to overshoot a little, and cutting right at the
+        // limit they were given would lose the end of nearly every summary, which is the newest information
+        const max_memory_chars = 1500;
+        if (this.memory.length > max_memory_chars) {
+            this.memory = this.memory.slice(0, max_memory_chars);
+            this.memory += `...(Memory truncated to ${max_memory_chars} chars. Compress it more next time)`;
         }
 
         console.log("Memory updated to: ", this.memory);
@@ -92,7 +95,8 @@ export class History {
                 self_prompting_state: this.agent.self_prompter.state,
                 self_prompt: this.agent.self_prompter.isStopped() ? null : this.agent.self_prompter.prompt,
                 taskStart: this.agent.task.taskStartTime,
-                last_sender: this.agent.last_sender
+                last_sender: this.agent.last_sender,
+                saved_places: this.agent.memory_bank.getJson()
             };
             writeFileSync(this.memory_fp, JSON.stringify(data, null, 2));
             console.log('Saved memory to:', this.memory_fp);
@@ -111,6 +115,7 @@ export class History {
             const data = JSON.parse(readFileSync(this.memory_fp, 'utf8'));
             this.memory = data.memory || '';
             this.turns = data.turns || [];
+            if (data.saved_places) this.agent.memory_bank.loadJson(data.saved_places);
             console.log('Loaded memory:', this.memory);
             return data;
         } catch (error) {

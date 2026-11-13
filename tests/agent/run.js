@@ -47,14 +47,20 @@ try {
     const agent = session.agent;
     console.log(`Agent ${agent.name} joined, its output is logged to ${session.log_path}\n`);
 
-    const resetAgent = async (gamemode) => {
+    let modes_on = [];
+    const resetAgent = async (gamemode, modes) => {
         agent.command('!stop');
         await sleep(300);
+        for (const mode of modes_on) agent.command(`!setMode("${mode}", false)`);
         agent.outputs.length = 0;
         agent.command('!clearChat');
         await agent.expectOutput(/chat history was cleared/, 15000);
         await world.command(`/clear ${agent.name}`);
         await world.command(`/gamemode ${gamemode} ${agent.name}`);
+        await world.command(`/effect give ${agent.name} instant_health 1 10 true`);
+        await world.command(`/effect give ${agent.name} saturation 1 10 true`);
+        for (const mode of modes) agent.command(`!setMode("${mode}", true)`);
+        modes_on = modes;
         await world.teleport(...HOME, agent.name);
         const home = world.at(...HOME);
         await waitFor(() => {
@@ -74,7 +80,7 @@ try {
         try {
             await world.reset();
             await world.teleport(SITE_SIZE - 2, 0, SITE_SIZE - 2);
-            await resetAgent(test.gamemode ?? 'creative');
+            await resetAgent(test.gamemode ?? 'creative', test.modes ?? []);
             agent.tag = test.tag;
             await Promise.race([
                 test.run({ ...world, agent, readLog: () => session.readLog().substring(log_start) }),

@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'fs';
-import { sleep } from '../world/harness.js';
+import { sleep, waitFor } from '../world/harness.js';
 
 const code = (source) => '```\n' + source + '\n```';
 const xyz = (pos) => `${pos.x}, ${pos.y}, ${pos.z}`;
@@ -201,12 +201,29 @@ export const tests = [
         }
     },
     {
+        name: 'still knows its saved places after a restart',
+        run: async ({ agent, readLog }) => {
+            agent.command('!rememberHere("camp")');
+            await agent.expectOutput(/Location saved as "camp"/);
+            // a process that exits in its first 10 seconds is not restarted
+            await sleep(Math.max(0, 12000 - (Date.now() - agent.process_started)));
+            agent.command('!restart');
+            await waitFor(() => /Restarting agent/.test(readLog()), 20000, 'the agent to restart');
+            await waitFor(() => readLog().split('Restarting agent').pop().includes(`${agent.name} spawned.`), 60000, 'the agent to rejoin');
+            await sleep(2000);
+            agent.outputs.length = 0;
+            agent.command('!savedPlaces');
+            assert.match(await agent.expectOutput(/Saved place names/), /camp/);
+        }
+    },
+    {
         name: 'collects blocks and crafts in survival',
         gamemode: 'survival',
         run: async ({ agent, fill }) => {
             await fill(5, 0, 2, 5, 1, 2, 'oak_log');
             agent.command('!collectBlocks("oak_log", 2)');
-            await agent.expectOutput(/Collected 2 oak_log/, 40000);
+            // the second log can get mined on the way to the first, so check what it reports gaining
+            await agent.expectOutput(/Collected \d oak_log\. Gained 2 oak_log/, 40000);
             agent.outputs.length = 0;
             agent.command('!craftRecipe("oak_planks", 2)');
             await agent.expectOutput(/crafted/i, 20000);
@@ -224,6 +241,30 @@ export const tests = [
             await expectBlock(4, 0, 3, 'cobblestone');
             await agent.untilIdle();
             assert.equal(agent.inventory.cobblestone, 2);
+        }
+    },
+    {
+        name: 'fights a zombie when it is healthy',
+        gamemode: 'survival',
+        modes: ['self_defense'],
+        run: async ({ agent, command, at, fill }) => {
+            await command(`/give ${agent.name} stone_sword`);
+            // a roof, so the zombie does not burn in daylight before the agent notices it
+            await fill(6, 3, 2, 6, 3, 2, 'stone');
+            await command(`/summon zombie ${at(6, 0, 2).x + 0.5} ${at(6, 0, 2).y} ${at(6, 0, 2).z + 0.5} {NoAI:1b}`);
+            await agent.expectOutput(/Fighting zombie/, 15000);
+        }
+    },
+    {
+        name: 'gets away from a zombie when it is badly hurt',
+        gamemode: 'survival',
+        modes: ['self_defense'],
+        run: async ({ agent, command, at, fill }) => {
+            await command(`/damage ${agent.name} 14`);
+            await fill(6, 3, 2, 6, 3, 2, 'stone');
+            await command(`/summon zombie ${at(6, 0, 2).x + 0.5} ${at(6, 0, 2).y} ${at(6, 0, 2).z + 0.5} {NoAI:1b}`);
+            await agent.expectOutput(/Too hurt to fight/, 15000);
+            assert.ok(!agent.outputs.some(output => /Fighting zombie/.test(output)), 'it fought anyway');
         }
     },
     {

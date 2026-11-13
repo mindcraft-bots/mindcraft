@@ -7,6 +7,9 @@ import settings from "../../../settings.js";
 const blockPlaceDelay = settings.block_place_delay == null ? 0 : settings.block_place_delay;
 const useDelay = blockPlaceDelay > 0;
 
+// below this health, out of 20, the bot gets away from mobs instead of fighting them
+export const RETREAT_HEALTH = 8;
+
 export function log(bot, message) {
     bot.output += message + '\n';
 }
@@ -65,12 +68,14 @@ export async function craftRecipe(bot, itemName, num=1) {
             let hasTable = world.getInventoryCounts(bot)['crafting_table'] > 0;
             if (hasTable) {
                 let pos = world.getNearestFreeSpace(bot, 1, 6);
-                await placeBlock(bot, 'crafting_table', pos.x, pos.y, pos.z);
+                if (pos) await placeBlock(bot, 'crafting_table', pos.x, pos.y, pos.z);
                 craftingTable = world.getNearestBlock(bot, 'crafting_table', craftingTableRange);
-                if (craftingTable) {
-                    recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, craftingTable);
-                    placedTable = true;
+                if (!craftingTable) {
+                    log(bot, `Could not place the crafting table to craft ${itemName}. Move to open ground and try again.`);
+                    return false;
                 }
+                recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, craftingTable);
+                placedTable = true;
             }
             else {
                 log(bot, `Crafting ${itemName} requires a crafting table.`)
@@ -466,11 +471,12 @@ export async function attackEntity(bot, entity, kill=true) {
     }
 }
 
-export async function defendSelf(bot, range=9) {
+export async function defendSelf(bot, range=9, retreat_health=0) {
     /**
      * Defend yourself from all nearby hostile mobs until there are no more.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {number} range, the range to look for mobs. Defaults to 8.
+     * @param {number} retreat_health, stop fighting if health, out of 20, drops below this. Defaults to 0, which fights to the end.
      * @returns {Promise<boolean>} true if the bot found any enemies and has killed them, false if no entities were found.
      * @example
      * await skills.defendSelf(bot);
@@ -480,6 +486,11 @@ export async function defendSelf(bot, range=9) {
     let attacked = false;
     let enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
     while (enemy) {
+        if (bot.health < retreat_health) {
+            bot.pvp.stop();
+            log(bot, `Stopped fighting the ${enemy.name} at ${Math.round(bot.health)} health, too hurt to go on.`);
+            return false;
+        }
         await equipHighestAttack(bot);
         if (bot.entity.position.distanceTo(enemy.position) >= 4 && enemy.name !== 'creeper' && enemy.name !== 'phantom') {
             try {
@@ -540,6 +551,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
     const isLiquid = blockType === 'lava' || blockType === 'water';
 
     let collected = 0;
+    const inventory_before = world.getInventoryCounts(bot);
 
     const movements = new pf.Movements(bot);
     movements.dontMineUnderFallingBlock = false;
@@ -652,7 +664,13 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         if (bot.interrupt_code)
             break;  
     }
-    log(bot, `Collected ${collected} ${blockType}.`);
+    // getting to a block can mean mining others on the way, so say what actually ended up in the inventory
+    const inventory_after = world.getInventoryCounts(bot);
+    const gained = Object.keys(inventory_after)
+        .map(item => [item, inventory_after[item] - (inventory_before[item] || 0)])
+        .filter(([item, count]) => count > 0)
+        .map(([item, count]) => `${count} ${item}`);
+    log(bot, `Collected ${collected} ${blockType}.` + (gained.length > 0 ? ` Gained ${gained.join(', ')}.` : ''));
     return collected > 0;
 }
 
@@ -1213,12 +1231,64 @@ export async function giveToPlayer(bot, itemType, username, num=1) {
     return false;
 }
 
+async function swimToSurface(bot, max_seconds=20) {
+    /**
+     * Swim up until the bot's head is out of the water. The pathfinder can't plan a path that starts deep under water.
+     * @returns {Promise<boolean>} true if the bot's head is above water.
+     **/
+    const headInWater = () => bot.blockAt(bot.entity.position.offset(0, 1.62, 0))?.name === 'water';
+    if (!headInWater()) return true;
+    const start = Date.now();
+    bot.setControlState('jump', true);
+    while (headInWater() && Date.now() - start < max_seconds * 1000 && !bot.interrupt_code) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    bot.setControlState('jump', false);
+    return !headInWater();
+}
+
+async function swimToShore(bot) {
+    /**
+     * Swim straight to the nearest dry place to stand and climb out. For water with sides too steep for the pathfinder.
+     * @returns {Promise<boolean>} true if the bot is standing out of the water.
+     **/
+    const feet = bot.entity.position.floored();
+    const isFree = (block) => block && block.boundingBox !== 'block' && block.name !== 'water' && block.name !== 'lava';
+    const spots = [];
+    for (let dx = -6; dx <= 6; dx++) {
+        for (let dz = -6; dz <= 6; dz++) {
+            for (let dy = -1; dy <= 2; dy++) {
+                const spot = feet.offset(dx, dy, dz);
+                if (bot.blockAt(spot.offset(0, -1, 0))?.boundingBox === 'block' && isFree(bot.blockAt(spot)) && isFree(bot.blockAt(spot.offset(0, 1, 0)))) {
+                    spots.push(spot);
+                }
+            }
+        }
+    }
+    spots.sort((a, b) => a.distanceTo(feet) - b.distanceTo(feet));
+    for (const spot of spots.slice(0, 4)) {
+        const start = Date.now();
+        let out = false;
+        while (!out && Date.now() - start < 6000 && !bot.interrupt_code) {
+            await bot.lookAt(spot.offset(0.5, 1.6, 0.5), true);
+            bot.setControlState('forward', true);
+            bot.setControlState('jump', true);
+            await new Promise(resolve => setTimeout(resolve, 100));
+            out = !bot.entity.isInWater && bot.entity.onGround;
+        }
+        bot.clearControlStates();
+        if (out) return true;
+    }
+    return false;
+}
+
 export async function goToGoal(bot, goal) {
     /**
      * Navigate to the given goal. Use doors and attempt minimally destructive movements.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {pf.goals.Goal} goal, the goal to navigate to.
      **/
+    await swimToSurface(bot);
 
     const nonDestructiveMovements = new pf.Movements(bot);
     const dontBreakBlocks = ['glass', 'glass_pane'];
@@ -1229,6 +1299,16 @@ export async function goToGoal(bot, goal) {
     nonDestructiveMovements.digCost = 10;
 
     const destructiveMovements = new pf.Movements(bot);
+
+    // don't plan to dig through blocks the bot has no tool to harvest, it would only stop in front of them
+    if (bot.game.gameMode !== 'creative') {
+        const held_types = bot.inventory.items().map(item => item.type);
+        const canHarvest = (block) => !block.harvestTools || held_types.some(type => block.harvestTools[type]);
+        for (const movements of [nonDestructiveMovements, destructiveMovements]) {
+            const safeToBreak = movements.safeToBreak.bind(movements);
+            movements.safeToBreak = (block) => safeToBreak(block) && canHarvest(block);
+        }
+    }
 
     let final_movements = destructiveMovements;
 
@@ -1265,7 +1345,15 @@ export async function goToGoal(bot, goal) {
 
     bot.pathfinder.setMovements(final_movements);
     try {
-        await bot.pathfinder.goto(goal);
+        try {
+            await bot.pathfinder.goto(goal);
+        } catch (err) {
+            // the pathfinder can't climb out of water with steep sides, so swim to the bank and try once more from there
+            if (!bot.entity.isInWater || bot.interrupt_code || !await swimToShore(bot)) throw err;
+            stuck_resets = 0;
+            stuck_error = null;
+            await bot.pathfinder.goto(goal);
+        }
         return true;
     } catch (err) {
         // we need to catch so we can clean up, then rethrow the error
@@ -1377,23 +1465,78 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
     };
     
     const progressInterval = setInterval(checkDigProgress, 1000);
+    const target = new Vec3(x, y, z);
+    const whereAmI = () => {
+        const pos = bot.entity.position;
+        const horizontal = Math.round(Math.hypot(x - pos.x, z - pos.z));
+        const vertical = Math.round(y - pos.y);
+        const height = vertical === 0 ? 'level with you' : `${Math.abs(vertical)} blocks ${vertical > 0 ? 'above' : 'below'} you`;
+        return `You are at ${pos.floored()}, the goal is ${horizontal} blocks away horizontally and ${height}`;
+    };
     
     try {
-        await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance));
-        clearInterval(progressInterval);
-        const distance = bot.entity.position.distanceTo(new Vec3(x, y, z));
+        try {
+            await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance));
+        } catch (err) {
+            // a far away goal, especially one underground, can be too much for a single path search.
+            // cover the distance in shorter hops that only aim for the right x and z, then try for the exact spot again.
+            const far = Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z) > 32;
+            if (!far || bot.interrupt_code) throw err;
+            log(bot, `No path all the way there yet (${err.message}), traveling closer in shorter hops.`);
+            await travelInHops(bot, x, z, 16);
+            await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance));
+        }
+        const distance = bot.entity.position.distanceTo(target);
         if (distance <= min_distance+1) {
             log(bot, `You have reached at ${x}, ${y}, ${z}.`);
             return true;
         }
         else {
-            log(bot, `Unable to reach ${x}, ${y}, ${z}, you are ${Math.round(distance)} blocks away.`);
+            log(bot, `Unable to reach ${x}, ${y}, ${z}. ${whereAmI()}.`);
             return false;
         }
     } catch (err) {
-        log(bot, `Pathfinding stopped: ${err.message}.`);
-        clearInterval(progressInterval);
+        log(bot, `Pathfinding stopped: ${err.message}. ${whereAmI()}.`);
         return false;
+    } finally {
+        clearInterval(progressInterval);
+    }
+}
+
+async function travelInHops(bot, x, z, stop_within) {
+    /**
+     * Walk toward the given x and z in hops of a few dozen blocks, at whatever height the terrain allows.
+     * Tries going around when the way straight ahead is blocked. Throws if it stops making progress.
+     **/
+    const hop_length = 40;
+    const distanceLeft = () => Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z);
+    let best = distanceLeft();
+    let hops_without_progress = 0;
+    while (distanceLeft() > stop_within) {
+        const start = bot.entity.position.clone();
+        const heading = Math.atan2(z - start.z, x - start.x);
+        const length = Math.min(hop_length, distanceLeft());
+        let moved = false;
+        for (const turn of [0, 45, -45, 90, -90]) {
+            const angle = heading + turn * Math.PI / 180;
+            const goal = new pf.goals.GoalNearXZ(start.x + Math.cos(angle) * length, start.z + Math.sin(angle) * length, 3);
+            try {
+                await goToGoal(bot, goal);
+            } catch (err) {
+                if (bot.interrupt_code) throw err;
+            }
+            // getting most of the way counts, the next hop starts from wherever this one ended
+            if (bot.entity.position.xzDistanceTo(start) > length / 2) {
+                moved = true;
+                break;
+            }
+        }
+        if (bot.interrupt_code) throw new Error('Interrupted');
+        hops_without_progress = distanceLeft() < best - 8 ? 0 : hops_without_progress + 1;
+        best = Math.min(best, distanceLeft());
+        if (!moved || hops_without_progress >= 3) {
+            throw new Error(`Could not find a way past ${bot.entity.position.floored()}`);
+        }
     }
 }
 
@@ -1605,18 +1748,25 @@ export async function moveAwayFromEntity(bot, entity, distance=16) {
     return true;
 }
 
-export async function avoidEnemies(bot, distance=16) {
+export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
     /**
      * Move a given distance away from all nearby enemy mobs.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {number} distance, the distance to move away.
+     * @param {number} max_seconds, give up after this many seconds, for when there is nowhere to run. Defaults to -1 for no limit.
      * @returns {Promise<boolean>} true if the bot moved away, false otherwise.
      * @example
      * await skills.avoidEnemies(bot, 8);
      **/
     bot.modes.pause('self_preservation'); // prevents damage-on-low-health from interrupting the bot
+    const start = Date.now();
     let enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), distance);
     while (enemy) {
+        if (max_seconds > 0 && Date.now() - start > max_seconds * 1000) {
+            bot.pathfinder.stop();
+            log(bot, `Could not get ${distance} away from the ${enemy.name} in ${max_seconds} seconds.`);
+            return false;
+        }
         const follow = new pf.goals.GoalFollow(enemy, distance+1); // move a little further away
         const inverted_goal = new pf.goals.GoalInvert(follow);
         bot.pathfinder.setMovements(new pf.Movements(bot));
@@ -1652,9 +1802,17 @@ export async function stay(bot, seconds=30) {
     bot.modes.pause('torch_placing');
     bot.modes.pause('item_collecting');
     let start = Date.now();
+    let floating = false;
     while (!bot.interrupt_code && (seconds === -1 || Date.now() - start < seconds*1000)) {
-        await new Promise(resolve => setTimeout(resolve, 500));
+        // staying under water would drown the bot, so float even though self preservation is paused
+        const head_in_water = bot.blockAt(bot.entity.position.offset(0, 1.62, 0))?.name === 'water';
+        if (head_in_water !== floating) {
+            floating = head_in_water;
+            bot.setControlState('jump', floating);
+        }
+        await new Promise(resolve => setTimeout(resolve, floating ? 100 : 500));
     }
+    if (floating) bot.setControlState('jump', false);
     log(bot, `Stayed for ${(Date.now() - start)/1000} seconds.`);
     return true;
 }
@@ -2125,21 +2283,45 @@ export async function digDown(bot, distance = 10) {
 
 export async function goToSurface(bot) {
     /**
-     * Navigate to the surface (highest non-air block at current x,z).
+     * Navigate to the surface, the nearest open ground under the sky around the bot's position. Also gets the bot out of a shaft it dug.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @returns {Promise<boolean>} true if the surface was reached, false otherwise.
      **/
-    const pos = bot.entity.position;
-    for (let y = 360; y > -64; y--) { // probably not the best way to find the surface but it works
-        const block = bot.blockAt(new Vec3(pos.x, y, pos.z));
-        if (!block || block.name === 'air' || block.name === 'cave_air') {
-            continue;
+    // the surface is where the ground is in the columns around the bot, not just its own,
+    // so the bottom of a shaft that is open to the sky does not count
+    const pos = bot.entity.position.floored();
+    const radius = 4;
+    const isSolid = (block) => block && block.boundingBox === 'block' && !block.name.includes('leaves');
+    const standingSpots = [];
+    for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+            for (let y = 319; y > -64; y--) {
+                if (!isSolid(bot.blockAt(new Vec3(pos.x + dx, y, pos.z + dz)))) continue;
+                const feet = bot.blockAt(new Vec3(pos.x + dx, y + 1, pos.z + dz));
+                const head = bot.blockAt(new Vec3(pos.x + dx, y + 2, pos.z + dz));
+                // leaves are not ground, but they are in the way
+                const isFree = (block) => block && block.boundingBox !== 'block' && block.name !== 'water' && block.name !== 'lava';
+                if (isFree(feet) && isFree(head)) standingSpots.push(new Vec3(pos.x + dx, y + 1, pos.z + dz));
+                break;
+            }
         }
-        await goToPosition(bot, block.position.x, block.position.y + 1, block.position.z, 0); // this will probably work most of the time but a custom mining and towering up implementation could be added if needed
-        log(bot, `Going to the surface at y=${y+1}.`);``
+    }
+    if (standingSpots.length === 0) {
+        log(bot, 'Could not find the surface near here.');
+        return false;
+    }
+    const heights = standingSpots.map(spot => spot.y).sort((a, b) => a - b);
+    const surface_y = heights[Math.floor(heights.length / 2)];
+    const spot = standingSpots
+        .filter(spot => Math.abs(spot.y - surface_y) <= 2)
+        .sort((a, b) => a.distanceTo(pos) - b.distanceTo(pos))[0];
+    if (spot.distanceTo(pos) < 1) {
+        log(bot, `Already on the surface at y=${pos.y}.`);
         return true;
     }
-    return false;
+    const success = await goToPosition(bot, spot.x, spot.y, spot.z, 0);
+    log(bot, success ? `Reached the surface at y=${spot.y}.` : `Could not reach the surface at ${spot}.`);
+    return success;
 }
 
 export async function useToolOn(bot, toolName, targetName) {
