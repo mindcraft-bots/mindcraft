@@ -2,10 +2,10 @@
     "name": "gpt",
 
     "model": {
-        "model": "gpt-5.4",
+        "model": "gpt-5.6-sol",
         "params": {
             "reasoning": {
-                "effort": "low"
+                "effort": "medium"
             }
         }
     }

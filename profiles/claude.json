@@ -1,7 +1,9 @@
 {
     "name": "claude",
 
-    "model": "claude-sonnet-4-6",
-    
+    "model": {
+        "model": "claude-opus-5"
+    },
+
     "embedding": "openai"
 }
