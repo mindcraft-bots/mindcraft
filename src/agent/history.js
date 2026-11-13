@@ -32,7 +32,12 @@ export class History {
 
     async summarizeMemories(turns) {
         console.log("Storing memories...");
-        this.memory = await this.agent.prompter.promptMemSaving(turns);
+        const new_memory = await this.agent.prompter.promptMemSaving(turns);
+        if (!new_memory || new_memory.trim().length === 0) {
+            console.warn('Memory summary came back empty, keeping the old memory.');
+            return;
+        }
+        this.memory = new_memory;
 
         if (this.memory.length > 500) {
             this.memory = this.memory.slice(0, 500);

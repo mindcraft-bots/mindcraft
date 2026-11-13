@@ -1,3 +1,38 @@
+const MAX_OUTPUT_CHARS = 2000;
+
+/**
+ * Shortens the log of an action for the model. Runs of lines that only differ in their numbers, like repeated
+ * block placements, are collapsed first. If that is not enough, the middle is cut and most of the end is kept,
+ * since results and errors are logged last.
+ * @param {string} output - everything logged during the action.
+ * @returns {string} the summary to show the model.
+ */
+export function summarizeOutput(output) {
+    output = output.toString();
+    if (output.length <= MAX_OUTPUT_CHARS)
+        return 'Action output:\n' + output;
+
+    const shape = (line) => line.replace(/-?\d+(\.\d+)?/g, '#');
+    const lines = output.split('\n');
+    let collapsed = [];
+    for (let i = 0; i < lines.length;) {
+        let end = i;
+        while (end + 1 < lines.length && shape(lines[end + 1]) === shape(lines[i])) end++;
+        if (end - i >= 3) {
+            collapsed.push(lines[i], `(...${end - i - 1} more lines like this...)`, lines[end]);
+        } else {
+            collapsed.push(...lines.slice(i, end + 1));
+        }
+        i = end + 1;
+    }
+    let summary = collapsed.join('\n');
+    if (summary.length > MAX_OUTPUT_CHARS) {
+        const head = Math.floor(MAX_OUTPUT_CHARS / 4);
+        summary = summary.substring(0, head) + '\n(...skipping the middle of the output...)\n' + summary.substring(summary.length - (MAX_OUTPUT_CHARS - head));
+    }
+    return `Action output was long (${output.length} chars) and has been shortened:\n${summary}`;
+}
+
 export class ActionManager {
     constructor(agent) {
         this.agent = agent;
@@ -133,12 +168,13 @@ export class ActionManager {
             // Log the full stack trace
             console.error(err.stack);
             await this.stop();
+            const stack = err.stack;
             err = err.toString();
 
             let message = this.getBotOutputSummary() +
                 '!!Code threw exception!!\n' +
                 'Error: ' + err + '\n' +
-                'Stack trace:\n' + err.stack+'\n';
+                'Stack trace:\n' + stack+'\n';
 
             let interrupted = this.agent.bot.interrupt_code;
             this.agent.clearBotLogs();
@@ -152,15 +188,7 @@ export class ActionManager {
     getBotOutputSummary() {
         const { bot } = this.agent;
         if (bot.interrupt_code && !this.timedout) return '';
-        let output = bot.output;
-        const MAX_OUT = 500;
-        if (output.length > MAX_OUT) {
-            output = `Action output is very long (${output.length} chars) and has been shortened.\n
-          First outputs:\n${output.substring(0, MAX_OUT / 2)}\n...skipping many lines.\nFinal outputs:\n ${output.substring(output.length - MAX_OUT / 2)}`;
-        }
-        else {
-            output = 'Action output:\n' + output.toString();
-        }
+        let output = summarizeOutput(bot.output);
         bot.output = '';
         return output;
     }

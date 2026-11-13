@@ -377,6 +377,7 @@ export class Agent {
             
             this.history.save();
         }
+        this.history.save();
 
         return used_command;
     }
