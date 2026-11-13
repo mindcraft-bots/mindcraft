@@ -1,6 +1,7 @@
 import { Viewer } from 'prismarine-viewer/viewer/lib/viewer.js';
 import { WorldView } from 'prismarine-viewer/viewer/lib/worldView.js';
 import { getBufferFromStream } from 'prismarine-viewer/viewer/lib/simpleUtils.js';
+import { getVersion, supportedVersions } from 'prismarine-viewer/viewer/lib/version.js';
 
 import THREE from 'three';
 import { createCanvas } from 'node-canvas-webgl/lib/index.js';
@@ -31,7 +32,15 @@ export class Camera extends EventEmitter {
     async _init () {
         const botPos = this.bot.entity.position;
         const center = new Vec3(botPos.x, botPos.y+this.bot.entity.height, botPos.z);
-        this.viewer.setVersion(this.bot.version);
+        // prismarine-viewer only has block models and textures for some versions, so use the closest set it has.
+        // chunks still have to be decoded with the real version, or block state ids map to the wrong blocks.
+        const assetVersion = getVersion(this.bot.version) ?? supportedVersions[supportedVersions.length - 1];
+        this.viewer.setVersion(assetVersion);
+        if (assetVersion !== this.bot.version) {
+            for (const worker of this.viewer.world.workers) {
+                worker.postMessage({ type: 'version', version: this.bot.version });
+            }
+        }
         // Load world
         const worldView = new WorldView(this.bot.world, this.viewDistance, center);
         this.viewer.listen(worldView);

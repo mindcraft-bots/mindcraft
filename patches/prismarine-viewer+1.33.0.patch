@@ -11,3 +11,109 @@ index 8945452..dab25be 100644
  
      this.mesh = new THREE.Object3D()
      for (const [name, jsonModel] of Object.entries(e.geometry)) {
+diff --git a/node_modules/prismarine-viewer/viewer/lib/models.js b/node_modules/prismarine-viewer/viewer/lib/models.js
+index 9f8938e..7517058 100644
+--- a/node_modules/prismarine-viewer/viewer/lib/models.js
++++ b/node_modules/prismarine-viewer/viewer/lib/models.js
+@@ -130,7 +130,7 @@ function renderLiquid (world, cursor, texture, type, biome, water, attr) {
+     if (!neighbor) continue
+     if (neighbor.type === type) continue
+     if ((neighbor.isCube && !isUp) || neighbor.material === 'plant' || neighbor.getProperties().waterlogged) continue
+-    if (neighbor.position.y < 0) continue
++    if (neighbor.position.y < world.minY) continue
+ 
+     let tint = [1, 1, 1]
+     if (water) {
+@@ -241,7 +241,7 @@ function renderElement (world, cursor, element, doAO, attr, globalMatrix, global
+       if (!neighbor) continue
+       if (cullIfIdentical && neighbor.type === block.type) continue
+       if (!neighbor.transparent && neighbor.isCube) continue
+-      if (neighbor.position.y < 0) continue
++      if (neighbor.position.y < world.minY) continue
+     }
+ 
+     const minx = element.from[0]
+diff --git a/node_modules/prismarine-viewer/viewer/lib/worker.js b/node_modules/prismarine-viewer/viewer/lib/worker.js
+index b743167..d2d4d72 100644
+--- a/node_modules/prismarine-viewer/viewer/lib/worker.js
++++ b/node_modules/prismarine-viewer/viewer/lib/worker.js
+@@ -23,6 +23,11 @@ function sectionKey (x, y, z) {
+ 
+ const dirtySections = {}
+ 
++// sections are indexed from the bottom of the world, which is below y=0 since 1.18
++function getSection (chunk, y) {
++  return chunk.sections[Math.floor((y - (chunk.minY ?? 0)) / 16)]
++}
++
+ function setSectionDirty (pos, value = true) {
+   const x = Math.floor(pos.x / 16) * 16
+   const y = Math.floor(pos.y / 16) * 16
+@@ -32,7 +37,7 @@ function setSectionDirty (pos, value = true) {
+   if (!value) {
+     delete dirtySections[key]
+     postMessage({ type: 'sectionFinished', key })
+-  } else if (chunk && chunk.sections[Math.floor(y / 16)]) {
++  } else if (chunk && getSection(chunk, y)) {
+     dirtySections[key] = value
+   } else {
+     postMessage({ type: 'sectionFinished', key })
+@@ -74,7 +79,7 @@ setInterval(() => {
+     y = parseInt(y, 10)
+     z = parseInt(z, 10)
+     const chunk = world.getColumn(x, z)
+-    if (chunk && chunk.sections[Math.floor(y / 16)]) {
++    if (chunk && getSection(chunk, y)) {
+       delete dirtySections[key]
+       const geometry = getSectionGeometry(x, y, z, world, blocksStates)
+       const transferable = [geometry.positions.buffer, geometry.normals.buffer, geometry.colors.buffer, geometry.uvs.buffer]
+diff --git a/node_modules/prismarine-viewer/viewer/lib/world.js b/node_modules/prismarine-viewer/viewer/lib/world.js
+index 269e235..7463c71 100644
+--- a/node_modules/prismarine-viewer/viewer/lib/world.js
++++ b/node_modules/prismarine-viewer/viewer/lib/world.js
+@@ -24,10 +24,12 @@ class World {
+     this.columns = {}
+     this.blockCache = {}
+     this.biomeCache = mcData(version).biomes
++    this.minY = 0
+   }
+ 
+   addColumn (x, z, json) {
+     const chunk = this.Chunk.fromJson(json)
++    this.minY = chunk.minY ?? 0
+     this.columns[columnKey(x, z)] = chunk
+     return chunk
+   }
+diff --git a/node_modules/prismarine-viewer/viewer/lib/worldrenderer.js b/node_modules/prismarine-viewer/viewer/lib/worldrenderer.js
+index 744224a..6288721 100644
+--- a/node_modules/prismarine-viewer/viewer/lib/worldrenderer.js
++++ b/node_modules/prismarine-viewer/viewer/lib/worldrenderer.js
+@@ -9,6 +9,10 @@ function mod (x, n) {
+   return ((x % n) + n) % n
+ }
+ 
++// overworld build limits since 1.18. workers skip the sections a world does not have
++const MIN_Y = -64
++const MAX_Y = 320
++
+ class WorldRenderer {
+   constructor (scene, numWorkers = 4) {
+     this.sectionMeshs = {}
+@@ -112,7 +116,7 @@ class WorldRenderer {
+     for (const worker of this.workers) {
+       worker.postMessage({ type: 'chunk', x, z, chunk })
+     }
+-    for (let y = 0; y < 256; y += 16) {
++    for (let y = MIN_Y; y < MAX_Y; y += 16) {
+       const loc = new Vec3(x, y, z)
+       this.setSectionDirty(loc)
+       this.setSectionDirty(loc.offset(-16, 0, 0))
+@@ -127,7 +131,7 @@ class WorldRenderer {
+     for (const worker of this.workers) {
+       worker.postMessage({ type: 'unloadChunk', x, z })
+     }
+-    for (let y = 0; y < 256; y += 16) {
++    for (let y = MIN_Y; y < MAX_Y; y += 16) {
+       this.setSectionDirty(new Vec3(x, y, z), false)
+       const key = `${x},${y},${z}`
+       const mesh = this.sectionMeshs[key]
