@@ -5,9 +5,59 @@ import { makeCompartment, lockdown } from './library/lockdown.js';
 import * as skills from './library/skills.js';
 import * as world from './library/world.js';
 import { Vec3 } from 'vec3';
-import {ESLint} from "eslint";
+import {ESLint, Linter} from "eslint";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const INTERRUPT_CHECK = '; if(bot.interrupt_code) {log(bot, "Code interrupted.");return;}';
+const LOOP_TYPES = ['ForStatement', 'ForInStatement', 'ForOfStatement', 'WhileStatement', 'DoWhileStatement'];
+const JUMP_TYPES = ['ReturnStatement', 'BreakStatement', 'ContinueStatement', 'ThrowStatement'];
+
+/**
+ * Makes generated code stoppable by adding an interrupt check after every statement in a block and inside every loop.
+ * Works on the syntax tree, so the checks can't land inside a string or split an if/else.
+ * @param {string} src - a complete script, like the filled in execTemplate.
+ * @returns {string} the script with checks added.
+ * @throws {SyntaxError} if the script can't be parsed.
+ */
+export function addInterruptChecks(src) {
+    const linter = new Linter();
+    const messages = linter.verify(src, { languageOptions: { ecmaVersion: 'latest', sourceType: 'script' } });
+    const fatal = messages.find(m => m.fatal);
+    if (fatal) throw new SyntaxError(`${fatal.message} (line ${fatal.line})`);
+
+    // inserts at the same position keep the order they are added in, and children are visited before their parents
+    const inserts = [];
+    const visit = (node) => {
+        for (const key in node) {
+            if (key === 'parent') continue;
+            const child = node[key];
+            if (Array.isArray(child)) child.forEach(c => c && typeof c.type === 'string' && visit(c));
+            else if (child && typeof child.type === 'string') visit(child);
+        }
+        if (node.type === 'BlockStatement') {
+            for (const statement of node.body) {
+                if (!JUMP_TYPES.includes(statement.type))
+                    inserts.push({ pos: statement.range[1], text: INTERRUPT_CHECK });
+            }
+        }
+        else if (LOOP_TYPES.includes(node.type) && node.body.type !== 'BlockStatement') {
+            inserts.push({ pos: node.body.range[0], text: '{' });
+            inserts.push({ pos: node.body.range[1], text: INTERRUPT_CHECK + '}' });
+        }
+    };
+    visit(linter.getSourceCode().ast);
+
+    inserts.forEach((insert, i) => insert.order = i);
+    inserts.sort((a, b) => a.pos - b.pos || a.order - b.order);
+    let result = '';
+    let last = 0;
+    for (const insert of inserts) {
+        result += src.slice(last, insert.pos) + insert.text;
+        last = insert.pos;
+    }
+    return result + src.slice(last);
+}
 
 export class Coder {
     constructor(agent) {
@@ -69,19 +119,32 @@ export class Coder {
                 no_code_failures++;
                 continue;
             }
+            if (res.indexOf('```') === res.lastIndexOf('```')) {
+                console.warn("Code block was never closed, response was likely cut off.");
+                messages.push({
+                    role: 'system',
+                    content: 'Error: your code block was never closed, so your response was probably cut off for being too long. Write shorter code, and do the task in smaller steps if needed.'
+                });
+                continue;
+            }
             code = res.substring(res.indexOf('```')+3, res.lastIndexOf('```'));
             const result = await this._stageCode(code);
-            const executionModule = result.func;
             const lintResult = await this._lintCode(result.src_lint_copy);
             if (lintResult) {
                 const message = 'Error: Code lint error:'+'\n'+lintResult+'\nPlease try again.';
                 console.warn("Linting error:"+'\n'+lintResult+'\n');
+                messages.push({ role: 'assistant', content: res });
                 messages.push({ role: 'system', content: message });
                 continue;
             }
-            if (!executionModule) {
-                console.warn("Failed to stage code, something is wrong.");
-                return 'Failed to stage code, something is wrong.';
+            let executionModule;
+            try {
+                executionModule = this._compileCode(result.src);
+            } catch (e) {
+                console.warn('Generated code could not be compiled: ' + e.toString());
+                messages.push({ role: 'assistant', content: res });
+                messages.push({ role: 'system', content: `Error: your code could not be compiled: ${e.toString()}\nPlease try again.` });
+                continue;
             }
 
             try {
@@ -154,8 +217,7 @@ export class Coder {
 
         return result ;
     }
-    // write custom code to file and import it
-    // write custom code to file and prepare for evaluation
+    // write custom code to file and prepare the sources for linting and evaluation
     async _stageCode(code) {
         code = this._sanitizeCode(code);
         let src = '';
@@ -164,8 +226,6 @@ export class Coder {
 
         console.log(`Generated code: """${code}"""`);
 
-        // this may cause problems in callback functions
-        code = code.replaceAll(';\n', '; if(bot.interrupt_code) {log(bot, "Code interrupted.");return;}\n');
         for (let line of code.split('\n')) {
             src += `    ${line}\n`;
         }
@@ -182,7 +242,12 @@ export class Coder {
         // } commented for now, useful to keep files for debugging
         this.file_counter++;
         
-        let write_result = await this._writeFilePromise('.' + this.fp + filename, src);
+        await this._writeFilePromise('.' + this.fp + filename, src);
+        return { src, src_lint_copy };
+    }
+
+    // only call on code that passed linting, since code with syntax errors will throw
+    _compileCode(src) {
         // This is where we determine the environment the agent's code should be exposed to.
         // It will only have access to these things, (in addition to basic javascript objects like Array, Object, etc.)
         // Note that the code may be able to modify the exposed objects.
@@ -192,13 +257,8 @@ export class Coder {
             world,
             Vec3,
         });
-        const mainFn = compartment.evaluate(src);
-        
-        if (write_result) {
-            console.error('Error writing code execution file: ' + write_result);
-            return null;
-        }
-        return { func:{main: mainFn}, src_lint_copy: src_lint_copy };
+        const mainFn = compartment.evaluate(addInterruptChecks(src));
+        return { main: mainFn };
     }
 
     _sanitizeCode(code) {
