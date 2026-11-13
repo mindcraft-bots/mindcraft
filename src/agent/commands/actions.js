@@ -308,6 +308,22 @@ export const actionsList = [
         })
     },
     {
+        name: '!fillBlocks',
+        description: 'Fill a box between two corners with one block type, or clear it with "air". Much faster than newAction for simple shapes like floors, walls and pillars.',
+        params: {
+            'type': { type: 'string', description: 'The block type to fill with.' },
+            'x1': { type: 'int', description: 'x coordinate of the first corner' },
+            'y1': { type: 'int', description: 'y coordinate of the first corner' },
+            'z1': { type: 'int', description: 'z coordinate of the first corner' },
+            'x2': { type: 'int', description: 'x coordinate of the opposite corner' },
+            'y2': { type: 'int', description: 'y coordinate of the opposite corner' },
+            'z2': { type: 'int', description: 'z coordinate of the opposite corner' }
+        },
+        perform: runAsAction(async (agent, type, x1, y1, z1, x2, y2, z2) => {
+            await skills.fillBlocks(agent.bot, type, x1, y1, z1, x2, y2, z2);
+        })
+    },
+    {
         name: '!attack',
         description: 'Attack and kill the nearest entity of a given type.',
         params: {'type': { type: 'string', description: 'The type of entity to attack.'}},

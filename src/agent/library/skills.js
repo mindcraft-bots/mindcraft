@@ -139,6 +139,105 @@ export async function wait(bot, milliseconds) {
     return true;
 }
 
+export async function runCommand(bot, command) {
+    /**
+     * Run a server command like /fill, /setblock or /tp and get the server's reply. Needs cheats or operator permission. Prefer this over bot.chat for commands, since the reply says why a command failed. Errors are always reported. Success messages are too, unless the server has command feedback turned off, so an empty reply means the command did not fail.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} command, the command to run, with or without the leading slash.
+     * @returns {Promise<string>} the server's reply, or an empty string if it did not reply.
+     * @example
+     * let reply = await skills.runCommand(bot, '/fill 10 64 10 14 64 14 oak_planks');
+     * log(bot, reply); // "Successfully filled 25 block(s)"
+     **/
+    if (!command.startsWith('/')) command = '/' + command;
+    const replies = [];
+    const onMessage = (message, position) => {
+        // command replies are system messages, but so are things like players joining and leaving
+        if (position === 'chat' || /(joined|left) the game$/.test(message)) return;
+        replies.push(message);
+    };
+    bot.on('messagestr', onMessage);
+    bot.chat(command);
+    // a reply arrives within a tick or two, then allow a moment for any extra lines
+    const start = Date.now();
+    while (replies.length === 0 && Date.now() - start < 300 && !bot.interrupt_code) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    if (replies.length > 0) await new Promise(resolve => setTimeout(resolve, 50));
+    bot.removeListener('messagestr', onMessage);
+    const reply = replies.join('\n');
+    if (reply) log(bot, `${command} -> ${reply}`);
+    return reply;
+}
+
+export async function fillBlocks(bot, blockType, x1, y1, z1, x2, y2, z2) {
+    /**
+     * Fill a box with one block type. With cheats this is a single /fill, otherwise every block is placed by hand from the bottom layer up. Use "air" to clear a box.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} blockType, the type of block to fill with. In cheat mode it can include a block state, like "oak_stairs[facing=north]".
+     * @param {number} x1, the x coordinate of one corner of the box.
+     * @param {number} y1, the y coordinate of one corner of the box.
+     * @param {number} z1, the z coordinate of one corner of the box.
+     * @param {number} x2, the x coordinate of the opposite corner.
+     * @param {number} y2, the y coordinate of the opposite corner.
+     * @param {number} z2, the z coordinate of the opposite corner.
+     * @returns {Promise<boolean>} true if every block in the box was filled, false otherwise.
+     * @example
+     * let p = world.getPosition(bot);
+     * await skills.fillBlocks(bot, "stone_bricks", p.x + 2, p.y, p.z, p.x + 6, p.y + 3, p.z);
+     **/
+    const [min_x, max_x] = [Math.floor(Math.min(x1, x2)), Math.floor(Math.max(x1, x2))];
+    const [min_y, max_y] = [Math.floor(Math.min(y1, y2)), Math.floor(Math.max(y1, y2))];
+    const [min_z, max_z] = [Math.floor(Math.min(z1, z2)), Math.floor(Math.max(z1, z2))];
+    const volume = (max_x - min_x + 1) * (max_y - min_y + 1) * (max_z - min_z + 1);
+    const block_name = blockType.split('[')[0];
+    if (block_name !== 'air' && mc.getBlockId(block_name) == null && mc.getItemId(block_name) == null) {
+        log(bot, `Cannot fill, ${block_name} is not a block type.`);
+        return false;
+    }
+
+    if (bot.modes.isOn('cheat') && !bot.restrict_to_inventory) {
+        const reply = await runCommand(bot, `/fill ${min_x} ${min_y} ${min_z} ${max_x} ${max_y} ${max_z} ${blockType}`);
+        // the reply can't be relied on, so check the corners that are close enough to read
+        await new Promise(resolve => setTimeout(resolve, 150));
+        const corners = [bot.blockAt(Vec3(min_x, min_y, min_z)), bot.blockAt(Vec3(max_x, max_y, max_z))].filter(block => block);
+        const filled = corners.every(block => block.name === block_name);
+        if (!filled) log(bot, `Fill failed, the block at ${corners.find(block => block.name !== block_name).position} is not ${block_name}.`);
+        else if (/no blocks were filled/i.test(reply)) log(bot, `That is not an error, the box was already ${block_name}.`);
+        else log(bot, `Filled (${min_x}, ${min_y}, ${min_z}) to (${max_x}, ${max_y}, ${max_z}) with ${blockType}.`);
+        return filled;
+    }
+
+    const max_volume = 1000;
+    if (volume > max_volume) {
+        log(bot, `Cannot fill ${volume} blocks by hand, the limit is ${max_volume}. Fill a smaller box.`);
+        return false;
+    }
+    let placed = 0;
+    let already = 0;
+    let failed = [];
+    for (let y = min_y; y <= max_y; y++) {
+        for (let x = min_x; x <= max_x; x++) {
+            for (let z = min_z; z <= max_z; z++) {
+                if (bot.interrupt_code) return false;
+                const existing = bot.blockAt(Vec3(x, y, z));
+                if (existing && existing.name === block_name) {
+                    already++;
+                    continue;
+                }
+                const success = await placeBlock(bot, blockType, x, y, z);
+                if (success) placed++;
+                else if (bot.blockAt(Vec3(x, y, z))?.name === block_name) already++; // something else placed it first
+                else failed.push(`(${x}, ${y}, ${z})`);
+            }
+        }
+    }
+    log(bot, `Filled ${placed} of ${volume} blocks with ${block_name}.`
+        + (already > 0 ? ` ${already} were already ${block_name}.` : '')
+        + (failed.length > 0 ? ` Failed at ${failed.length} positions: ${failed.slice(0, 20).join(' ')}` : ''));
+    return failed.length === 0;
+}
+
 export async function smeltItem(bot, itemName, num=1) {
     /**
      * Puts 1 coal in furnace and smelts the given item name, waits until the furnace runs out of fuel or input items.
@@ -610,9 +709,9 @@ export async function breakBlockAt(bot, x, y, z) {
 
 export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dontCheat=false) {
     /**
-     * Place the given block type at the given position. It will build off from any adjacent blocks. Will fail if there is a block in the way or nothing to build off of.
+     * Place the given block type at the given position. It will build off from any adjacent blocks. Will fail if there is a block in the way or nothing to build off of. In creative mode the item is supplied automatically, it does not need to be in your inventory.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} blockType, the type of block to place, which can be a block or item name.
+     * @param {string} blockType, the type of block to place, which can be a block or item name. In cheat mode it can include a block state to control orientation, like "oak_stairs[facing=north,half=top]". Doors and beds are placed as both halves.
      * @param {number} x, the x coordinate of the block to place.
      * @param {number} y, the y coordinate of the block to place.
      * @param {number} z, the z coordinate of the block to place.
@@ -642,43 +741,57 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
 
         // invert the facing direction
         let face = placeOn === 'north' ? 'south' : placeOn === 'south' ? 'north' : placeOn === 'east' ? 'west' : 'east';
-        if (blockType.includes('torch') && placeOn !== 'bottom') {
-            // insert wall_ before torch
-            blockType = blockType.replace('torch', 'wall_torch');
-            if (placeOn !== 'side' && placeOn !== 'top') {
+        // a block state given by the caller, like oak_stairs[facing=north], is used as is
+        const has_state = blockType.includes('[');
+        const withState = (state) => has_state ? blockType.replace(']', `,${state}]`) : `${blockType}[${state}]`;
+        if (!has_state) {
+            if (blockType.includes('torch') && placeOn !== 'bottom') {
+                // insert wall_ before torch
+                blockType = blockType.replace('torch', 'wall_torch');
+                if (placeOn !== 'side' && placeOn !== 'top') {
+                    blockType += `[facing=${face}]`;
+                }
+            }
+            if (blockType.includes('button') || blockType === 'lever') {
+                if (placeOn === 'top') {
+                    blockType += `[face=ceiling]`;
+                }
+                else if (placeOn === 'bottom') {
+                    blockType += `[face=floor]`;
+                }
+                else {
+                    blockType += `[facing=${face}]`;
+                }
+            }
+            if (blockType === 'ladder' || blockType === 'repeater' || blockType === 'comparator') {
                 blockType += `[facing=${face}]`;
             }
-        }
-        if (blockType.includes('button') || blockType === 'lever') {
-            if (placeOn === 'top') {
-                blockType += `[face=ceiling]`;
-            }
-            else if (placeOn === 'bottom') {
-                blockType += `[face=floor]`;
-            }
-            else {
+            if (blockType.includes('stairs')) {
                 blockType += `[facing=${face}]`;
             }
-        }
-        if (blockType === 'ladder' || blockType === 'repeater' || blockType === 'comparator') {
-            blockType += `[facing=${face}]`;
-        }
-        if (blockType.includes('stairs')) {
-            blockType += `[facing=${face}]`;
         }
         if (useDelay) { await new Promise(resolve => setTimeout(resolve, blockPlaceDelay)); }
         let msg = '/setblock ' + Math.floor(x) + ' ' + Math.floor(y) + ' ' + Math.floor(z) + ' ' + blockType;
         bot.chat(msg);
-        if (blockType.includes('door'))
+        if (blockType.includes('door') && !blockType.includes('trapdoor') && !blockType.includes('half=')) {
             if (useDelay) { await new Promise(resolve => setTimeout(resolve, blockPlaceDelay)); }
-            bot.chat('/setblock ' + Math.floor(x) + ' ' + Math.floor(y+1) + ' ' + Math.floor(z) + ' ' + blockType + '[half=upper]');
-        if (blockType.includes('bed'))
+            bot.chat('/setblock ' + Math.floor(x) + ' ' + Math.floor(y+1) + ' ' + Math.floor(z) + ' ' + withState('half=upper'));
+        }
+        if (blockType.includes('bed') && !blockType.includes('bedrock') && !blockType.includes('part=')) {
             if (useDelay) { await new Promise(resolve => setTimeout(resolve, blockPlaceDelay)); }
-            bot.chat('/setblock ' + Math.floor(x) + ' ' + Math.floor(y) + ' ' + Math.floor(z-1) + ' ' + blockType + '[part=head]');
+            // the head goes one block over in the direction the bed faces, which is north unless given
+            const facing = blockType.match(/facing=(\w+)/)?.[1] ?? 'north';
+            const head = { north: [0, -1], south: [0, 1], east: [1, 0], west: [-1, 0] }[facing] ?? [0, -1];
+            bot.chat('/setblock ' + Math.floor(x + head[0]) + ' ' + Math.floor(y) + ' ' + Math.floor(z + head[1]) + ' ' + withState('part=head'));
+        }
         log(bot, `Used /setblock to place ${blockType} at ${target_dest}.`);
         return true;
     }
 
+    // block states can only be set with cheats, placing by hand uses the plain block
+    if (blockType.includes('[')) {
+        blockType = blockType.substring(0, blockType.indexOf('['));
+    }
     let item_name = blockType;
     if (item_name == "redstone_wire")
         item_name = "redstone";
@@ -761,12 +874,16 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         bot.pathfinder.setMovements(new pf.Movements(bot));
         await bot.pathfinder.goto(inverted_goal);
     }
-    if (bot.entity.position.distanceTo(targetBlock.position) > 4.5) {
+    // reach is measured from the eyes, so blocks overhead are closer than they are to the feet
+    const reach = 4.5;
+    const eye_pos = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
+    if (eye_pos.distanceTo(target_dest.offset(0.5, 0.5, 0.5)) > reach) {
         // too far
-        let pos = targetBlock.position;
-        let movements = new pf.Movements(bot);
-        bot.pathfinder.setMovements(movements);
-        await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4));
+        try {
+            await goToGoal(bot, new pf.goals.GoalPlaceBlock(target_dest, bot.world, { range: reach, LOS: false }));
+        } catch (err) {
+            throw new Error(`Could not get within reach to place ${blockType} at ${target_dest}: ${err.message}`);
+        }
     }
 
     // will throw error if an entity is in the way, and sometimes even if the block was placed
@@ -783,7 +900,7 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
             return true;
         }
     } catch (err) {
-        log(bot, `Failed to place ${blockType} at ${target_dest}.`);
+        log(bot, `Failed to place ${blockType} at ${target_dest}: ${err.message}`);
         return false;
     }
 }
@@ -1100,15 +1217,33 @@ export async function goToGoal(bot, goal) {
 
     const doorCheckInterval = startDoorInterval(bot);
 
+    // the pathfinder retries forever when the bot can't physically follow its path, so give up after a few tries in one spot
+    const max_stuck_resets = 4;
+    let stuck_resets = 0;
+    let stuck_pos = null;
+    let stuck_error = null;
+    const onPathReset = (reason) => {
+        if (reason !== 'stuck') return;
+        const pos = bot.entity.position;
+        stuck_resets = stuck_pos && stuck_pos.distanceTo(pos) < 1 ? stuck_resets + 1 : 1;
+        stuck_pos = pos.clone();
+        if (stuck_resets >= max_stuck_resets) {
+            stuck_error = new Error(`Got stuck at ${pos.floored()} and could not move along the path`);
+            bot.pathfinder.setGoal(null);
+        }
+    };
+    bot.on('path_reset', onPathReset);
+
     bot.pathfinder.setMovements(final_movements);
     try {
         await bot.pathfinder.goto(goal);
-        clearInterval(doorCheckInterval);
         return true;
     } catch (err) {
+        // we need to catch so we can clean up, then rethrow the error
+        throw stuck_error ?? err;
+    } finally {
         clearInterval(doorCheckInterval);
-        // we need to catch so we can clean up the door check interval, then rethrow the error
-        throw err;
+        bot.removeListener('path_reset', onPathReset);
     }
 }
 
@@ -1137,16 +1272,15 @@ function startDoorInterval(bot) {
         
         if (stuck_time > 1200) {
             // shuffle positions so we're not always opening the same door
-            const positions = [
-                bot.entity.position.clone(),
-                bot.entity.position.offset(0, 0, 1),
-                bot.entity.position.offset(0, 0, -1), 
-                bot.entity.position.offset(1, 0, 0),
-                bot.entity.position.offset(-1, 0, 0),
-            ]
-            let elevated_positions = positions.map(position => position.offset(0, 1, 0));
-            positions.push(...elevated_positions);
-            positions.push(bot.entity.position.offset(0, 2, 0)); // above head
+            // includes diagonals and a step up, since the bot can end up beside a door that is one block higher
+            const positions = [];
+            for (let dx = -1; dx <= 1; dx++) {
+                for (let dz = -1; dz <= 1; dz++) {
+                    for (let dy = 0; dy <= 2; dy++) {
+                        positions.push(bot.entity.position.offset(dx, dy, dz));
+                    }
+                }
+            }
             positions.push(bot.entity.position.offset(0, -1, 0)); // below feet
             
             let currentIndex = positions.length;

@@ -4,6 +4,7 @@ import { getCommandDocs } from './index.js';
 import convoManager from '../conversation.js';
 import { checkLevelBlueprint, checkBlueprint } from '../tasks/construction_tasks.js';
 import { load } from 'cheerio';
+import { Vec3 } from 'vec3';
 
 const pad = (str) => {
     return '\n' + str + '\n';
@@ -49,7 +50,7 @@ export const queryList = [
             let action = agent.actions.currentActionLabel;
             if (agent.isIdle())
                 action = 'Idle';
-            res += `\- Current Action: ${action}`;
+            res += `\n- Current Action: ${action}`;
 
 
             let players = world.getNearbyPlayerNames(bot);
@@ -77,8 +78,8 @@ export const queryList = [
             if (res === 'INVENTORY') {
                 res += ': Nothing';
             }
-            else if (agent.bot.game.gameMode === 'creative') {
-                res += '\n(You have infinite items in creative mode. You do not need to gather resources!!)';
+            if (agent.bot.game.gameMode === 'creative') {
+                res += '\n(You have infinite items in creative mode. You do not need to gather resources, and placing a block does not need it in your inventory!!)';
             }
 
             let helmet = bot.inventory.slots[5];
@@ -127,6 +128,36 @@ export const queryList = [
                 res += `\n- First Solid Block Above Head: ${world.getFirstBlockAboveHead(bot, null, 32)}`;
             }
             return pad(res);
+        }
+    },
+    {
+        name: "!blockAt",
+        description: "Get the block at the given coordinates, including its state like facing or half.",
+        params: {
+            'x': { type: 'int', description: 'x coordinate' },
+            'y': { type: 'int', description: 'y coordinate' },
+            'z': { type: 'int', description: 'z coordinate' }
+        },
+        perform: function (agent, x, y, z) {
+            const block = agent.bot.blockAt(new Vec3(x, y, z));
+            if (!block) return pad(`The block at (${x}, ${y}, ${z}) is too far away to read.`);
+            const state = Object.entries(block.getProperties()).map(([key, value]) => `${key}=${value}`).join(',');
+            return pad(`Block at (${x}, ${y}, ${z}): ${block.name}${state ? `[${state}]` : ''}`);
+        }
+    },
+    {
+        name: "!scanRegion",
+        description: "List the blocks inside a box between two corners. Boxes of up to 4096 blocks also get a top-down map of every layer, with states like facing and half in its legend. Use it to check what a build actually looks like.",
+        params: {
+            'x1': { type: 'int', description: 'x coordinate of the first corner' },
+            'y1': { type: 'int', description: 'y coordinate of the first corner' },
+            'z1': { type: 'int', description: 'z coordinate of the first corner' },
+            'x2': { type: 'int', description: 'x coordinate of the opposite corner' },
+            'y2': { type: 'int', description: 'y coordinate of the opposite corner' },
+            'z2': { type: 'int', description: 'z coordinate of the opposite corner' }
+        },
+        perform: function (agent, x1, y1, z1, x2, y2, z2) {
+            return pad(world.scanRegion(agent.bot, x1, y1, z1, x2, y2, z2));
         }
     },
     {
