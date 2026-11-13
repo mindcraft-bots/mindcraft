@@ -262,6 +262,77 @@ export const tests = [
         }
     },
     {
+        name: 'goToPosition gets out of a fenced pen with bare hands, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode }) => {
+            await fill(5, 0, 5, 9, 0, 9, 'oak_fence');
+            await fill(6, 0, 6, 8, 0, 8, 'air');
+            await teleport(7, 0, 7);
+            await gamemode('survival');
+            const goal = at(1, 0, 1);
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+        }
+    },
+    {
+        name: 'goToPosition gets out of a dirt pit with bare hands, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode }) => {
+            await fill(4, 0, 4, 10, 3, 10, 'dirt');
+            await fill(7, 1, 7, 7, 3, 7, 'air');
+            await teleport(7, 1, 7);
+            await gamemode('survival');
+            const goal = at(1, 0, 1);
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+        }
+    },
+    {
+        name: 'goToPosition digs itself out when buried in gravel, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode }) => {
+            // a column of gravel comes down on the bot, as happens when mining under it
+            await teleport(7, 0, 7);
+            await gamemode('survival');
+            await fill(7, 0, 7, 7, 4, 7, 'gravel');
+            await sleep(500);
+            const goal = at(1, 0, 1);
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+            assert.ok(bot.health > 6, `health dropped to ${bot.health}`);
+        }
+    },
+    {
+        name: 'goToPosition cuts its way out of cobwebs, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode, give }) => {
+            await fill(5, 0, 5, 9, 1, 9, 'cobweb');
+            await teleport(7, 0, 7);
+            await gamemode('survival');
+            await give('stone_sword');
+            const goal = at(1, 0, 1);
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+        }
+    },
+    {
+        name: 'goToPosition climbs a ladder, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode }) => {
+            // a tower of stone it has no tool for, with a ladder up one side
+            await fill(7, 0, 7, 9, 4, 9, 'stone');
+            await fill(6, 0, 8, 6, 4, 8, 'ladder[facing=west]');
+            await teleport(3, 0, 8);
+            await gamemode('survival');
+            const goal = at(8, 5, 8);
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 0), true, bot.output);
+        }
+    },
+    {
+        name: 'goToPosition gets out of a boat first, in survival',
+        run: async ({ bot, at, command, teleport, gamemode }) => {
+            await teleport(7, 0, 7);
+            await gamemode('survival');
+            await command(`/summon oak_boat ${at(7, 0, 7).x + 0.5} ${at(7, 0, 7).y} ${at(7, 0, 7).z + 0.5}`);
+            await command('/ride @s mount @e[type=oak_boat,limit=1,sort=nearest]');
+            await sleep(500);
+            assert.ok(bot.vehicle, 'the bot did not get into the boat');
+            const goal = at(1, 0, 1);
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+        }
+    },
+    {
         name: 'digDown stops at the bottom and goToSurface climbs back out, in survival',
         run: async ({ bot, at, fill, teleport, gamemode, give }) => {
             await fill(4, 0, 4, 10, 5, 10, 'stone');

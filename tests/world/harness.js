@@ -76,21 +76,33 @@ export async function buildSite(bot, options = {}) {
     await waitFor(() => bot.entity.position.xzDistanceTo(centre) < 2, 5000, 'the teleport to the test site');
     await bot.waitForChunksToLoad();
     // a run that was killed leaves its platform behind, recognisable by its floor
-    const corners = [[-1, -1], [-1, SITE_SIZE], [SITE_SIZE, -1], [SITE_SIZE, SITE_SIZE]];
-    if (corners.every(([dx, dz]) => bot.blockAt(site.offset(dx, -1, dz))?.name === FLOOR)) {
+    let floor_blocks = 0;
+    for (let dx = -1; dx <= SITE_SIZE; dx++) {
+        for (let dz = -1; dz <= SITE_SIZE; dz++) {
+            if (bot.blockAt(site.offset(dx, -1, dz))?.name === FLOOR) floor_blocks++;
+        }
+    }
+    if (floor_blocks > (SITE_SIZE + 2) ** 2 / 2) {
         console.log('Removing the platform left behind by an earlier run.');
         await removeSite(bot, site);
         await waitFor(() => bot.blockAt(site.offset(-1, -1, -1))?.name === 'air', 5000, 'the old platform to be removed');
     }
+    const found = [];
     for (let dx = -1; dx <= SITE_SIZE; dx++) {
         for (let dz = -1; dz <= SITE_SIZE; dz++) {
             for (let dy = -1; dy < SITE_HEIGHT; dy++) {
                 const block = bot.blockAt(site.offset(dx, dy, dz));
-                if (!block || !block.name.endsWith('air')) {
-                    throw new Error(`The space for the test site is not empty, found ${block?.name ?? 'an unloaded chunk'} at ${site.offset(dx, dy, dz)}. Choose another spot with --at x,z or --y.`);
-                }
+                if (!block || !block.name.endsWith('air')) found.push(`${block?.name ?? 'an unloaded chunk'} at ${site.offset(dx, dy, dz)}`);
             }
         }
+    }
+    // a few stray blocks this high up are debris from an earlier run, more than that is somebody's build
+    if (found.length > 8) {
+        throw new Error(`The space for the test site is not empty, found ${found[0]} and ${found.length - 1} more blocks. Choose another spot with --at x,z or --y.`);
+    }
+    if (found.length > 0) {
+        console.log(`Clearing ${found.length} stray blocks from the test site: ${found.join(', ')}`);
+        await removeSite(bot, site);
     }
     bot.chat(`/fill ${site.x - 1} ${y - 1} ${site.z - 1} ${site.x + SITE_SIZE} ${y - 1} ${site.z + SITE_SIZE} ${FLOOR}`);
     bot.chat(`/tp @s ${centre.x} ${y} ${centre.z}`);
@@ -146,6 +158,7 @@ export function makeContext(bot, site) {
             await command(`/gamemode ${mode}`);
             await waitFor(() => bot.game.gameMode === mode, 3000, `the switch to ${mode} mode`);
             await command('/clear');
+            await waitFor(() => bot.inventory.items().length === 0, 3000, 'the inventory to be cleared');
         },
         /** Gives the test bot items and waits for them to arrive. */
         give: async (item, count = 1) => {
@@ -163,6 +176,9 @@ export function makeContext(bot, site) {
             await command(`/fill ${a.x} ${a.y - 1} ${a.z} ${b.x} ${a.y - 1} ${b.z} ${FLOOR}`);
             await command(`/kill @e[type=!player,distance=..40]`);
             if (bot.game.gameMode !== 'creative') await command('/gamemode creative');
+            // survival tests should not start with the damage or hunger of the test before
+            await command('/effect give @s instant_health 1 10 true');
+            await command('/effect give @s saturation 1 10 true');
             bot.modes.setOn('cheat', false);
             bot.output = '';
             bot.interrupt_code = false;

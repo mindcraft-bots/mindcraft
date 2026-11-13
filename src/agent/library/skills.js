@@ -690,7 +690,13 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         if (bot.interrupt_code)
             break;  
     }
-    // getting to a block can mean mining others on the way, so say what actually ended up in the inventory
+    // getting to a block can mean mining others on the way. pick up what those dropped,
+    // and say what actually ended up in the inventory
+    if (!bot.interrupt_code && bot.nearestEntity(entity => entity.name === 'item' && bot.entity.position.distanceTo(entity.position) < 8)) {
+        try {
+            await pickupNearbyItems(bot);
+        } catch (err) { /* out of reach, leave them */ }
+    }
     const inventory_after = world.getInventoryCounts(bot);
     const gained = Object.keys(inventory_after)
         .map(item => [item, inventory_after[item] - (inventory_before[item] || 0)])
@@ -1311,12 +1317,65 @@ async function swimToShore(bot) {
     return false;
 }
 
+async function getFree(bot) {
+    /**
+     * Deal with what keeps the bot from moving at all, which the pathfinder can't plan around:
+     * sitting in a boat or minecart, lying in bed, or being inside a block like fallen gravel or a cobweb.
+     **/
+    if (bot.vehicle) {
+        // sneaking is what gets a player out of a vehicle. bot.dismount() sends a jump, which newer servers ignore
+        bot.setControlState('sneak', true);
+        await new Promise(resolve => setTimeout(resolve, 500));
+        bot.setControlState('sneak', false);
+        bot.vehicle = null; // not always cleared when the server lets the bot out
+    }
+    if (bot.isSleeping) {
+        try { await bot.wake(); } catch (err) { /* already awake */ }
+    }
+    // a block counts as around the bot if it fills the point at the bot's eyes or shins,
+    // which leaves out the slab or path block it may be standing on
+    const blockAround = (height) => {
+        const point = bot.entity.position.offset(0, height, 0);
+        const block = bot.blockAt(point);
+        if (!block || !block.diggable) return null;
+        if (block.name === 'cobweb') return block;
+        const local = point.minus(block.position);
+        const inside = (block.shapes || []).some(([x1, y1, z1, x2, y2, z2]) =>
+            local.x >= x1 && local.x <= x2 && local.y >= y1 && local.y <= y2 && local.z >= z1 && local.z <= z2);
+        return inside ? block : null;
+    };
+    // head first, to stop suffocating. sand and gravel above drop into the gap, so after digging
+    // give them a moment to land and look again
+    let dug = false;
+    let clear_checks = 0;
+    // at the feet only dig what can land on or tangle a bot. digging anything else there risks digging away what it stands on
+    const canBury = (block) => /sand$|gravel|concrete_powder|cobweb|powder_snow/.test(block.name);
+    for (let i = 0; i < 20 && !bot.interrupt_code; i++) {
+        const at_feet = blockAround(0.2);
+        const block = blockAround(1.5) || (at_feet && canBury(at_feet) ? at_feet : null);
+        if (!block) {
+            if (!dug || ++clear_checks >= 2) break;
+            await new Promise(resolve => setTimeout(resolve, 400));
+            continue;
+        }
+        clear_checks = 0;
+        dug = true;
+        try {
+            await bot.tool.equipForBlock(block);
+            await bot.dig(block, true);
+        } catch (err) {
+            break;
+        }
+    }
+}
+
 export async function goToGoal(bot, goal) {
     /**
      * Navigate to the given goal. Use doors and attempt minimally destructive movements.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {pf.goals.Goal} goal, the goal to navigate to.
      **/
+    await getFree(bot);
     await swimToSurface(bot);
 
     const nonDestructiveMovements = new pf.Movements(bot);
@@ -1372,6 +1431,24 @@ export async function goToGoal(bot, goal) {
     };
     bot.on('path_reset', onPathReset);
 
+    // whatever the reason, a bot that has neither moved nor dug for this long is not going to arrive.
+    // this also catches the cases where the pathfinder goes quiet and never reports being stuck.
+    const max_stalled_ms = 30000;
+    let last_progress = Date.now();
+    let last_pos = bot.entity.position.clone();
+    const stallInterval = setInterval(() => {
+        const working = bot.targetDigBlock || bot.pathfinder.isMining() || bot.pathfinder.isBuilding();
+        if (working || bot.entity.position.distanceTo(last_pos) > 0.5) {
+            last_progress = Date.now();
+            last_pos = bot.entity.position.clone();
+        }
+        else if (Date.now() - last_progress > max_stalled_ms && !goal.isEnd(bot.entity.position.floored())) {
+            stuck_error = new Error(`Stopped making progress at ${bot.entity.position.floored()}`);
+            last_progress = Date.now();
+            bot.pathfinder.setGoal(null);
+        }
+    }, 1000);
+
     bot.pathfinder.setMovements(final_movements);
     try {
         try {
@@ -1389,6 +1466,7 @@ export async function goToGoal(bot, goal) {
         throw stuck_error ?? err;
     } finally {
         clearInterval(doorCheckInterval);
+        clearInterval(stallInterval);
         bot.removeListener('path_reset', onPathReset);
     }
 }
