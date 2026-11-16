@@ -226,6 +226,58 @@ export const tests = [
         }
     },
     {
+        name: 'goToPosition swims across a pool at a normal pace, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode }) => {
+            // two islands in a walled pool, with no way around and nothing to build with
+            await fill(0, 0, 0, 14, 4, 14, 'stone');
+            await fill(1, 1, 1, 13, 4, 13, 'air');
+            await fill(1, 1, 1, 13, 2, 13, 'water');
+            await fill(1, 1, 1, 3, 2, 13, 'stone');
+            await fill(11, 1, 1, 13, 2, 13, 'stone');
+            await teleport(2, 3, 7);
+            await gamemode('survival');
+            const goal = at(12, 3, 7);
+            const start = Date.now();
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+            assert.ok(Date.now() - start < 15000, `took ${((Date.now() - start) / 1000).toFixed(0)}s to swim 7 blocks`);
+        }
+    },
+    {
+        name: 'goToPosition swims across a pool overgrown with seagrass, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode }) => {
+            // seagrass is not a water block, and a pathfinder that takes it for air plans to walk along the bottom
+            await fill(0, 0, 0, 14, 5, 14, 'stone');
+            await fill(1, 1, 1, 13, 5, 13, 'air');
+            await fill(1, 1, 1, 13, 3, 13, 'water');
+            await fill(1, 1, 1, 13, 1, 13, 'seagrass');
+            await fill(1, 1, 1, 3, 3, 13, 'stone');
+            await fill(11, 1, 1, 13, 3, 13, 'stone');
+            await fill(4, 2, 1, 10, 2, 13, 'tall_seagrass[half=lower]');
+            await fill(4, 3, 1, 10, 3, 13, 'tall_seagrass[half=upper]');
+            await teleport(2, 4, 7);
+            await gamemode('survival');
+            const goal = at(12, 4, 7);
+            const start = Date.now();
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+            assert.ok(Date.now() - start < 15000, `took ${((Date.now() - start) / 1000).toFixed(0)}s to swim 7 blocks`);
+        }
+    },
+    {
+        name: 'goToPosition dives to a goal at the bottom of a pool, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode }) => {
+            await fill(4, 0, 4, 10, 4, 10, 'stone');
+            await fill(5, 1, 5, 9, 4, 9, 'water');
+            await teleport(4, 5, 4);
+            await gamemode('survival');
+            const goal = at(9, 1, 9);
+            const start = Date.now();
+            assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
+            assert.ok(bot.entity.position.y < at(0, 3, 0).y, `stayed up at y=${bot.entity.position.y}`);
+            assert.ok(Date.now() - start < 20000, `took ${((Date.now() - start) / 1000).toFixed(0)}s to dive 4 blocks`);
+            assert.ok(bot.health >= 18, `health dropped to ${bot.health}`);
+        }
+    },
+    {
         name: 'goToPosition goes around stone it has no pickaxe for, in survival',
         run: async ({ bot, at, fill, teleport, gamemode }) => {
             // a stone wall with a gap at the far end, digging straight through would be shorter
@@ -393,6 +445,24 @@ export const tests = [
             const start = Date.now();
             assert.equal(await skills.goToPosition(bot, a.x + 1, a.y + 1, a.z + 1, 0), false, bot.output);
             assert.ok(Date.now() - start < 60000, 'took more than a minute to give up');
+        }
+    },
+    {
+        name: 'goToPosition stops the bot when it gives up, in survival',
+        run: async ({ bot, at, command, teleport, expectBlock, gamemode }) => {
+            // the pathfinder walks the best path it found even when it can't get all the way,
+            // which must not go on after the skill has reported failure
+            const a = at(10, 0, 10);
+            await command(`/fill ${a.x} ${a.y} ${a.z} ${a.x + 2} ${a.y + 3} ${a.z + 2} bedrock hollow`);
+            await expectBlock(10, 0, 10, 'bedrock');
+            await teleport(0, 0, 0);
+            await gamemode('survival');
+            assert.equal(await skills.goToPosition(bot, a.x + 1, a.y + 1, a.z + 1, 0), false, bot.output);
+            assert.equal(bot.pathfinder.goal, null, 'the pathfinder still has a goal');
+            await sleep(500);
+            const stopped_at = bot.entity.position.clone();
+            await sleep(1500);
+            assert.ok(bot.entity.position.distanceTo(stopped_at) < 0.1, `kept walking, from ${stopped_at.floored()} to ${bot.entity.position.floored()}`);
         }
     },
 ];

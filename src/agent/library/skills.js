@@ -1305,10 +1305,10 @@ async function swimToShore(bot) {
         }
     }
     spots.sort((a, b) => a.distanceTo(feet) - b.distanceTo(feet));
-    for (const spot of spots.slice(0, 4)) {
+    for (const spot of spots.slice(0, 2)) {
         const start = Date.now();
         let out = false;
-        while (!out && Date.now() - start < 6000 && !bot.interrupt_code) {
+        while (!out && Date.now() - start < 5000 && !bot.interrupt_code) {
             await bot.lookAt(spot.offset(0.5, 1.6, 0.5), true);
             bot.setControlState('forward', true);
             bot.setControlState('jump', true);
@@ -1470,17 +1470,34 @@ export async function goToGoal(bot, goal) {
     }, 1000);
 
     bot.pathfinder.setMovements(final_movements);
+    const remaining = () => goal.heuristic(bot.entity.position.floored());
+    let closest = remaining();
+    let swam_to_shore = false;
     try {
-        try {
-            await bot.pathfinder.goto(goal);
-        } catch (err) {
-            // the pathfinder can't climb out of water with steep sides, so swim to the bank and try once more from there
-            if (!bot.entity.isInWater || bot.interrupt_code || !await swimToShore(bot)) throw err;
-            stuck_resets = 0;
-            stuck_error = null;
-            await bot.pathfinder.goto(goal);
+        for (let attempt = 0; ; attempt++) {
+            try {
+                await bot.pathfinder.goto(goal);
+                return true;
+            } catch (err) {
+                // goto gives up as soon as no full path is found, but leaves the pathfinder walking the best path it has.
+                // stop it, or it goes on steering the bot while this skill has returned and the next one is running
+                bot.pathfinder.setGoal(null);
+                if (bot.interrupt_code || stuck_error) throw err;
+                if (bot.entity.isInWater && !swam_to_shore) {
+                    // the pathfinder can't climb out of water with steep sides, so swim to the bank and try once more from there
+                    swam_to_shore = true;
+                    if (await swimToShore(bot)) continue;
+                }
+                // when the search ran out of time the bot was already following the start of the path.
+                // if that got it closer, search again from where it is now
+                if (err.name === 'Timeout' && attempt < 12 && remaining() < closest - 2) {
+                    closest = remaining();
+                    stuck_resets = 0;
+                    continue;
+                }
+                throw err;
+            }
         }
-        return true;
     } catch (err) {
         // we need to catch so we can clean up, then rethrow the error
         throw stuck_error ?? err;
