@@ -76,6 +76,11 @@
         "description": "Maximum number of recent messages to keep in context for LLM",
         "default": 15
     },
+    "max_memory_chars": {
+        "type": "number",
+        "description": "Length the agent is asked to keep its memory summary under. A summary is cut off at 1.5 times this",
+        "default": 4000
+    },
     "num_examples": {
         "type": "number",
         "description": "Number of examples to select to help prompt better LLM responses",

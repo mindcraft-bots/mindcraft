@@ -20,6 +20,9 @@ export class History {
         // Maximum number of messages to keep in context before saving chunk to memory
         this.max_messages = settings.max_messages;
 
+        // Length the model is asked to keep its memory summary under
+        this.max_memory_chars = settings.max_memory_chars ?? 4000;
+
         // Number of messages to remove from current history and save into memory
         this.summary_chunk_size = 5; 
         // chunking reduces expensive calls to promptMemSaving and appendFullHistory
@@ -39,12 +42,12 @@ export class History {
         }
         this.memory = new_memory;
 
-        // the prompt asks for less than this. models tend to overshoot a little, and cutting right at the
+        // the model is asked for max_memory_chars. models tend to overshoot a little, and cutting right at the
         // limit they were given would lose the end of nearly every summary, which is the newest information
-        const max_memory_chars = 1500;
-        if (this.memory.length > max_memory_chars) {
-            this.memory = this.memory.slice(0, max_memory_chars);
-            this.memory += `...(Memory truncated to ${max_memory_chars} chars. Compress it more next time)`;
+        const cutoff = Math.round(this.max_memory_chars * 1.5);
+        if (this.memory.length > cutoff) {
+            this.memory = this.memory.slice(0, cutoff);
+            this.memory += `...(Memory truncated to ${cutoff} chars. Compress it more next time)`;
         }
 
         console.log("Memory updated to: ", this.memory);
