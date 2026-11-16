@@ -1,10 +1,10 @@
 // Tests of a whole agent process driven by the mock model. Each test may give rules for what the model says,
 // which only apply to that test. The agent starts each test at site position (2, 0, 2) with an empty inventory
-// and an empty chat history. Coordinates are relative to the corner of the test site, as in the world tests.
+// and an empty chat history. Coordinates are relative to the corner of the test site, as in the skill tests.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'fs';
-import { sleep, waitFor } from '../world/harness.js';
+import { sleep, waitFor } from './site.js';
 
 const code = (source) => '```\n' + source + '\n```';
 const xyz = (pos) => `${pos.x}, ${pos.y}, ${pos.z}`;

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import * as skills from '../../src/agent/library/skills.js';
 import * as world from '../../src/agent/library/world.js';
-import { SITE_SIZE, sleep } from './harness.js';
+import { SITE_SIZE, sleep } from './site.js';
 
 export const tests = [
     {

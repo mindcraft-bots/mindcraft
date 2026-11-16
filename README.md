@@ -233,15 +233,15 @@ Some of the node modules that we depend on have bugs in them. To add a patch, ch
 
 ## Testing
 
-There are three kinds of tests, and none of them needs a model or an API key.
+There are two test suites, and neither needs a model or an API key.
 
 - `npm test` runs the unit tests in `tests/unit`. They cover logic that does not need a Minecraft world, like command parsing and how generated code is prepared for execution.
-- `npm run test:world` runs the ability tests in `tests/world`. A bot named `skill_tester` joins the world and calls skills like `placeBlock` and `collectBlock` directly, then checks the blocks and its inventory.
-- `npm run test:agent` runs the agent tests in `tests/agent`. They start a real agent process through `main.js`, with the scripted `mock` model in place of a language model, and talk to it through the MindServer. This covers what the other two can't: commands, the conversation loop, and writing and running code.
+- `npm run test:agent` runs the in-world tests in `tests/agent`, in two parts. The skill tests have a bot named `skill_tester` call skills like `placeBlock` and `collectBlock` directly, then check the blocks and its inventory. The agent tests start a real agent process through `main.js`, with the scripted `mock` model in place of a language model, and talk to it through the MindServer. That covers what the others can't: commands, the conversation loop, and writing and running code.
+- `npm run test:all` runs both suites.
 
-The last two need a world open to LAN with cheats enabled, on the host and port in `settings.js`. They work on a platform that the test bot builds high in the air and removes afterwards, so the terrain is left alone. Use `--filter text` to run some of the tests, and `--at x,z` or `--y` to move the platform.
+The in-world tests need a world open to LAN with cheats enabled, on the host and port in `settings.js`. They work on a platform that the test bot builds high in the air and removes afterwards, so the terrain is left alone. By default the platform is at y=200 above where the test bot joins, and the bot says in chat where that is. Use `--at x,z` or `--y` to move it, `--filter text` to run some of the tests, and `--only skills` or `--only agent` to run one part.
 
-To add a test, add an entry to `tests/world/skills.tests.js` or `tests/agent/agent.tests.js`. Each test gets an empty site and helpers that use coordinates relative to its corner. An agent test can also give rules for what the mock model answers, see `src/models/mock.js`.
+To add a test, add an entry to `tests/agent/skills.tests.js` or `tests/agent/agent.tests.js`. Each test gets an empty site and helpers that use coordinates relative to its corner. An agent test can also give rules for what the mock model answers, see `src/models/mock.js`.
 
 To message a running agent from the terminal, use `node tests/talk.js <agent> "<message>"`. A message that contains a command, like `!stats`, runs that command directly without the model, which is handy for trying out commands.
 

@@ -7,6 +7,11 @@ import { History } from '../../src/agent/history.js';
 const name = 'unit_test_history';
 after(() => rmSync(`./bots/${name}`, { recursive: true, force: true }));
 
+// summarizing prints the whole memory, which here is thousands of filler characters
+const console_log = console.log;
+console.log = () => {};
+after(() => { console.log = console_log; });
+
 // a history whose model answers every request for a summary with one of the given length
 function historyWithSummary(length, settings = {}) {
     setSettings({ max_messages: 15, ...settings });

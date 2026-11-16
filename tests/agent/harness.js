@@ -7,7 +7,7 @@ import { openSync, closeSync, readFileSync, writeFileSync, mkdtempSync } from 'f
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { sleep, waitFor } from '../world/harness.js';
+import { sleep, waitFor } from './site.js';
 
 const repo_root = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
