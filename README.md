@@ -61,6 +61,7 @@ You can configure the agent's name, model, and prompts in their profile like `an
 | `openai` | `OPENAI_API_KEY` | [docs](https://platform.openai.com/docs/models) |
 | `google` | `GEMINI_API_KEY` | [docs](https://ai.google.dev/gemini-api/docs/models/gemini) |
 | `anthropic` | `ANTHROPIC_API_KEY` | [docs](https://docs.anthropic.com/claude/docs/models-overview) |
+| `claude-code` (your Claude plan, through a signed in [Claude Code](https://claude.com/claude-code) CLI) | n/a | `claude-code/sonnet`, `opus`, `haiku` |
 | `xai` | `XAI_API_KEY` | [docs](https://docs.x.ai/docs) |
 | `deepseek` | `DEEPSEEK_API_KEY` | [docs](https://api-docs.deepseek.com/) |
 | `ollama` (local) | n/a | [docs](https://ollama.com/library) |

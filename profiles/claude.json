@@ -1,9 +1,7 @@
 {
     "name": "claude",
 
-    "model": {
-        "model": "claude-opus-5"
-    },
+    "model": "claude-code/opus",
 
-    "embedding": "openai"
+    "embedding": "openrouter"
 }

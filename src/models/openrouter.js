@@ -71,7 +71,15 @@ export class OpenRouter {
         return this.sendRequest(imageMessages, systemMessage);
     }
 
+    // any model from openrouter.ai/models?output_modalities=embeddings, like "openrouter/qwen/qwen3-embedding-8b"
     async embed(text) {
-        throw new Error('Embeddings are not supported by Openrouter.');
+        if (text.length > 8191)
+            text = text.slice(0, 8191);
+        const embedding = await this.openai.embeddings.create({
+            model: this.model_name || 'openai/text-embedding-3-small',
+            input: text,
+            encoding_format: 'float',
+        });
+        return embedding.data[0].embedding;
     }
 }
