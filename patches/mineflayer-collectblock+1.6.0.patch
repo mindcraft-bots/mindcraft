@@ -1,0 +1,91 @@
+diff --git a/node_modules/mineflayer-collectblock/lib/CollectBlock.js b/node_modules/mineflayer-collectblock/lib/CollectBlock.js
+index 445df38..74bf2ad 100644
+--- a/node_modules/mineflayer-collectblock/lib/CollectBlock.js
++++ b/node_modules/mineflayer-collectblock/lib/CollectBlock.js
+@@ -18,9 +18,11 @@ const BlockVeins_1 = require("./BlockVeins");
+ const Targets_1 = require("./Targets");
+ const events_1 = require("events");
+ const util_1 = require("util");
++// A drop that hasn't been picked up this long after reaching it never will be, it is stuck somewhere out of reach
++const PICKUP_TIMEOUT_MS = 3000;
+ function collectAll(bot, options) {
+     return __awaiter(this, void 0, void 0, function* () {
+-        while (!options.targets.empty) {
++        while (!options.targets.empty && !options.isCancelled()) {
+             yield (0, Inventory_1.emptyInventoryIfFull)(bot, options.chestLocations, options.itemFilter);
+             const closest = options.targets.getClosest();
+             if (closest == null)
+@@ -38,16 +40,23 @@ function collectAll(bot, options) {
+                     if (!closest.isValid)
+                         break;
+                     const tempEvents = new TemporarySubscriber_1.TemporarySubscriber(bot);
++                    let timer = null;
++                    // Waits for the drop to be picked up, but not for a drop that can't be, or after a cancel
+                     const waitForPickup = new Promise(resolve => {
+                         tempEvents.subscribeTo('entityGone', (entity) => {
+-                            if (entity === closest) {
+-                                tempEvents.cleanup();
++                            if (entity === closest)
+                                 resolve();
+-                            }
+                         });
++                        tempEvents.subscribeTo('collectBlock_cancel', () => resolve());
+                     });
+-                    yield bot.pathfinder.goto(new mineflayer_pathfinder_1.goals.GoalFollow(closest, 0));
+-                    yield waitForPickup;
++                    try {
++                        yield bot.pathfinder.goto(new mineflayer_pathfinder_1.goals.GoalFollow(closest, 0));
++                        yield Promise.race([waitForPickup, new Promise(resolve => { timer = setTimeout(resolve, PICKUP_TIMEOUT_MS); })]);
++                    }
++                    finally {
++                        clearTimeout(timer);
++                        tempEvents.cleanup();
++                    }
+                     break;
+                 }
+                 default: {
+@@ -181,7 +190,8 @@ class CollectBlock {
+                 ignoreNoPath: (_b = options.ignoreNoPath) !== null && _b !== void 0 ? _b : false,
+                 chestLocations: (_c = options.chestLocations) !== null && _c !== void 0 ? _c : this.chestLocations,
+                 itemFilter: (_d = options.itemFilter) !== null && _d !== void 0 ? _d : this.itemFilter,
+-                targets: this.targets
++                targets: this.targets,
++                isCancelled: () => this.cancelled
+             };
+             if (this.bot.pathfinder == null) {
+                 throw (0, Util_1.error)('UnresolvedDependency', 'The mineflayer-collectblock plugin relies on the mineflayer-pathfinder plugin to run!');
+@@ -196,6 +206,7 @@ class CollectBlock {
+             }
+             if (!optionsFull.append)
+                 yield this.cancelTask();
++            this.cancelled = false;
+             if (Array.isArray(target)) {
+                 this.targets.appendTargets(target);
+             }
+@@ -242,12 +253,25 @@ class CollectBlock {
+                     cb();
+                 return yield Promise.resolve();
+             }
++            this.cancelled = true;
++            // @ts-expect-error
++            this.bot.emit('collectBlock_cancel');
+             this.bot.pathfinder.stop();
+             if (cb != null) {
+                 // @ts-expect-error
+                 this.bot.once('collectBlock_finished', cb);
+             }
+-            yield (0, events_1.once)(this.bot, 'collectBlock_finished');
++            // Callers may ask again and again while waiting, they all share one listener
++            if (this.finished == null) {
++                this.finished = new Promise(resolve => {
++                    // @ts-expect-error
++                    this.bot.once('collectBlock_finished', () => {
++                        this.finished = null;
++                        resolve();
++                    });
++                });
++            }
++            yield this.finished;
+         });
+     }
+ }

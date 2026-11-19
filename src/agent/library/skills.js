@@ -121,7 +121,15 @@ export async function craftRecipe(bot, itemName, num=1) {
     const craftLimit = mc.calculateLimitingResource(inventory, requiredIngredients);
     
     try {
-        await bot.craft(recipe, Math.min(craftLimit.num, num), craftingTable);
+        // One craft at a time, with a resync in between. mineflayer sends the clicks of the next craft before the
+        // server's replies to the last one have arrived, the server answers clicks made on an old view with a full
+        // inventory update, and mineflayer then takes that old view as current. From the second craft on it put
+        // items in the wrong slots, crafted fewer than asked, or crafted something else entirely.
+        const times = Math.min(craftLimit.num, num);
+        for (let i = 0; i < times; i++) {
+            await bot.craft(recipe, 1, craftingTable);
+            if (i < times - 1) await syncInventory(bot);
+        }
     } catch (err) {
         await syncInventory(bot);
         log(bot, `Crafting ${itemName} failed: ${err.message}. You have ${world.getInventoryCounts(bot)[itemName] || 0} ${itemName}.`);

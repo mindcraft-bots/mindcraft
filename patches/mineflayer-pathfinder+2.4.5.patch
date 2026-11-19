@@ -1,5 +1,5 @@
 diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflayer-pathfinder/index.js
-index b38bd30..15ef1fa 100644
+index b38bd30..07131ab 100644
 --- a/node_modules/mineflayer-pathfinder/index.js
 +++ b/node_modules/mineflayer-pathfinder/index.js
 @@ -14,6 +14,7 @@ const interactableBlocks = require('./lib/interactable.json')
@@ -137,7 +137,17 @@ index b38bd30..15ef1fa 100644
      }
  
      if (bot.pathfinder.LOSWhenPlacingBlocks && returningPos) {
-@@ -514,9 +575,16 @@ function inject (bot) {
+@@ -473,6 +534,9 @@ function inject (bot) {
+     }
+ 
+     if (path.length === 0) {
++      // A stop is otherwise only carried out on reaching a node, which never comes without a path.
++      // Left pending, it would also cancel the next goal as soon as that is set.
++      if (stopPathing) stop()
+       return
+     }
+ 
+@@ -514,9 +578,16 @@ function inject (bot) {
      if (placing || nextPoint.toPlace.length > 0) {
        if (!placing) {
          placing = true
@@ -154,7 +164,7 @@ index b38bd30..15ef1fa 100644
  
        // Open gates or doors
        if (placingBlock?.useOne) {
-@@ -524,6 +592,9 @@ function inject (bot) {
+@@ -524,6 +595,9 @@ function inject (bot) {
          bot.activateBlock(bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z))).then(() => {
            lockUseBlock.release()
            placingBlock = nextPoint.toPlace.shift()
@@ -164,7 +174,7 @@ index b38bd30..15ef1fa 100644
          }, err => {
            console.error(err)
            lockUseBlock.release()
-@@ -550,6 +621,7 @@ function inject (bot) {
+@@ -550,6 +624,7 @@ function inject (bot) {
              lockEquipItem.release()
              const refBlock = bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z), false)
              if (!lockPlaceBlock.tryAcquire()) return
@@ -172,7 +182,7 @@ index b38bd30..15ef1fa 100644
              if (interactableBlocks.includes(refBlock.name)) {
                bot.setControlState('sneak', true)
              }
-@@ -557,6 +629,7 @@ function inject (bot) {
+@@ -557,6 +632,7 @@ function inject (bot) {
                .then(function () {
                  // Dont release Sneak if the block placement was not successful
                  bot.setControlState('sneak', false)
@@ -180,7 +190,7 @@ index b38bd30..15ef1fa 100644
                  if (bot.pathfinder.LOSWhenPlacingBlocks && placingBlock.returnPos) returningPos = placingBlock.returnPos.clone()
                })
                .catch(_ignoreError => {
-@@ -576,13 +649,19 @@ function inject (bot) {
+@@ -576,13 +652,19 @@ function inject (bot) {
      let dx = nextPoint.x - p.x
      const dy = nextPoint.y - p.y
      let dz = nextPoint.z - p.z
@@ -201,7 +211,7 @@ index b38bd30..15ef1fa 100644
        path.shift()
        if (path.length === 0) { // done
          // If the block the bot is standing on is not a full block only checking for the floored position can fail as
-@@ -609,6 +688,11 @@ function inject (bot) {
+@@ -609,6 +691,11 @@ function inject (bot) {
      bot.setControlState('jump', false)
  
      if (bot.entity.isInWater) {

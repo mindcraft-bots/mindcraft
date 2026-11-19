@@ -12,3 +12,31 @@ index 5ae5552..af28eef 100644
      const creative = bot.game.gameMode === 'creative'
      return block.digTime(
        type,
+diff --git a/node_modules/mineflayer/lib/plugins/inventory.js b/node_modules/mineflayer/lib/plugins/inventory.js
+index bab0eef..516ea38 100644
+--- a/node_modules/mineflayer/lib/plugins/inventory.js
++++ b/node_modules/mineflayer/lib/plugins/inventory.js
+@@ -30,9 +30,12 @@ function inject (bot, { hideErrors }) {
+   let sequence = 0
+ 
+   let nextActionNumber = 0 // < 1.17
+-  let stateId = -1
++  // Each window has its own state id, like in the vanilla client. With one shared id, the player inventory's
++  // updates that keep arriving while a crafting table or chest is open replaced the open window's id, every click
++  // in it went out with the wrong one, and the server answered each with a full resync that undid the clicks after it.
++  const stateIds = {}
+   if (bot.supportFeature('stateIdUsed')) {
+-    const listener = packet => { stateId = packet.stateId }
++    const listener = packet => { if (packet.windowId >= 0) stateIds[packet.windowId] = packet.stateId }
+     bot._client.on('window_items', listener)
+     bot._client.on('set_slot', listener)
+   }
+@@ -629,7 +632,7 @@ function inject (bot, { hideErrors }) {
+     if (bot.supportFeature('stateIdUsed')) { // 1.17.1 +
+       bot._client.write('window_click', {
+         windowId: window.id,
+-        stateId,
++        stateId: stateIds[window.id] ?? -1,
+         slot,
+         mouseButton,
+         mode,

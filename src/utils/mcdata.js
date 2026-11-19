@@ -123,6 +123,18 @@ export function initBot(username) {
         bot.acceptResourcePack();
     });
 
+    // Minecraft sizes the player with floats, 0.6F wide and 1.8F tall, so the server's hitbox is a hair bigger than
+    // the 0.3 and 1.8 that mineflayer's physics uses. A bot pressed against a wall or ceiling is then about 1e-8 of a
+    // block inside it from the server's point of view. Vanilla ignores that, but Paper counts it as clipping into the
+    // block and teleports the bot back, so it could never walk into a wall or jump up a step. With the float sizes
+    // the bot stops exactly where the server expects.
+    const matchServerHitbox = () => {
+        if (!bot.physics) return;
+        bot.physics.playerHalfWidth = Math.fround(0.6) / 2;
+        bot.physics.playerHeight = Math.fround(1.8);
+    };
+    bot.once('login', matchServerHitbox);
+    bot.once('spawn', matchServerHitbox);
     bot.once('login', () => {
         mc_version = bot.version;
         mcdata = minecraftData(mc_version);

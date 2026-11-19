@@ -4,7 +4,29 @@
 import assert from 'node:assert/strict';
 import * as skills from '../../src/agent/library/skills.js';
 import * as world from '../../src/agent/library/world.js';
-import { SITE_SIZE, sleep } from './site.js';
+import { SITE_SIZE, sleep, waitFor } from './site.js';
+
+/**
+ * Interrupts a running skill the way the agent does, again every 300 ms like ActionManager.stop,
+ * and checks that the skill returns well before the agent would kill itself for it (10 seconds).
+ */
+async function expectStopsWhenInterrupted(bot, running, within = 3000) {
+    let finished = false;
+    running.then(() => { finished = true; }, () => { finished = true; });
+    const listeners_before = bot.listenerCount('collectBlock_finished');
+    const start = Date.now();
+    while (!finished && Date.now() - start < within) {
+        bot.interrupt_code = true;
+        bot.stopDigging();
+        bot.collectBlock.cancelTask();
+        bot.pathfinder.stop();
+        await sleep(300);
+    }
+    assert.ok(finished, `still running ${within} ms after the interrupt. Output: ${bot.output}`);
+    await sleep(100);
+    assert.ok(bot.listenerCount('collectBlock_finished') <= listeners_before,
+        `${bot.listenerCount('collectBlock_finished')} collectBlock_finished listeners left behind`);
+}
 
 export const tests = [
     {
@@ -149,6 +171,33 @@ export const tests = [
         }
     },
     {
+        name: 'collectBlock stops when interrupted on the way to a block, in survival',
+        run: async ({ bot, fill, teleport, gamemode }) => {
+            await fill(14, 0, 14, 14, 0, 14, 'oak_log');
+            await teleport(0, 0, 0);
+            await gamemode('survival');
+            const collecting = skills.collectBlock(bot, 'oak_log', 1);
+            await waitFor(() => bot.pathfinder.isMoving(), 5000, 'the bot to start walking');
+            await sleep(500);
+            await expectStopsWhenInterrupted(bot, collecting);
+        }
+    },
+    {
+        name: 'collectBlock stops when interrupted while waiting to pick up a drop, in survival',
+        run: async ({ bot, fill, teleport, gamemode, command }) => {
+            await fill(5, 0, 5, 5, 0, 5, 'oak_log');
+            await teleport(3, 0, 5);
+            await gamemode('survival');
+            // a drop that can't be picked up, like one stuck where the bot can't reach it, is waited on until it is gone
+            const drop_spawned = new Promise(resolve => bot.once('itemDrop', resolve));
+            const collecting = skills.collectBlock(bot, 'oak_log', 1);
+            await drop_spawned;
+            await command('/data merge entity @e[type=item,limit=1,sort=nearest] {PickupDelay:32767s}');
+            await sleep(1000);
+            await expectStopsWhenInterrupted(bot, collecting);
+        }
+    },
+    {
         name: 'collectBlock in survival refuses a block it has no tool for',
         run: async ({ bot, fill, teleport, gamemode, block }) => {
             await fill(5, 0, 5, 5, 0, 5, 'iron_ore');
@@ -197,6 +246,38 @@ export const tests = [
             const goal = at(far, 0, far);
             assert.equal(await skills.goToPosition(bot, goal.x, goal.y, goal.z, 1), true, bot.output);
             assert.ok(bot.entity.position.distanceTo(goal) <= 2.5, `ended ${bot.entity.position.distanceTo(goal).toFixed(1)} blocks away`);
+        }
+    },
+    {
+        // Paper teleports a player back when its hitbox overlaps a block by any amount, and a bot whose hitbox
+        // is even 1e-8 smaller than the server's presses into every wall it walks against. Vanilla allows it.
+        name: 'goToPosition jumps up steps and out of a hole without the server pulling it back, in survival',
+        run: async ({ bot, at, fill, teleport, gamemode }) => {
+            let pulled_back = 0;
+            const count = () => pulled_back++;
+            bot.on('forcedMove', count);
+            try {
+                await gamemode('survival');
+                // two steps up along x
+                await fill(6, 0, 5, 9, 0, 9, 'stone');
+                await fill(8, 1, 5, 9, 1, 9, 'stone');
+                await teleport(2, 0, 7);
+                pulled_back = 0; // a teleport counts as a forced move too
+                const top = at(9, 2, 7);
+                assert.equal(await skills.goToPosition(bot, top.x, top.y, top.z, 0), true, bot.output);
+                const pulled_on_steps = pulled_back;
+                assert.ok(bot.entity.position.y >= top.y - 0.1, `stopped at y ${bot.entity.position.y.toFixed(2)}, below the top step`);
+                // a hole one block deep and wide, in a layer of stone on the floor
+                await fill(1, 0, 10, 5, 0, 13, 'stone');
+                await fill(3, 0, 11, 3, 0, 11, 'air');
+                await teleport(3, 0, 11);
+                pulled_back = 0;
+                assert.equal(await skills.moveAway(bot, 1), true, bot.output);
+                assert.ok(bot.entity.position.y >= at(0, 1, 0).y - 0.1, `still in the hole at y ${bot.entity.position.y.toFixed(2)}`);
+                assert.equal(pulled_on_steps + pulled_back, 0, `the server pulled the bot back ${pulled_on_steps} times on the steps and ${pulled_back} times getting out of the hole`);
+            } finally {
+                bot.off('forcedMove', count);
+            }
         }
     },
     {
