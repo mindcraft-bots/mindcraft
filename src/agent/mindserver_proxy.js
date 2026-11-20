@@ -2,6 +2,7 @@ import { io } from 'socket.io-client';
 import convoManager from './conversation.js';
 import { setSettings } from './settings.js';
 import { getFullState } from './library/full_state.js';
+import { getCommandSpec, buildCommand } from './commands/index.js';
 
 // agent's individual connection to the mindserver
 // always connect to localhost
@@ -76,6 +77,30 @@ class MindServerProxy {
             } catch (error) {
                 console.error('Error getting full state:', error);
                 callback(null);
+            }
+        });
+
+        this.socket.on('get-commands', (callback) => {
+            callback(getCommandSpec());
+        });
+
+        // a command picked in the MindServer page, as {name, params}. answers once it has finished, with what it reported
+        this.socket.on('run-command', async (from, command, callback) => {
+            try {
+                const built = buildCommand(command?.name, command?.params);
+                const result = await this.agent.runUserCommand(from, built);
+                callback({ result: result ?? null, error: built.error ?? null });
+            } catch (error) {
+                callback({ error: error.message });
+            }
+        });
+
+        this.socket.on('get-view-frame', async (callback) => {
+            try {
+                const vision = this.agent?.vision_interpreter;
+                callback(vision ? await vision.getViewFrame() : { status: 'view loading' });
+            } catch (error) {
+                callback({ status: `view failed: ${error.message}` });
             }
         });
 

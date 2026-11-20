@@ -20,20 +20,23 @@ const agent_listeners = [];
 const settings_spec = JSON.parse(readFileSync(path.join(__dirname, 'public/settings_spec.json'), 'utf8'));
 
 class AgentConnection {
-    constructor(settings, viewer_port) {
+    constructor(settings) {
         this.socket = null;
         this.settings = settings;
         this.in_game = false;
         this.full_state = null;
-        this.viewer_port = viewer_port;
+        this.view_pending = false;
+        // whether the page shows what it sees. starts as the setting says, and the page can switch it without a restart
+        this.view_on = !!settings.render_bot_view;
     }
     setSettings(settings) {
         this.settings = settings;
+        this.view_on = !!settings.render_bot_view;
     }
 }
 
-export function registerAgent(settings, viewer_port) {
-    let agentConnection = new AgentConnection(settings, viewer_port);
+export function registerAgent(settings) {
+    let agentConnection = new AgentConnection(settings);
     agent_connections[settings.profile.name] = agentConnection;
 }
 
@@ -110,6 +113,25 @@ export function createMindServer(host_public = false, port = 8080) {
         } catch (e) {
             res.setHeader('Content-Type', 'image/svg+xml');
             res.status(500).send('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="100%" height="100%" fill="#444"/><text x="50%" y="55%" font-size="12" fill="#bbb" text-anchor="middle">!</text></svg>');
+        }
+    });
+
+    // The game's own heart and food sprites, for the health and food rows
+    const hud_sprites = {
+        heart_container: 'heart/container.png', heart_full: 'heart/full.png', heart_half: 'heart/half.png',
+        food_empty: 'food_empty.png', food_full: 'food_full.png', food_half: 'food_half.png',
+    };
+    app.get('/assets/hud/:name.png', async (req, res) => {
+        const sprite = hud_sprites[req.params.name];
+        if (!sprite) return res.status(404).end();
+        try {
+            const mod = await import('minecraft-assets');
+            const assets = (mod.default || mod)('1.21.8');
+            res.setHeader('Content-Type', 'image/png');
+            res.setHeader('Cache-Control', 'max-age=86400');
+            res.sendFile(path.join(assets.directory, 'gui', 'sprites', 'hud', sprite));
+        } catch {
+            res.status(404).end();
         }
     });
 
@@ -267,6 +289,31 @@ export function createMindServer(host_public = false, port = 8080) {
 			}
 		});
 
+        // shows or hides what an agent sees. its camera only runs while frames are asked for, so hiding it frees that
+        socket.on('set-view', (agentName, on) => {
+            const agent = agent_connections[agentName];
+            if (!agent) return;
+            agent.view_on = !!on;
+            agentsStatusUpdate();
+        });
+
+        // the commands an agent has, as data, so the page can build a form for each without knowing them
+        socket.on('get-commands', (agentName, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback({ error: `${agentName} is not in game.` });
+            agent.socket.timeout(5000).emit('get-commands', (err, commands) => {
+                callback(err ? { error: `${agentName} did not answer.` } : { commands });
+            });
+        });
+
+        // runs a command as {name, params}. the callback gets what it reported once it has finished, which for an action can take minutes
+        socket.on('run-command', (agentName, command, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback?.({ error: `${agentName} is not in game.` });
+            const { from, ...rest } = command ?? {};
+            agent.socket.emit('run-command', from || 'ADMIN', rest, (res) => callback?.(res));
+        });
+
         socket.on('bot-output', (agentName, message) => {
             io.emit('bot-output', agentName, message);
         });
@@ -281,7 +328,7 @@ export function createMindServer(host_public = false, port = 8080) {
     }
     const host = 'localhost';
     server.listen(port, host, () => {
-        console.log(`MindServer running on port ${port} on host ${host}`);
+        console.log(`MindServer running at http://localhost:${port}`);
     });
 
     return server;
@@ -297,8 +344,8 @@ function agentsStatusUpdate(socket) {
         agents.push({
             name: agentName, 
             in_game: conn.in_game,
-            viewerPort: conn.viewer_port,
-            socket_connected: !!conn.socket
+            socket_connected: !!conn.socket,
+            view_on: conn.view_on,
         });
     };
     socket.emit('agents-status', agents);
@@ -306,9 +353,11 @@ function agentsStatusUpdate(socket) {
 
 
 let listenerInterval = null;
+let viewInterval = null;
 function addListener(listener_socket) {
     agent_listeners.push(listener_socket);
     if (agent_listeners.length === 1) {
+        viewInterval = setInterval(sendViewFrames, 500);
         listenerInterval = setInterval(async () => {
             const states = {};
             for (let agentName in agent_connections) {
@@ -336,6 +385,25 @@ function removeListener(listener_socket) {
     if (agent_listeners.length === 0) {
         clearInterval(listenerInterval);
         listenerInterval = null;
+        clearInterval(viewInterval);
+        viewInterval = null;
+    }
+}
+
+// Asks each agent that shows its view for a picture of it, while a page is open to see it.
+// Agents render on their own main thread, so only one request per agent is out at a time.
+function sendViewFrames() {
+    for (let agentName in agent_connections) {
+        const agent = agent_connections[agentName];
+        if (!agent.in_game || !agent.socket || !agent.view_on || agent.view_pending) continue;
+        agent.view_pending = true;
+        agent.socket.timeout(5000).emit('get-view-frame', (err, view) => {
+            agent.view_pending = false;
+            if (err) view = { status: 'view not responding' };
+            for (let listener of agent_listeners) {
+                listener.emit('bot-view', agentName, view);
+            }
+        });
     }
 }
 

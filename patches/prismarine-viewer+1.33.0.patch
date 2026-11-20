@@ -1,8 +1,30 @@
+diff --git a/node_modules/prismarine-viewer/viewer/lib/entities.js b/node_modules/prismarine-viewer/viewer/lib/entities.js
+index 459e3f3..65474e5 100644
+--- a/node_modules/prismarine-viewer/viewer/lib/entities.js
++++ b/node_modules/prismarine-viewer/viewer/lib/entities.js
+@@ -37,6 +37,9 @@ function getEntityMesh (entity, scene) {
+     }
+   }
+ 
++  // no model for it. it used to be drawn as a magenta box, which for most such entities (dropped items and
++  // newer mobs) had no size, and three.js printed a whole geometry object for each one
++  if (typeof entity.width !== 'number' || typeof entity.height !== 'number') return null
+   const geometry = new THREE.BoxGeometry(entity.width, entity.height, entity.width)
+   geometry.translate(0, entity.height / 2, 0)
+   const material = new THREE.MeshBasicMaterial({ color: 0xff00ff })
 diff --git a/node_modules/prismarine-viewer/viewer/lib/entity/Entity.js b/node_modules/prismarine-viewer/viewer/lib/entity/Entity.js
-index 8945452..dab25be 100644
+index 8945452..926f404 100644
 --- a/node_modules/prismarine-viewer/viewer/lib/entity/Entity.js
 +++ b/node_modules/prismarine-viewer/viewer/lib/entity/Entity.js
-@@ -203,7 +203,7 @@ function getMesh (texture, jsonModel) {
+@@ -195,6 +195,7 @@ function getMesh (texture, jsonModel) {
+     texture.wrapS = THREE.RepeatWrapping
+     texture.wrapT = THREE.RepeatWrapping
+     material.map = texture
++    material.needsUpdate = true // the material was compiled before it had a texture
+   })
+ 
+   return mesh
+@@ -203,7 +204,7 @@ function getMesh (texture, jsonModel) {
  class Entity {
    constructor (version, type, scene) {
      const e = entities[type]
@@ -33,6 +55,28 @@ index 9f8938e..7517058 100644
      }
  
      const minx = element.from[0]
+diff --git a/node_modules/prismarine-viewer/viewer/lib/viewer.js b/node_modules/prismarine-viewer/viewer/lib/viewer.js
+index db02d90..b2a4c53 100644
+--- a/node_modules/prismarine-viewer/viewer/lib/viewer.js
++++ b/node_modules/prismarine-viewer/viewer/lib/viewer.js
+@@ -7,7 +7,7 @@ const { getVersion } = require('./version')
+ const { Vec3 } = require('vec3')
+ 
+ class Viewer {
+-  constructor (renderer) {
++  constructor (renderer, numWorkers = 4) {
+     this.scene = new THREE.Scene()
+     this.scene.background = new THREE.Color('lightblue')
+ 
+@@ -22,7 +22,7 @@ class Viewer {
+     const size = renderer.getSize(new THREE.Vector2())
+     this.camera = new THREE.PerspectiveCamera(75, size.x / size.y, 0.1, 1000)
+ 
+-    this.world = new WorldRenderer(this.scene)
++    this.world = new WorldRenderer(this.scene, numWorkers)
+     this.entities = new Entities(this.scene)
+     this.primitives = new Primitives(this.scene, this.camera)
+ 
 diff --git a/node_modules/prismarine-viewer/viewer/lib/worker.js b/node_modules/prismarine-viewer/viewer/lib/worker.js
 index b743167..d2d4d72 100644
 --- a/node_modules/prismarine-viewer/viewer/lib/worker.js

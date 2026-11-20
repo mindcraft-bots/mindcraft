@@ -6,7 +6,6 @@ const settings = {
 
     // the mindserver manages all agents and hosts the UI
     "mindserver_port": 8081,
-    "auto_open_ui": true, // opens UI in browser on startup
     
     "base_profile": "assistant", // survival, assistant, creative, or god_mode
     "profiles": [
@@ -40,7 +39,7 @@ const settings = {
     "chat_ingame": true, // bot responses are shown in minecraft chat
     "language": "en", // translate to/from this language. Supports these language names: https://cloud.google.com/translate/docs/languages
     "max_ingame_chat_chars": 1000, // max number of characters allowed in a single in-game chat message (avoids being kicked for spam)
-    "render_bot_view": true, // show bot's view in browser at localhost:3000, 3001...
+    "render_bot_view": true, // show what each bot sees on the mindserver page
 
     "allow_insecure_coding": false, // allows newAction command and model can write/run code on your computer. enable at own risk
     "allow_vision": true, // allows vision model to interpret screenshots as inputs

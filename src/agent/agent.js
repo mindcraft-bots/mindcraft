@@ -11,7 +11,6 @@ import { MemoryBank } from './memory_bank.js';
 import { SelfPrompter } from './self_prompter.js';
 import convoManager from './conversation.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
-import { addBrowserViewer } from './vision/browser_viewer.js';
 import { serverProxy, sendOutputToServer } from './mindserver_proxy.js';
 import settings from './settings.js';
 import { Task } from './tasks/tasks.js';
@@ -109,7 +108,6 @@ export class Agent {
         this.bot.once('spawn', async () => {
             try {
                 clearTimeout(spawnTimeout);
-                addBrowserViewer(this.bot, count_id);
                 console.log('Initializing vision intepreter...');
                 this.vision_interpreter = new VisionInterpreter(this, settings.allow_vision);
 
@@ -278,15 +276,7 @@ export class Agent {
                     this.routeResponse(source, `Command '${user_command_name}' does not exist.`);
                     return false;
                 }
-                this.routeResponse(source, `*${source} used ${user_command_name.substring(1)}*`);
-                if (user_command_name === '!newAction') {
-                    // all user-initiated commands are ignored by the bot except for this one
-                    // add the preceding message to the history to give context for newAction
-                    this.history.add(source, message);
-                }
-                let execute_res = await executeCommand(this, parseLegacyCommand(message));
-                if (execute_res)
-                    this.routeResponse(source, execute_res);
+                await this.runUserCommand(source, parseLegacyCommand(message), message);
                 return true;
             }
         }
@@ -371,6 +361,29 @@ export class Agent {
         this.history.save();
 
         return used_command;
+    }
+
+    /**
+     * Runs a command a player gave directly, typed in chat or picked in the MindServer page, without asking the model.
+     * @param {string} source - who gave it.
+     * @param {Object} command - from parseLegacyCommand or buildCommand.
+     * @param {string} message - what they wrote, if they typed it. Defaults to a newAction's prompt.
+     * @returns {Promise<string | undefined>} what the command reported.
+     */
+    async runUserCommand(source, command, message = null) {
+        if (command.error) {
+            this.routeResponse(source, command.error);
+            return command.error;
+        }
+        this.routeResponse(source, `*${source} used ${command.commandName.substring(1)}*`);
+        if (command.commandName === '!newAction') {
+            // the model only sees this one of the commands a player gives, since it writes the code from it
+            this.history.add(source, message ?? command.params.prompt);
+        }
+        const result = await executeCommand(this, command);
+        if (result)
+            this.routeResponse(source, result);
+        return result;
     }
 
     /**

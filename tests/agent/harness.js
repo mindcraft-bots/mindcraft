@@ -88,7 +88,6 @@ export async function startAgent(options) {
     const settings = {
         profiles: [profile_path],
         mindserver_port: port,
-        auto_open_ui: false,
         render_bot_view: false,
         allow_vision: false,
         allow_insecure_coding: true,

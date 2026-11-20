@@ -334,6 +334,27 @@ export async function executeCommand(agent, command) {
     return await getCommand(command.commandName).perform(agent, ...command.args);
 }
 
+/**
+ * Every command the agent can use, described as data, for building a form for each one in the MindServer page.
+ * @returns {{name: string, description: string, action: boolean,
+ *   params: {name: string, type: string, description: string, optional: boolean, default?: any, domain?: Array}[]}[]}
+ */
+export function getCommandSpec() {
+    return commandList.map(command => ({
+        name: withoutBang(command.name),
+        description: command.description,
+        action: isAction(command.name),
+        params: commandParams(command).map(([name, param]) => ({
+            name,
+            type: param.type,
+            description: param.description,
+            optional: !!param.optional,
+            ...(param.default !== undefined && { default: param.default }),
+            ...(param.domain && { domain: param.domain }),
+        })),
+    }));
+}
+
 export function getCommandDocs(agent) {
     let docs = `\n*COMMAND DOCS\nYou can use the following commands to perform actions and get information about the world.\n` +
         `To use a command, end your response with a code block labeled "command" that holds a JSON object with the command's name and params, like this:\n` +

@@ -124,7 +124,7 @@
     },
     "render_bot_view": {
         "type": "boolean",
-        "description": "Whether to render bot view for user observation. Does not give bot vision.",
+        "description": "Whether to show what the bot sees on this page. Does not give the bot vision.",
         "default": false
     },
     "allow_insecure_coding": {

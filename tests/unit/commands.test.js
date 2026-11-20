@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     parseCommandBlock, parseLegacyCommand, containsLegacyCommand, buildCommand, commandBlock, formatCommand,
-    commandExists, getCommandDocs,
+    commandExists, getCommandDocs, getCommandSpec,
 } from '../../src/agent/commands/index.js';
 
 const block = (json, label = 'command') => '```' + label + '\n' + json + '\n```';
@@ -97,4 +97,19 @@ test('documents every command that is not blocked, in the new syntax', () => {
     assert.ok(!docs.includes('scanRegion:'));
     assert.ok(docs.includes('```command\n{"name": "collectBlocks"'));
     assert.ok(!/\n![a-z]/.test(docs), 'the docs still list a command with a "!"');
+});
+
+test('describes every command as data, with what a form needs for each param', () => {
+    const spec = getCommandSpec();
+    const collect = spec.find(c => c.name === 'collectBlocks');
+    assert.equal(collect.action, true);
+    assert.deepEqual(collect.params.map(p => [p.name, p.type, p.optional]), [['type', 'BlockName', false], ['num', 'int', false]]);
+    assert.ok(collect.params.every(p => p.description));
+    assert.equal(spec.find(c => c.name === 'stats').action, false);
+    for (const command of spec) {
+        // each one builds from the spec's own param names, so a form made from it can run it
+        const params = Object.fromEntries(command.params.filter(p => !p.optional).map(p => [p.name, null]));
+        assert.ok(!buildCommand(command.name, {}).error?.includes('is not a command'), command.name);
+        assert.deepEqual(Object.keys(params).filter(name => !command.params.find(p => p.name === name)), []);
+    }
 });
