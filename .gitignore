@@ -28,3 +28,6 @@ tasks/construction_tasks/train/**
 server_data*
 **/.DS_Store
 src/mindcraft-py/__pycache__/
+
+# one-off probes and experiments, not part of the project
+scratch/
