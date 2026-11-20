@@ -1,35 +1,98 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { containsCommand, commandExists, parseCommandMessage, truncCommandMessage, getCommandDocs } from '../../src/agent/commands/index.js';
+import {
+    parseCommandBlock, parseLegacyCommand, containsLegacyCommand, buildCommand, commandBlock, formatCommand,
+    commandExists, getCommandDocs,
+} from '../../src/agent/commands/index.js';
 
-test('finds the first command in a message', () => {
-    assert.equal(containsCommand('On it! !goToCoordinates(1, 64, -3, 2)'), '!goToCoordinates');
-    assert.equal(containsCommand('Let me check. !stats'), '!stats');
-    assert.equal(containsCommand('Nothing to do here.'), null);
+const block = (json, label = 'command') => '```' + label + '\n' + json + '\n```';
+
+test('runs the command in a block labeled command', () => {
+    const message = 'On it!\n' + block('{"name": "goToCoordinates", "params": {"x": 1, "y": 64.5, "z": -3, "closeness": 2}}');
+    const command = parseCommandBlock(message);
+    assert.equal(command.commandName, '!goToCoordinates');
+    assert.deepEqual(command.args, [1, 64.5, -3, 2]);
+    assert.equal(message.substring(0, command.start), 'On it!\n');
+    assert.equal(command.end, message.length);
 });
 
-test('parses numbers, strings and booleans', () => {
-    assert.deepEqual(parseCommandMessage('!goToCoordinates(1, 64.5, -3, 2)'), { commandName: '!goToCoordinates', args: [1, 64.5, -3, 2] });
-    assert.deepEqual(parseCommandMessage('!setMode("hunting", false)'), { commandName: '!setMode', args: ['hunting', false] });
-    assert.deepEqual(parseCommandMessage('!fillBlocks("oak_stairs[facing=north]", 0, 64, 0, 4, 64, 4)').args, ['oak_stairs[facing=north]', 0, 64, 0, 4, 64, 4]);
-    assert.deepEqual(parseCommandMessage('!stats'), { commandName: '!stats', args: [] });
+test('puts params in the order the command takes them, whatever order they are written in', () => {
+    const command = parseCommandBlock(block('{"name": "setMode", "params": {"on": false, "mode_name": "hunting"}}'));
+    assert.deepEqual(command.args, ['hunting', false]);
 });
 
-test('reports bad calls as text for the model', () => {
-    assert.match(parseCommandMessage('!goToCoordinates(1, 2)'), /given 2 args, but requires 4/);
-    assert.match(parseCommandMessage('!flyToTheMoon(1)'), /is not a command/);
-    assert.match(parseCommandMessage('!digDown(0)'), /must be an element of/);
+test('leaves out params for a command without any', () => {
+    assert.deepEqual(parseCommandBlock(block('{"name": "stats"}')).args, []);
+    assert.deepEqual(parseCommandBlock(block('{"name": "stats", "params": {}}')).args, []);
+});
+
+test('does not run commands that are only mentioned', () => {
+    assert.equal(parseCommandBlock('I can use the !goToPlayer command to come to you, or goToPlayer("bob", 3).'), null);
+    assert.equal(parseCommandBlock('Here is some code:\n```js\nawait skills.goToPlayer(bot, "bob");\n```'), null);
+    assert.equal(parseCommandBlock('Data:\n```json\n{"name": "not a command"}\n```'), null);
+});
+
+test('accepts a json or unlabeled block that names a command', () => {
+    assert.equal(parseCommandBlock(block('{"name": "inventory"}', 'json')).commandName, '!inventory');
+    assert.equal(parseCommandBlock(block('{"name": "inventory"}', '')).commandName, '!inventory');
+    assert.equal(parseCommandBlock(block('{"name": "!inventory"}')).commandName, '!inventory');
+    assert.equal(parseCommandBlock(block('{"command": "inventory"}', 'COMMAND')).commandName, '!inventory');
+});
+
+test('uses the last command block when there are several', () => {
+    const message = 'For example:\n' + block('{"name": "stats"}') + '\nBut really:\n' + block('{"name": "inventory"}') + '\nand more text';
+    const command = parseCommandBlock(message);
+    assert.equal(command.commandName, '!inventory');
+    assert.ok(message.substring(command.end).startsWith('\nand more text'));
+});
+
+test('accepts numbers and booleans written as strings', () => {
+    assert.deepEqual(parseCommandBlock(block('{"name": "setMode", "params": {"mode_name": "hunting", "on": "false"}}')).args, ['hunting', false]);
+    assert.deepEqual(parseCommandBlock(block('{"name": "moveAway", "params": {"distance": "5"}}')).args, [5]);
+});
+
+test('reports bad commands clearly, so the model can fix them', () => {
+    assert.match(parseCommandBlock(block('{"name": "flyToTheMoon"}')).error, /flyToTheMoon is not a command/);
+    assert.match(parseCommandBlock(block('{"name": "goToCoordinates", "params": {"x": 1, "y": 2}}')).error, /missing param 'z'.*x \(number\), y \(number\), z \(number\), closeness \(number\)/);
+    assert.match(parseCommandBlock(block('{"name": "moveAway", "params": {"distance": 5, "speed": 2}}')).error, /has no param 'speed'/);
+    assert.match(parseCommandBlock(block('{"name": "digDown", "params": {"distance": 0}}')).error, /must be in \[1, /);
+    assert.match(parseCommandBlock(block('{"name": "digDown", "params": {"distance": 2.5}}')).error, /whole number/);
+    assert.match(parseCommandBlock(block('{"name": "moveAway", "params": {"distance": "far"}}')).error, /must be a number/);
+    assert.match(parseCommandBlock(block('{"name": "stats",}')).error, /not valid JSON/);
+    assert.match(parseCommandBlock(block('["stats"]')).error, /one JSON object/);
+    assert.match(parseCommandBlock(block('{"name": "moveAway", "params": [5]}')).error, /must be an object/);
+});
+
+test('fills in optional params with their defaults', () => {
+    assert.deepEqual(buildCommand('getCraftingPlan', { targetItem: 'hopper' }).args, ['hopper', 1]);
+    assert.deepEqual(parseLegacyCommand('!getCraftingPlan("hopper")').args, ['hopper', 1]);
+});
+
+test('still parses the old syntax that players type, matching arguments to params by order', () => {
+    assert.equal(containsLegacyCommand('Hey !stop that'), '!stop');
+    assert.equal(containsLegacyCommand('Nothing to do here.'), null);
+    assert.deepEqual(parseLegacyCommand('!goToCoordinates(1, 64.5, -3, 2)').args, [1, 64.5, -3, 2]);
+    assert.deepEqual(parseLegacyCommand("!setMode('hunting', false)").params, { mode_name: 'hunting', on: false });
+    assert.deepEqual(parseLegacyCommand('!fillBlocks("oak_stairs[facing=north]", 0, 64, 0, 4, 64, 4)').args, ['oak_stairs[facing=north]', 0, 64, 0, 4, 64, 4]);
+    assert.deepEqual(parseLegacyCommand('!stats').args, []);
+    assert.match(parseLegacyCommand('!goToCoordinates(1, 2)').error, /given 2 args, but requires 4/);
+    assert.match(parseLegacyCommand('!flyToTheMoon(1)').error, /is not a command/);
     assert.equal(commandExists('!flyToTheMoon'), false);
 });
 
-test('ignores everything after the command', () => {
-    assert.equal(truncCommandMessage('Sure. !stats Then I will wait for the result.'), 'Sure. !stats');
-    assert.equal(truncCommandMessage('!newAction("build a hut") and then more'), '!newAction("build a hut")');
+test('writes blocks and chat text that read back the same', () => {
+    const written = commandBlock('setMode', { mode_name: 'hunting', on: false });
+    assert.equal(written, '```command\n{"name": "setMode", "params": {"mode_name": "hunting", "on": false}}\n```');
+    const command = parseCommandBlock(written);
+    assert.deepEqual(command.args, ['hunting', false]);
+    assert.equal(formatCommand(command), 'setMode mode_name="hunting" on=false');
 });
 
-test('documents every command that is not blocked', () => {
+test('documents every command that is not blocked, in the new syntax', () => {
     const docs = getCommandDocs({ blocked_actions: ['!scanRegion'] });
-    for (const name of ['!newAction', '!fillBlocks', '!blockAt', '!stats'])
-        assert.ok(docs.includes(name + ':'), `${name} is missing from the docs`);
-    assert.ok(!docs.includes('!scanRegion:'));
+    for (const name of ['newAction', 'fillBlocks', 'blockAt', 'stats'])
+        assert.ok(docs.includes('\n' + name + ':'), `${name} is missing from the docs`);
+    assert.ok(!docs.includes('scanRegion:'));
+    assert.ok(docs.includes('```command\n{"name": "collectBlocks"'));
+    assert.ok(!/\n![a-z]/.test(docs), 'the docs still list a command with a "!"');
 });

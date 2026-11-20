@@ -103,6 +103,7 @@ export async function startAgent(options) {
         code_timeout_mins: -1,
         log_all_prompts: false,
         language: 'en',
+        show_command_syntax: 'full',
     };
     if (options.host) settings.host = options.host;
     if (options.mc_port) settings.port = options.mc_port;

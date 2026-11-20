@@ -6,6 +6,7 @@ import * as skills from './library/skills.js';
 import * as world from './library/world.js';
 import { Vec3 } from 'vec3';
 import {ESLint, Linter} from "eslint";
+import { parseCommandBlock } from './commands/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -97,16 +98,25 @@ export class Coder {
             let res = await this.agent.prompter.promptCoding(messages_copy);
             if (this.agent.bot.interrupt_code)
                 return null;
+            const command = parseCommandBlock(res);
+            if (command) {
+                // a command block is not code. keep what was said before it and ask for code again
+                const said = res.substring(0, command.start).trim();
+                if (said)
+                    messages.push({ role: 'assistant', content: said });
+                if (command.commandName !== '!newAction') {
+                    messages.push({ role: 'system', content: 'Error: you are writing code now, commands can not be used. Write javascript in a codeblock.' });
+                    no_code_failures++;
+                }
+                if (no_code_failures >= MAX_NO_CODE) {
+                    console.warn("Action failed, agent would not write code.");
+                    return 'Action failed, agent would not write code.';
+                }
+                continue; // using newAction again continues the loop
+            }
             let contains_code = res.indexOf('```') !== -1;
             if (!contains_code) {
-                if (res.indexOf('!newAction') !== -1) {
-                    messages.push({
-                        role: 'assistant', 
-                        content: res.substring(0, res.indexOf('!newAction'))
-                    });
-                    continue; // using newaction will continue the loop
-                }
-                
+
                 if (no_code_failures >= MAX_NO_CODE) {
                     console.warn("Action failed, agent would not write code.");
                     return 'Action failed, agent would not write code.';

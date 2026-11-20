@@ -4,7 +4,7 @@ import { VisionInterpreter } from './vision/vision_interpreter.js';
 import { Prompter } from '../models/prompter.js';
 import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
-import { containsCommand, commandExists, executeCommand, truncCommandMessage, isAction, blacklistCommands } from './commands/index.js';
+import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
 import { NPCContoller } from './npc/controller.js';
 import { MemoryBank } from './memory_bank.js';
@@ -271,8 +271,8 @@ export class Agent {
         const self_prompt = source === 'system' || source === this.name;
         const from_other_bot = convoManager.isOtherAgent(source);
 
-        if (!self_prompt && !from_other_bot) { // from user, check for forced commands
-            const user_command_name = containsCommand(message);
+        if (!self_prompt && !from_other_bot) { // from a player, who can type commands the old way, like !stop
+            const user_command_name = containsLegacyCommand(message);
             if (user_command_name) {
                 if (!commandExists(user_command_name)) {
                     this.routeResponse(source, `Command '${user_command_name}' does not exist.`);
@@ -284,8 +284,8 @@ export class Agent {
                     // add the preceding message to the history to give context for newAction
                     this.history.add(source, message);
                 }
-                let execute_res = await executeCommand(this, message);
-                if (execute_res) 
+                let execute_res = await executeCommand(this, parseLegacyCommand(message));
+                if (execute_res)
                     this.routeResponse(source, execute_res);
                 return true;
             }
@@ -328,40 +328,29 @@ export class Agent {
                 break; // empty response ends loop
             }
 
-            let command_name = containsCommand(res);
+            const command = parseCommandBlock(res);
 
-            if (command_name) { // contains query or command
-                res = truncCommandMessage(res); // everything after the command is ignored
+            if (command) { // ends with a command block
+                res = res.substring(0, command.end); // everything after the command is ignored
                 this.history.add(this.name, res);
-                
-                if (!commandExists(command_name)) {
-                    this.history.add('system', `Command ${command_name} does not exist.`);
-                    console.warn('Agent hallucinated command:', command_name)
+                const pre_message = res.substring(0, command.start).trim();
+
+                if (command.error) {
+                    // a hallucinated command, bad JSON or wrong params: the model gets the error and tries again
+                    console.warn('Agent wrote a bad command:', command.error);
+                    if (pre_message.length > 0)
+                        this.routeResponse(source, pre_message);
+                    this.history.add('system', command.error);
                     continue;
                 }
 
                 if (checkInterrupt()) break;
-                this.self_prompter.handleUserPromptedCmd(self_prompt, isAction(command_name));
+                this.self_prompter.handleUserPromptedCmd(self_prompt, isAction(command.commandName));
 
-                if (settings.show_command_syntax === "full") {
-                    this.routeResponse(source, res);
-                }
-                else if (settings.show_command_syntax === "shortened") {
-                    // show only "used !commandname"
-                    let pre_message = res.substring(0, res.indexOf(command_name)).trim();
-                    let chat_message = `*used ${command_name.substring(1)}*`;
-                    if (pre_message.length > 0)
-                        chat_message = `${pre_message}  ${chat_message}`;
-                    this.routeResponse(source, chat_message);
-                }
-                else {
-                    // no command at all
-                    let pre_message = res.substring(0, res.indexOf(command_name)).trim();
-                    if (pre_message.trim().length > 0)
-                        this.routeResponse(source, pre_message);
-                }
+                this.routeResponse(source, pre_message, command);
 
-                let execute_res = await executeCommand(this, res);
+                let execute_res = await executeCommand(this, command);
+                const command_name = command.commandName;
 
                 console.log('Agent executed:', command_name, 'and got:', execute_res);
                 used_command = true;
@@ -384,7 +373,13 @@ export class Agent {
         return used_command;
     }
 
-    async routeResponse(to_player, message) {
+    /**
+     * Sends a message to a player, or to the bot this one is in conversation with.
+     * @param {string} to_player
+     * @param {string} message - what the bot said.
+     * @param {Object} command - the command it used, if any, shown after the message as settings.show_command_syntax says.
+     */
+    async routeResponse(to_player, message, command=null) {
         if (this.shut_up) return;
         let self_prompt = to_player === 'system' || to_player === this.name;
         if (self_prompt && this.last_sender) {
@@ -393,27 +388,31 @@ export class Agent {
             to_player = this.last_sender;
         }
 
+        let command_text = '';
+        if (command && settings.show_command_syntax === 'full')
+            command_text = `*${formatCommand(command)}*`;
+        else if (command && settings.show_command_syntax === 'shortened')
+            command_text = `*used ${command.commandName.substring(1)}*`;
+
         if (convoManager.isOtherAgent(to_player) && convoManager.inConversation(to_player)) {
             // if we're in an ongoing conversation with the other bot, send the response to it
-            convoManager.sendToBot(to_player, message);
+            convoManager.sendToBot(to_player, [message, command_text].filter(s => s).join(' '), false, true, command);
         }
-        else {
+        else if (message || command_text) {
             // otherwise, use open chat
-            this.openChat(message);
+            this.openChat(message, command_text);
             // note that to_player could be another bot, but if we get here the conversation has ended
         }
     }
 
-    async openChat(message) {
+    /**
+     * Says something in the game chat.
+     * @param {string} message - translated to the chat language.
+     * @param {string} untranslated - added after the message as it is, like the command used.
+     */
+    async openChat(message, untranslated='') {
         let to_translate = message;
-        let remaining = '';
-        let command_name = containsCommand(message);
-        let translate_up_to = command_name ? message.indexOf(command_name) : -1;
-        if (translate_up_to != -1) { // don't translate the command
-            to_translate = to_translate.substring(0, translate_up_to);
-            remaining = message.substring(translate_up_to);
-        }
-        message = (await handleTranslation(to_translate)).trim() + " " + remaining;
+        message = [(await handleTranslation(to_translate)).trim(), untranslated].filter(s => s).join(' ');
         // newlines are interpreted as separate chats, which triggers spam filters. replace them with spaces
         message = message.replaceAll('\n', ' ');
 

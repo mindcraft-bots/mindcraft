@@ -103,7 +103,7 @@
     },
     "show_command_syntax": {
         "type": "string",
-        "description": "Whether to show \"full\" command syntax, \"shortened\" command syntax, or \"none\"",
+        "description": "How a bot's commands show in chat after its message: \"full\" shows the command and its params, \"shortened\" only its name, \"none\" nothing",
         "default": "full",
         "options": ["full", "shortened", "none"]
     },

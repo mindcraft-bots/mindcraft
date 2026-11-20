@@ -5,8 +5,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'fs';
 import { sleep, waitFor } from './site.js';
+import { commandBlock } from '../../src/agent/commands/index.js';
 
 const code = (source) => '```\n' + source + '\n```';
+// what the model writes to use a command
+const use = (name, params) => commandBlock(name, params);
 const xyz = (pos) => `${pos.x}, ${pos.y}, ${pos.z}`;
 
 export const tests = [
@@ -29,7 +32,7 @@ export const tests = [
     {
         name: 'runs a command for the model and gives it the result',
         rules: () => [
-            { match: 'what are you carrying', respond: 'Let me look. !inventory' },
+            { match: 'what are you carrying', respond: 'Let me look.\n' + use('inventory') },
             { match: 'INVENTORY', respond: 'I looked at my inventory.' },
         ],
         run: async ({ agent }) => {
@@ -38,10 +41,34 @@ export const tests = [
         }
     },
     {
+        name: 'shows the command it used in chat, after what it said',
+        rules: () => [
+            { match: 'how far can you see', respond: 'Let me check.\n' + use('setMode', { mode_name: 'hunting', on: false }) },
+        ],
+        run: async ({ agent }) => {
+            agent.say('how far can you see?');
+            const said = await agent.expectOutput(/Let me check/);
+            assert.equal(said, 'Let me check. *setMode mode_name="hunting" on=false*');
+        }
+    },
+    {
+        name: 'does not run a command that the model only mentions',
+        rules: () => [
+            { match: 'what can you do', respond: 'I could use !stats, or stats("all"), to see how I am doing.' },
+            { match: 'STATS', respond: 'I ran the stats command.' },
+        ],
+        run: async ({ agent }) => {
+            agent.say('what can you do?');
+            await agent.expectOutput(/I could use !stats/);
+            await sleep(2000);
+            assert.ok(!agent.outputs.some(output => /I ran the stats command/.test(output)), 'it ran a command it only mentioned');
+        }
+    },
+    {
         name: 'tells the model when a command does not exist',
         rules: () => [
-            { match: 'do a flip', respond: 'Sure! !doAFlip' },
-            { match: 'does not exist', respond: 'I can not do that.' },
+            { match: 'do a flip', respond: 'Sure!\n' + use('doAFlip') },
+            { match: 'doAFlip is not a command', respond: 'I can not do that.' },
         ],
         run: async ({ agent }) => {
             agent.say('do a flip');
@@ -51,12 +78,23 @@ export const tests = [
     {
         name: 'tells the model when a command has bad arguments',
         rules: () => [
-            { match: 'come over', respond: '!goToCoordinates(1, 2)' },
-            { match: 'given 2 args, but requires 4', respond: 'I got the arguments wrong.' },
+            { match: 'come over', respond: use('goToCoordinates', { x: 1, y: 2 }) },
+            { match: "missing param 'z'", respond: 'I got the arguments wrong.' },
         ],
         run: async ({ agent }) => {
             agent.say('come over');
             await agent.expectOutput(/I got the arguments wrong/);
+        }
+    },
+    {
+        name: 'tells the model when its command block is not valid JSON',
+        rules: () => [
+            { match: 'jump around', respond: 'Okay!\n```command\n{"name": "moveAway", "params": {"distance": 3,}}\n```' },
+            { match: 'not valid JSON', respond: 'My command was broken.' },
+        ],
+        run: async ({ agent }) => {
+            agent.say('jump around');
+            await agent.expectOutput(/My command was broken/);
         }
     },
     {
@@ -91,7 +129,7 @@ export const tests = [
     {
         name: 'writes and runs code for newAction',
         rules: ({ at }) => [
-            { match: 'build a pillar', respond: 'On it. !newAction("Build a 3 high cobblestone pillar.")' },
+            { match: 'build a pillar', respond: 'On it.\n' + use('newAction', { prompt: 'Build a 3 high cobblestone pillar.' }) },
             { match: 'Code generation started', respond: code(`for (let i = 0; i < 3; i++) {\n    await skills.placeBlock(bot, 'cobblestone', ${at(5, 0, 2).x}, ${at(5, 0, 2).y} + i, ${at(5, 0, 2).z});\n}`) },
             { match: 'Agent wrote this code', respond: 'The pillar is up.' },
         ],
@@ -104,7 +142,7 @@ export const tests = [
     {
         name: 'gives code output back to the model, with if/else working as written',
         rules: () => [
-            { match: 'count things', respond: '!newAction("Count.")' },
+            { match: 'count things', respond: use('newAction', { prompt: 'Count.' }) },
             { match: 'Code generation started', respond: code(`let ok = 0;\nconst bad = [];\nfor (const n of [1, 2, 3]) {\n    if (n > 0) ok++;\n    else bad.push(n);\n}\nawait skills.wait(bot, 10);\nlog(bot, ok + ' ok, ' + bad.length + ' bad');`) },
             { match: '3 ok, 0 bad', respond: 'Counted correctly.' },
             { match: 'ok, \\d bad', respond: 'The count came out wrong.' },
@@ -117,7 +155,7 @@ export const tests = [
     {
         name: 'asks for new code when the code has a syntax error',
         rules: ({ at }) => [
-            { match: 'place some gold', respond: '!newAction("Place a gold block.")' },
+            { match: 'place some gold', respond: use('newAction', { prompt: 'Place a gold block.' }) },
             { match: 'Code generation started', respond: code('let where = ;') },
             { match: 'Code lint error', respond: code(`await skills.placeBlock(bot, 'gold_block', ${xyz(at(5, 0, 2))});`) },
             { match: 'Agent wrote this code', respond: 'Placed the gold.' },
@@ -131,7 +169,7 @@ export const tests = [
     {
         name: 'asks for new code when the response was cut off',
         rules: ({ at }) => [
-            { match: 'place some iron', respond: '!newAction("Place an iron block.")' },
+            { match: 'place some iron', respond: use('newAction', { prompt: 'Place an iron block.' }) },
             { match: 'Code generation started', respond: '```\nawait skills.placeBlock(bot, ' },
             { match: 'never closed', respond: code(`await skills.placeBlock(bot, 'iron_block', ${xyz(at(5, 0, 2))});`) },
             { match: 'Agent wrote this code', respond: 'Placed the iron.' },
@@ -145,7 +183,7 @@ export const tests = [
     {
         name: 'asks for new code when the code throws, and shows the error',
         rules: ({ at }) => [
-            { match: 'place some coal', respond: '!newAction("Place a coal block.")' },
+            { match: 'place some coal', respond: use('newAction', { prompt: 'Place a coal block.' }) },
             { match: 'Code generation started', respond: code('await skills.wait(bot, 10);\nthrow new Error("the first try always fails");') },
             { match: 'THREW ERROR: Error: the first try always fails', respond: code(`await skills.placeBlock(bot, 'coal_block', ${xyz(at(5, 0, 2))});`) },
             { match: 'Agent wrote this code', respond: 'Placed the coal.' },
@@ -159,7 +197,7 @@ export const tests = [
     {
         name: 'rejects code that calls a skill that does not exist',
         rules: () => [
-            { match: 'teleport home', respond: '!newAction("Teleport home.")' },
+            { match: 'teleport home', respond: use('newAction', { prompt: 'Teleport home.' }) },
             { match: 'Code generation started', respond: code('await skills.teleportHome(bot);') },
             { match: 'These functions do not exist:\\s*skills.teleportHome', respond: code("await skills.wait(bot, 10);\nlog(bot, 'There is no such skill.');") },
             { match: 'There is no such skill', respond: 'I can not teleport.' },
@@ -172,7 +210,7 @@ export const tests = [
     {
         name: 'stops code that would never end, and keeps running',
         rules: () => [
-            { match: 'wait forever', respond: '!newAction("Wait forever.")' },
+            { match: 'wait forever', respond: use('newAction', { prompt: 'Wait forever.' }) },
             { match: 'Code generation started', respond: code('while (true) {\n    await skills.wait(bot, 200);\n}') },
         ],
         run: async ({ agent, readLog }) => {
@@ -287,7 +325,7 @@ export const tests = [
         gamemode: 'survival',
         modes: ['self_preservation'],
         rules: () => [
-            { match: 'hold your breath', respond: '!newAction("Sit on the bottom of the pool.")' },
+            { match: 'hold your breath', respond: use('newAction', { prompt: 'Sit on the bottom of the pool.' }) },
             // the mode makes an idle bot float, so the action has to keep undoing that to stay down
             { match: 'Code generation started', respond: code(`const sink = () => bot.setControlState('jump', false);\nbot.on('physicsTick', sink);\ntry {\n    for (let i = 0; i < 600; i++) {\n        await skills.wait(bot, 100);\n    }\n} finally {\n    bot.removeListener('physicsTick', sink);\n}`) },
         ],

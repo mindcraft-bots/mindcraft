@@ -1,5 +1,4 @@
 import settings from './settings.js';
-import { containsCommand } from './commands/index.js';
 import { sendBotChatToServer } from './mindserver_proxy.js';
 
 let agent;
@@ -140,7 +139,12 @@ class ConversationManager {
         this._startMonitor();
     }
 
-    sendToBot(send_to, message, start=false, open_chat=true) {
+    /**
+     * @param {Object} command - the command the bot used with this message, if any. It tells the other bot
+     *   that this one is busy, or that the conversation is over.
+     * @param {boolean} end - ends the conversation without a command.
+     */
+    sendToBot(send_to, message, start=false, open_chat=true, command=null, end=false) {
         if (!this.isOtherAgent(send_to)) {
             console.warn(`${agent.name} tried to send bot message to non-bot ${send_to}`);
             return;
@@ -154,11 +158,12 @@ class ConversationManager {
             return;
         convo.active = true;
         
-        const end = message.includes('!endConversation');
+        end = end || command?.commandName === '!endConversation';
         const json = {
             'message': message,
             start,
             end,
+            busy: !!command,
         };
 
         this.awaiting_response = true;
@@ -173,7 +178,7 @@ class ConversationManager {
 
         // check if any convo is active besides the sender
         if (this.inConversation() && !this.inConversation(sender)) {
-            this.sendToBot(sender, `I'm talking to someone else, try again later. !endConversation("${sender}")`, false, false);
+            this.sendToBot(sender, `I'm talking to someone else, try again later.`, false, false, null, true);
             this.endConversation(sender);
             return;
         }
@@ -249,7 +254,7 @@ class ConversationManager {
     forceEndCurrentConversation() {
         if (this.activeConversation) {
             let sender = this.activeConversation.name;
-            this.sendToBot(sender, '!endConversation("' + sender + '")', false, false);
+            this.sendToBot(sender, 'I have to go, ending our conversation.', false, false, null, true);
             this.endConversation(sender);
         }
     }
@@ -273,7 +278,7 @@ const longDelay = 5000;
 async function _scheduleProcessInMessage(sender, received, convo) {
     if (convo.inMessageTimer)
         clearTimeout(convo.inMessageTimer);
-    let otherAgentBusy = containsCommand(received.message);
+    let otherAgentBusy = received.busy;
 
     const scheduleResponse = (delay) => convo.inMessageTimer = setTimeout(() => _processInMessageQueue(sender), delay);
 

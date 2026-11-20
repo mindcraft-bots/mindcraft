@@ -1,6 +1,6 @@
 import { readFileSync, mkdirSync, writeFileSync} from 'fs';
 import { Examples } from '../utils/examples.js';
-import { getCommandDocs } from '../agent/commands/index.js';
+import { getCommandDocs, parseCommandBlock, parseLegacyCommand, containsLegacyCommand } from '../agent/commands/index.js';
 import { SkillLibrary } from "../agent/library/skill_library.js";
 import { stringifyTurns } from '../utils/text.js';
 import { getCommand } from '../agent/commands/index.js';
@@ -153,9 +153,15 @@ export class Prompter {
         if (prompt.includes('$COMMAND_DOCS'))
             prompt = prompt.replaceAll('$COMMAND_DOCS', getCommandDocs(this.agent));
         if (prompt.includes('$CODE_DOCS')) {
-            const code_task_content = messages.slice().reverse().find(msg =>
-                msg.role !== 'system' && msg.content.includes('!newAction(')
-            )?.content?.match(/!newAction\((.*?)\)/)?.[1] || '';
+            // the task is the prompt of the newAction that started the coding, from the bot or typed by a player
+            const newActionPrompt = (msg) => {
+                if (msg.role === 'system' || typeof msg.content !== 'string') return null;
+                let command = parseCommandBlock(msg.content);
+                if (!command && containsLegacyCommand(msg.content) === '!newAction')
+                    command = parseLegacyCommand(msg.content);
+                return command?.commandName === '!newAction' ? command.params.prompt : null;
+            };
+            const code_task_content = messages.slice().reverse().map(newActionPrompt).find(prompt => prompt) || '';
 
             prompt = prompt.replaceAll(
                 '$CODE_DOCS',
