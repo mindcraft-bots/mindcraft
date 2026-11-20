@@ -86,6 +86,8 @@ test('writes blocks and chat text that read back the same', () => {
     const command = parseCommandBlock(written);
     assert.deepEqual(command.args, ['hunting', false]);
     assert.equal(formatCommand(command), 'setMode mode_name="hunting" on=false');
+    const long = formatCommand({ commandName: '!newAction', params: { prompt: 'x'.repeat(2000) } });
+    assert.equal(long, `newAction prompt="${'x'.repeat(250)}..."`);
 });
 
 test('documents every command that is not blocked, in the new syntax', () => {

@@ -268,9 +268,15 @@ export function commandBlock(name, params = {}) {
     return '```' + COMMAND_LABEL + '\n' + oneLineJson(json) + '\n```';
 }
 
-/** A short, readable form of a parsed command, for chat. */
+const MAX_SHOWN_PARAM_LENGTH = 250;
+
+/** A short, readable form of a parsed command, for chat.*/
 export function formatCommand(parsed) {
-    const params = Object.entries(parsed.params ?? {}).map(([name, value]) => `${name}=${JSON.stringify(value)}`);
+    const params = Object.entries(parsed.params ?? {}).map(([name, value]) => {
+        if (typeof value === 'string' && value.length > MAX_SHOWN_PARAM_LENGTH)
+            value = value.substring(0, MAX_SHOWN_PARAM_LENGTH) + '...';
+        return `${name}=${JSON.stringify(value)}`;
+    });
     return [withoutBang(parsed.commandName), ...params].join(' ');
 }
 

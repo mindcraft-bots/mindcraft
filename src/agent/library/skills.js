@@ -22,7 +22,7 @@ async function syncInventory(bot) {
     if (!bot._syncWindow || bot.currentWindow) return;
     // closing the inventory makes the server put back anything left on the cursor or in the crafting grid,
     // which is where items end up when a craft goes wrong
-    bot._client.write('close_window', { windowId: 0 });
+    bot.closeWindow(bot.inventory);
     await new Promise(resolve => setTimeout(resolve, 100));
     const sync = bot._syncWindow(bot.inventory);
     sync.catch(() => {});

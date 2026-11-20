@@ -9,15 +9,13 @@ let lockeddown = false;
 export function lockdown() {
   if (lockeddown) return;
   lockeddown = true;
-  lockdown({
+  globalThis.lockdown({
     // basic devex and quality of life improvements
     localeTaming: 'unsafe',
     consoleTaming: 'unsafe',
     errorTaming: 'unsafe',
     stackFiltering: 'verbose',
-    // allow eval outside of created compartments
-    // (mineflayer dep "protodef" uses eval)
-    evalTaming: 'unsafeEval',
+    evalTaming: 'no-eval',
   });
 }
 
@@ -26,6 +24,7 @@ export const makeCompartment = (endowments = {}) => {
     // provide untamed Math, Date, etc
     Math,
     Date,
+    harden: () => { throw new Error('harden is not available in generated code'); },
     // standard endowments
     ...endowments
   });

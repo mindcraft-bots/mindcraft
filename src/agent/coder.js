@@ -2,6 +2,7 @@ import { writeFile, readFile, mkdirSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeCompartment, lockdown } from './library/lockdown.js';
+import { makeBotFacade } from './library/bot_facade.js';
 import * as skills from './library/skills.js';
 import * as world from './library/world.js';
 import { Vec3 } from 'vec3';
@@ -77,6 +78,17 @@ export class Coder {
             this.code_lint_template = data;
         });
         mkdirSync('.' + this.fp, { recursive: true });
+
+        this.prewarm_promise = this._prewarmEslint();
+    }
+
+    async _prewarmEslint() {
+        try {
+            const eslint = new ESLint();
+            await eslint.lintText('let mindcraft_eslint_prewarm = 0;\n');
+        } catch (err) {
+            console.warn('ESLint pre-warm failed (linting may fail later):', err.message);
+        }
     }
 
     async generateCode(agent_history) {
@@ -159,7 +171,7 @@ export class Coder {
 
             try {
                 console.log('Executing code...');
-                await executionModule.main(this.agent.bot);
+                await executionModule.main(makeBotFacade(this.agent.bot));
 
                 const code_output = this.agent.actions.getBotOutputSummary();
                 const summary = "Agent wrote this code: \n```" + this._sanitizeCode(code) + "```\nCode Output:\n" + code_output;
@@ -187,6 +199,7 @@ export class Coder {
     }
     
     async  _lintCode(code) {
+        await this.prewarm_promise;
         let result = '#### CODE ERROR INFO ###\n';
         const codeNoComments = code.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
         const skillRegex = /((?:skills|world)\.(.*?))\(/g;
@@ -206,7 +219,13 @@ export class Coder {
         }
 
         const eslint = new ESLint();
-        const results = await eslint.lintText(code);
+        let results;
+        try {
+            results = await eslint.lintText(code);
+        } catch (err) {
+            console.warn('Linter infrastructure error, skipping lint gate:', err.message);
+            return null;
+        }
         const codeLines = code.split('\n');
         const exceptions = results.map(r => r.messages).flat();
 

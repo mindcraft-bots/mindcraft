@@ -426,8 +426,11 @@ export class Agent {
             if (settings.speak) {
                 speak(to_translate, this.prompter.profile.speak_model);
             }
-            if (settings.chat_ingame) {this.bot.chat(message);}
-            sendOutputToServer(this.name, message);
+            if (settings.chat_ingame) {
+                const limit = settings.max_ingame_chat_chars;
+                this.bot.chat(message.length > limit && limit > 0 ? message.substring(0, limit - 3) + '...' : message);
+            }
+                sendOutputToServer(this.name, message);
         }
     }
 
