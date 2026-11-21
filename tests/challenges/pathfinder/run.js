@@ -13,13 +13,14 @@ import { Rcon } from './lib/rcon.js';
 import { Cell, voxelize } from './lib/world.js';
 import { Solution, challenge_root } from './lib/solution.js';
 import { runJob, setupScoreboard, park } from './lib/job.js';
-import { getCourses } from './courses/index.js';
+import { getCourses, courses as main_courses } from './courses/index.js';
 import { summarize } from './lib/report.js';
 
 const list = (value) => value ? String(value).split(',').map(s => s.trim()).filter(Boolean) : [];
 const argv = yargs(hideBin(process.argv))
     .option('solutions', { type: 'string', default: 'base', describe: 'Solutions to run, by folder name in solutions/. "base" is the repository itself' })
     .option('courses', { type: 'string', describe: 'Only these courses, by name' })
+    .option('set', { type: 'string', default: 'main', choices: ['main', 'heldout', 'all'], describe: 'Which courses: the main ones, the held-out ones that solutions are not developed against, or both' })
     .option('tags', { type: 'string', describe: 'Only courses with one of these tags' })
     .option('repeats', { type: 'number', default: 2, describe: 'Runs of each course per solution' })
     .option('bots', { type: 'number', describe: 'The most bots to run at once, over all solutions. Defaults to max_bots in config.json' })
@@ -47,7 +48,9 @@ const GAMERULES = [
 ];
 
 const solution_names = list(argv.solutions);
-const courses = getCourses(list(argv.courses), list(argv.tags));
+// the held-out courses are only loaded when asked for
+const heldout_courses = argv.set === 'main' ? [] : (await import('./courses/heldout.js')).heldout;
+const courses = getCourses(list(argv.courses), list(argv.tags), argv.set === 'heldout' ? heldout_courses : [...main_courses, ...heldout_courses]);
 
 // How many bots this machine can run at once before results suffer is its own number: see README.md.
 // config.json has the default, config.local.json (not in git) overrides it for one machine, and --bots for one run.

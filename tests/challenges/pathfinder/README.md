@@ -35,7 +35,7 @@ node tests/challenges/pathfinder/preview.js farm_house                   # print
 ```
 
 Options of `run.js`: `--solutions a,b` `--courses a,b` `--tags a,b` `--repeats 2` `--bots 40` `--agents 4` (per solution)
-`--port` `--rcon-port` `--rcon-password` `--at x,z` `--y 230` `--name results_folder` `--slot 0` `--goal x,y,z`.
+`--set main|heldout|all` `--port` `--rcon-port` `--rcon-password` `--at x,z` `--y 230` `--name results_folder` `--slot 0` `--goal x,y,z`.
 
 `--goal` is for finding where a course stops an agent: it sends the agent to that point inside the course (in
 the course's own coordinates) instead of the real goal. Try points just past each obstacle.
@@ -99,6 +99,27 @@ Rules for solutions:
 
 When a solution wins, port its diff into the repository by hand. `git diff --no-index src tests/challenges/pathfinder/solutions/<name>/src`
 shows the source changes. Changes to the copied packages go into `patches/` with `npx patch-package <package>`.
+
+## Held-out courses
+
+`courses/heldout.js` has a second, smaller set of courses that solutions are **not** developed against. They
+check that a gain on the main courses is a real improvement and not a fit to those particular courses.
+
+- Working on a solution: don't read that file, don't run those courses, don't look at their results.
+- Judging solutions: `run.js --set heldout` runs only them, `--set all` runs both sets.
+
+A solution that gains on the main courses and loses on the held-out ones has been overfitted.
+
+## Saving a solution
+
+`solutions/` is not in git, so a solution only exists on the machine it was made on. To keep one:
+
+```
+node tests/challenges/pathfinder/export.js my_idea
+```
+
+writes `saved/my_idea.patch`, what it changes in `src/` and in the navigation packages, and `saved/my_idea.md`,
+its write-up. Those are in git. The header of `export.js` says how to apply the patch to the main code.
 
 ## How a run works
 

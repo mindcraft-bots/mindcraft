@@ -5,12 +5,13 @@
 // S is the start, G the goal, both at the height of the agent's feet. Other blocks show by their first letter,
 // with ~ for water, ! for lava and # for stone.
 
-import { getCourses } from './courses/index.js';
+import { getCourses, courses } from './courses/index.js';
 import { voxelize } from './lib/world.js';
 
 const [name, from_y, to_y] = process.argv.slice(2);
 if (!name) { console.error('usage: node tests/challenges/pathfinder/preview.js <course> [from_y] [to_y]'); process.exit(1); }
-const [course] = getCourses([name]);
+const { heldout } = await import('./courses/heldout.js');
+const [course] = getCourses([name], [], [...courses, ...heldout]);
 const { grid, problems, entities } = voxelize(course);
 const SYMBOLS = { stone: '#', water: '~', lava: '!', air: ' ' };
 const [sx, sy, sz] = course.size;

@@ -21,9 +21,9 @@
 
 import { seeded } from '../lib/world.js';
 
-const PICK = ['stone_pickaxe', 1];
-const AXE = ['stone_axe', 1];
-const SHOVEL = ['stone_shovel', 1];
+export const PICK = ['stone_pickaxe', 1];
+export const AXE = ['stone_axe', 1];
+export const SHOVEL = ['stone_shovel', 1];
 
 /** A ladder up the side of a raised start pad, so an agent that falls off a course can get back on. */
 function returnLadder(b, top) {
@@ -31,14 +31,14 @@ function returnLadder(b, top) {
     b.fill(0, 1, 1, 0, top, 1, 'ladder[facing=north]');
 }
 
-const BLOCKS = ['cobblestone', 16];
-const FLOOR_JUNK = ['cobblestone', 'mossy_cobblestone', 'stone_slab', 'andesite', 'gravel', 'oak_log', 'cobblestone_wall', 'oak_fence',
+export const BLOCKS = ['cobblestone', 16];
+export const FLOOR_JUNK = ['cobblestone', 'mossy_cobblestone', 'stone_slab', 'andesite', 'gravel', 'oak_log', 'cobblestone_wall', 'oak_fence',
     'hay_block', 'barrel', 'composter', 'white_carpet', 'oak_pressure_plate', 'cobweb', 'oak_leaves[persistent=true]', 'coarse_dirt'];
-const GROUND_PLANTS = ['short_grass', 'dandelion', 'poppy', 'fern', 'oak_sapling', 'sweet_berry_bush[age=1]'];
+export const GROUND_PLANTS = ['short_grass', 'dandelion', 'poppy', 'fern', 'oak_sapling', 'sweet_berry_bush[age=1]'];
 const ROCK_MIX = ['gravel', 'dirt', 'andesite', 'granite', 'coal_ore', 'iron_ore', 'cobblestone', 'tuff'];
 
 /** Scatters loose blocks on a floor, where there is air. keep lists [x, z] spots to leave clear around. */
-function clutter(b, rng, [x1, z1, x2, z2], y, count, junk = FLOOR_JUNK, keep = []) {
+export function clutter(b, rng, [x1, z1, x2, z2], y, count, junk = FLOOR_JUNK, keep = []) {
     for (let i = 0; i < count; i++) {
         const x = rng.int(x1, x2), z = rng.int(z1, z2);
         if (keep.some(([kx, kz]) => Math.abs(kx - x) <= 1 && Math.abs(kz - z) <= 1)) continue;
@@ -47,7 +47,7 @@ function clutter(b, rng, [x1, z1, x2, z2], y, count, junk = FLOOR_JUNK, keep = [
 }
 
 /** Swaps single blocks inside solid rock for other materials, so digging meets gravel, dirt and ores. */
-function speckle(b, rng, [x1, y1, z1, x2, y2, z2], count, mix = ROCK_MIX, replace = 'stone') {
+export function speckle(b, rng, [x1, y1, z1, x2, y2, z2], count, mix = ROCK_MIX, replace = 'stone') {
     for (let i = 0; i < count; i++) {
         const x = rng.int(x1, x2), y = rng.int(y1, y2), z = rng.int(z1, z2);
         b.fill(x, y, z, Math.min(x2, x + rng.int(0, 1)), y, Math.min(z2, z + rng.int(0, 1)), rng.pick(mix), `replace ${replace}`);
@@ -55,7 +55,7 @@ function speckle(b, rng, [x1, y1, z1, x2, y2, z2], count, mix = ROCK_MIX, replac
 }
 
 /** Bumps and mounds on flat ground, one or two blocks high. */
-function rough(b, rng, [x1, z1, x2, z2], y, count, block = 'dirt', keep = []) {
+export function rough(b, rng, [x1, z1, x2, z2], y, count, block = 'dirt', keep = []) {
     for (let i = 0; i < count; i++) {
         const x = rng.int(x1, x2), z = rng.int(z1, z2);
         if (keep.some(([kx, kz]) => Math.abs(kx - x) <= 2 && Math.abs(kz - z) <= 2)) continue;
@@ -64,7 +64,7 @@ function rough(b, rng, [x1, z1, x2, z2], y, count, block = 'dirt', keep = []) {
 }
 
 /** A cave carved as a chain of overlapping boxes from one end of solid stone to the other. Returns where it ends. */
-function carveCave(b, seed, size, from, steps = 16) {
+export function carveCave(b, seed, size, from, steps = 16) {
     const rng = seeded(seed);
     let [x, y, z] = from;
     const visited = [];
@@ -83,12 +83,12 @@ function carveCave(b, seed, size, from, steps = 16) {
 }
 
 /** The positions a cave from carveCave passes through, without building it. */
-function cavePath(seed, size, from) {
+export function cavePath(seed, size, from) {
     return carveCave({ carve() {} }, seed, size, from);
 }
 
 /** Rubble, ores, cobwebs and dripstone through a carved cave. Gravel put over open space falls into piles. */
-function messUpCave(b, rng, keep) {
+export function messUpCave(b, rng, keep) {
     speckle(b, rng, [1, 1, 1, 32, 18, 22], 260);
     for (let i = 0; i < 700; i++) {
         const x = rng.int(2, 31), y = rng.int(2, 17), z = rng.int(2, 21);
@@ -131,8 +131,8 @@ function waterMaze() {
 }
 const WATER_MAZE = waterMaze();
 
-const CAVE_SIZE = [34, 20, 24];
-const CAVE_START = [2, 9, 12];
+export const CAVE_SIZE = [34, 20, 24];
+export const CAVE_START = [2, 9, 12];
 
 export const courses = [
     // ---- towering and tunneling ----
@@ -729,12 +729,17 @@ export const courses = [
     },
 ];
 
-export function getCourses(names, tags) {
-    let selected = courses;
+/**
+ * @param {string[]} names - only these courses.
+ * @param {string[]} tags - only courses with one of these tags.
+ * @param {object[]} from - the courses to choose from, the main ones by default.
+ */
+export function getCourses(names, tags, from = courses) {
+    let selected = from;
     if (names?.length) {
-        const missing = names.filter(name => !courses.find(c => c.name === name));
-        if (missing.length) throw new Error(`No course named ${missing.join(', ')}. There are: ${courses.map(c => c.name).join(', ')}`);
-        selected = names.map(name => courses.find(c => c.name === name));
+        const missing = names.filter(name => !from.find(c => c.name === name));
+        if (missing.length) throw new Error(`No course named ${missing.join(', ')}. There are: ${from.map(c => c.name).join(', ')}`);
+        selected = names.map(name => from.find(c => c.name === name));
     }
     if (tags?.length) selected = selected.filter(c => c.tags.some(tag => tags.includes(tag)));
     return selected;
