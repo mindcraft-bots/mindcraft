@@ -341,6 +341,26 @@ export const tests = [
         }
     },
     {
+        name: 'carries on with what it was doing after self_preservation interrupts it',
+        gamemode: 'survival',
+        modes: ['self_preservation'],
+        rules: () => [
+            { match: 'gather six logs', respond: use('collectBlocks', { type: 'oak_log', num: 6 }) },
+            // a mode that cuts an action short tells the model so, and the model is what picks the action up again
+            { match: 'was interrupted by self_preservation', respond: 'Back to the logs.\n' + use('collectBlocks', { type: 'oak_log', num: 6 }) },
+        ],
+        run: async ({ agent, fill, command }) => {
+            // in the middle of the site: a drop knocked off the edge of the platform is a log the test can never count
+            await fill(6, 0, 7, 8, 0, 8, 'oak_log');
+            agent.say('gather six logs');
+            await waitFor(() => agent.inventory.oak_log >= 1, 40000, 'the agent to get its first log');
+            await command(`/damage ${agent.name} 17`);
+            await agent.expectOutput(/dying/, 10000);
+            await agent.expectOutput(/Back to the logs/, 40000);
+            await waitFor(() => agent.inventory.oak_log >= 6, 90000, 'the agent to have all six logs');
+        }
+    },
+    {
         name: 'gives up on a goal it can not reach instead of hanging',
         gamemode: 'survival',
         run: async ({ agent, fill, at }) => {
