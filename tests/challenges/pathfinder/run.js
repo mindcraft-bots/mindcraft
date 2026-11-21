@@ -1,0 +1,218 @@
+// Runs solutions through the challenge courses on a Minecraft server and scores them. No model or API key needed.
+//
+//   node tests/challenges/pathfinder/run.js --solutions base,mine [--courses a,b] [--tags water,lava] [--repeats 3] [--agents 4]
+//
+// See README.md here for the whole workflow.
+
+import yargs from 'yargs';
+import { hideBin } from 'yargs/helpers';
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'fs';
+import path from 'path';
+import os from 'os';
+import { Rcon } from './lib/rcon.js';
+import { Cell, voxelize } from './lib/world.js';
+import { Solution, challenge_root } from './lib/solution.js';
+import { runJob, setupScoreboard, park } from './lib/job.js';
+import { getCourses } from './courses/index.js';
+import { summarize } from './lib/report.js';
+
+const list = (value) => value ? String(value).split(',').map(s => s.trim()).filter(Boolean) : [];
+const argv = yargs(hideBin(process.argv))
+    .option('solutions', { type: 'string', default: 'base', describe: 'Solutions to run, by folder name in solutions/. "base" is the repository itself' })
+    .option('courses', { type: 'string', describe: 'Only these courses, by name' })
+    .option('tags', { type: 'string', describe: 'Only courses with one of these tags' })
+    .option('repeats', { type: 'number', default: 2, describe: 'Runs of each course per solution' })
+    .option('bots', { type: 'number', describe: 'The most bots to run at once, over all solutions. Defaults to max_bots in config.json' })
+    .option('agents', { type: 'number', describe: 'Agents per solution. Defaults to an even share of --bots, and is cut back to fit under it' })
+    .option('host', { type: 'string', default: '127.0.0.1' })
+    .option('port', { type: 'number', default: 25566, describe: 'The Minecraft server' })
+    .option('rcon-port', { type: 'number', default: 25576 })
+    .option('rcon-password', { type: 'string', default: 'testpass' })
+    .option('at', { type: 'string', default: '4000,4000', describe: 'x,z of the first cell. Cells are built in the air from here' })
+    .option('y', { type: 'number', default: 230, describe: 'Height the cells are built at. Keep them more than 64 blocks above the ground' })
+    .option('slot', { type: 'number', default: 0, describe: 'Give each run.js that runs at the same time its own slot (0, 1, 2, ...), so their cells, ports and agent names stay apart' })
+    .option('goal', { type: 'string', describe: 'For debugging one course: go to this x,y,z inside it (in the course own coordinates) instead of its goal' })
+    .option('name', { type: 'string', describe: 'Name for the results folder, instead of the time' })
+    .parse();
+
+// skills search up to 64 blocks around the agent for blocks to collect. cells are far enough apart, and high
+// enough over the ground, that nothing outside an agent's own course is in that range
+const CELL_PITCH = 128;
+const CELLS_PER_ROW = 8;
+// set on the server for the run, so every run sees the same world. newer servers use the first name of each pair
+const GAMERULES = [
+    ['spawn_mobs', 'doMobSpawning', false], ['advance_time', 'doDaylightCycle', false], ['advance_weather', 'doWeatherCycle', false],
+    ['random_tick_speed', 'randomTickSpeed', 0], ['immediate_respawn', 'doImmediateRespawn', true], ['keep_inventory', 'keepInventory', false],
+    ['spawn_phantoms', 'doInsomnia', false], ['spawn_wandering_traders', 'doTraderSpawning', false], ['spawn_patrols', 'doPatrolSpawning', false],
+];
+
+const solution_names = list(argv.solutions);
+const courses = getCourses(list(argv.courses), list(argv.tags));
+
+// How many bots this machine can run at once before results suffer is its own number: see README.md.
+// config.json has the default, config.local.json (not in git) overrides it for one machine, and --bots for one run.
+const config = { max_bots: 40 };
+for (const file of ['config.json', 'config.local.json']) {
+    const config_path = path.join(challenge_root, file);
+    if (existsSync(config_path)) Object.assign(config, JSON.parse(readFileSync(config_path, 'utf8')));
+}
+const max_bots = Math.max(1, Math.floor(argv.bots ?? config.max_bots));
+if (solution_names.length > max_bots)
+    throw new Error(`${solution_names.length} solutions need at least one bot each, but the limit is ${max_bots}. Raise --bots or run fewer solutions.`);
+// each solution gets the same number of agents: an even share of the limit, and no more than it has runs for
+const fair_share = Math.floor(max_bots / solution_names.length);
+const agents_each = Math.max(1, Math.min(argv.agents ?? fair_share, fair_share, courses.length * argv.repeats));
+if (argv.agents && argv.agents > agents_each)
+    console.log(`--agents ${argv.agents} cut back to ${agents_each} per solution${argv.agents > fair_share ? `, to stay under ${max_bots} bots in all` : ', which is all its runs need'}.`);
+if (argv.goal) {
+    for (const course of courses) course.goal = { reach: argv.goal.split(',').map(Number) };
+}
+const templates = new Map(courses.map(course => [course.name, voxelize(course)]));
+for (const [name, template] of templates) {
+    if (template.problems.length) throw new Error(`Course ${name}: ${template.problems.join('; ')}`);
+}
+const stamp = argv.name ?? new Date().toISOString().replace(/[:T]/g, '-').substring(0, 19) + (argv.slot ? `-slot${argv.slot}` : '');
+const out_dir = path.join(challenge_root, 'results', stamp);
+mkdirSync(path.join(out_dir, 'traces'), { recursive: true });
+
+const newRcon = () => new Rcon(argv.host, argv['rcon-port'], argv['rcon-password']).connect();
+const [base_x, base_z] = argv.at.split(',').map(Number);
+const solutions = [];
+const cells = [];
+let stopping = false;
+
+async function cleanup() {
+    if (stopping) return;
+    stopping = true;
+    await Promise.all(solutions.map(solution => solution.stop()));
+    for (const cell of cells) {
+        await cell.release().catch(() => {});
+        cell.rcon.close();
+    }
+}
+process.on('SIGINT', async () => { console.log('\nStopping...'); await cleanup(); process.exit(1); });
+
+const admin = await newRcon().catch((err) => {
+    console.error(`Could not reach RCON at ${argv.host}:${argv['rcon-port']} (${err.message}). Is the server running with RCON on?`);
+    process.exit(1);
+});
+for (const [name, old_name, value] of GAMERULES) {
+    const reply = await admin.run(`gamerule ${name} ${value}`);
+    if (/^(Unknown|Incorrect)/.test(reply)) await admin.run(`gamerule ${old_name} ${value}`);
+}
+await admin.run('time set noon');
+await admin.run('weather clear');
+await admin.run('difficulty easy');
+await setupScoreboard(admin);
+
+console.log(`${courses.length} courses x ${argv.repeats} repeats x ${solution_names.length} solutions = ${courses.length * argv.repeats * solution_names.length} runs`);
+console.log(`${agents_each} agents per solution, ${agents_each * solution_names.length} bots in all (limit ${max_bots})`);
+console.log(`Results in ${out_dir}\n`);
+
+// start every solution's agents at once, each agent with a cell of its own
+solution_names.forEach((name, index) => solutions.push(new Solution(name, { index, slot: argv.slot, agents: agents_each, host: argv.host, port: argv.port, out_dir })));
+// A bot joins where it last logged off, which is a cell of an earlier run that is gone, so it falls. Until its
+// first course begins nothing can hurt it: each waiting bot is made immune again every second, since dying or
+// rejoining clears that. Its first course takes this off before anything is measured.
+const waiting = new Set();
+const guard = setInterval(() => {
+    for (const agent of waiting) admin.run(`effect give ${agent} minecraft:resistance 30 255 true`).catch(() => {});
+}, 1000);
+for (const solution of solutions) for (const agent of solution.agent_names) waiting.add(agent);
+
+const started = await Promise.all(solutions.map(async (solution) => {
+    try {
+        const agents = await solution.start();
+        console.log(`${solution.name}: ${agents.length} agents in game`);
+        return agents;
+    } catch (err) {
+        console.log(`${solution.name}: FAILED TO START. ${err.message}`);
+        return [];
+    }
+}));
+
+// how loaded the machine and the server are while the run goes, sampled every 5 seconds: all processors
+// together, free memory, and how long the server takes over a tick (50 ms is the limit before it falls behind)
+const load = [];
+const cpuTimes = () => os.cpus().reduce((sum, cpu) => {
+    const t = cpu.times;
+    return { idle: sum.idle + t.idle, all: sum.all + t.user + t.nice + t.sys + t.irq + t.idle };
+}, { idle: 0, all: 0 });
+let last_cpu = cpuTimes();
+const run_began = Date.now();
+const sampler = setInterval(async () => {
+    const now = cpuTimes();
+    const cpu = 100 * (1 - (now.idle - last_cpu.idle) / Math.max(1, now.all - last_cpu.all));
+    last_cpu = now;
+    let mspt = null;
+    try {
+        const reply = (await admin.run('mspt')).replace(/§./g, '');
+        const numbers = reply.match(/[\d.]+\/[\d.]+\/[\d.]+/);
+        if (numbers) mspt = numbers[0].split('/').map(Number); // average, least, most over the last 5 seconds
+    } catch { /* server busy */ }
+    load.push({ t: Math.round((Date.now() - run_began) / 1000), cpu: Math.round(cpu), free_gb: Math.round(os.freemem() / 2 ** 30), mspt, running: workers_running });
+}, 5000);
+let workers_running = 0;
+
+const results = [];
+const total = courses.length * argv.repeats * solutions.filter((_, i) => started[i].length).length;
+let cell_index = 0;
+const workers = [];
+for (const [i, solution] of solutions.entries()) {
+    // each solution works through the same list of runs, shared out between its agents
+    const queue = [];
+    for (let repeat = 0; repeat < argv.repeats; repeat++) for (const course of courses) queue.push({ course, repeat });
+    for (const agent of started[i]) {
+        const n = cell_index++;
+        const origin = [base_x + (n % CELLS_PER_ROW) * CELL_PITCH, argv.y, base_z + (argv.slot * 8 + Math.floor(n / CELLS_PER_ROW)) * CELL_PITCH];
+        const cell = new Cell(await newRcon(), origin);
+        cells.push(cell);
+        await cell.prepare();
+        workers.push((async () => {
+            workers_running++;
+            await park(cell.rcon, agent, cell).catch(() => {}); // out of the fall and into its well
+            waiting.delete(agent);
+            if (waiting.size === 0) clearInterval(guard);
+            while (queue.length > 0 && !stopping) {
+                const { course, repeat } = queue.shift();
+                let result;
+                try {
+                    result = await runJob({ course, repeat, solution, agent, cell, template: templates.get(course.name) });
+                } catch (err) {
+                    result = { solution: solution.name, course: course.name, repeat, agent, success: false, time: course.timeout, deaths: 0, damage: 0, still: 0, attempts: 0, griefed: 0, flooded: 0, progress: 0, score: 0, note: `runner error: ${err.message}`, trace: [] };
+                }
+                result.score ??= 0;
+                const { trace, reports, ...row } = result;
+                writeFileSync(path.join(out_dir, 'traces', `${solution.name}.${course.name}.${repeat}.json`), JSON.stringify({ ...row, origin: cell.origin, reports, trace }));
+                results.push(row);
+                // how far a failed run got: blocks from the goal at its closest, or items of those wanted
+                const got = row.success ? '' : row.items_wanted ? `  got ${row.items}/${row.items_wanted}` : row.closest != null ? `  closest ${row.closest} of ${row.start_distance} blocks` : '';
+                console.log(`[${results.length}/${total}] ${solution.name.padEnd(12)} ${course.name.padEnd(16)} ${row.success ? 'ok  ' : 'FAIL'} ${String(row.time).padStart(6)}s  score ${String(row.score).padStart(5)}${got}` +
+                    `${row.deaths ? `  deaths ${row.deaths}` : ''}${row.damage ? `  dmg ${row.damage}` : ''}${row.still >= 5 ? `  still ${row.still}s` : ''}${row.griefed ? `  griefed ${row.griefed}` : ''}${row.flooded ? `  flooded ${row.flooded}` : ''}${row.note ? `  (${row.note.substring(0, 110)})` : ''}`);
+                writeFileSync(path.join(out_dir, 'results.json'), JSON.stringify({ args: argv, courses: courses.map(c => c.name), results }, null, 1));
+            }
+            // nothing left for this agent: take it out of its course and empty the cell, so it is plainly done
+            workers_running--;
+            if (!stopping) { await park(cell.rcon, agent, cell).catch(() => {}); await cell.clear().catch(() => {}); }
+        })());
+    }
+}
+await Promise.all(workers);
+clearInterval(sampler);
+clearInterval(guard);
+const busy = load.filter(sample => sample.running > 0);
+const peak = (key) => Math.max(0, ...busy.map(sample => sample[key] ?? 0));
+const mean = (values) => values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0;
+const ticks = busy.filter(sample => sample.mspt);
+const load_line = `Load with ${cell_index} agents: CPU mean ${mean(busy.map(s => s.cpu)).toFixed(0)}% peak ${peak('cpu')}%, ` +
+    `server tick mean ${mean(ticks.map(s => s.mspt[0])).toFixed(1)} ms worst ${Math.max(0, ...ticks.map(s => s.mspt[2])).toFixed(0)} ms, ` +
+    `least free memory ${Math.min(...busy.map(s => s.free_gb), 999)} GB, ${Math.round((Date.now() - run_began) / 1000)} s in all.`;
+writeFileSync(path.join(out_dir, 'load.json'), JSON.stringify({ agents: cell_index, line: load_line, samples: load }));
+await cleanup();
+admin.close();
+
+const summary = summarize(results, courses, solution_names) + '\n' + load_line + '\n';
+writeFileSync(path.join(out_dir, 'summary.md'), summary);
+console.log('\n' + summary);
+console.log(`Saved to ${path.join(out_dir, 'summary.md')}`);
+process.exit(0);

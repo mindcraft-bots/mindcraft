@@ -1,0 +1,249 @@
+// Runs one agent through one course and measures how it went. Everything measured comes from the Minecraft
+// server over RCON, not from the agent, so a solution can't change how it is scored.
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+const POLL_MS = 500;
+const STILL_WINDOW_S = 5; // an agent that moved less than a block in this long counts as standing still
+const DRAIN_S = 10; // how long let-out water is given to drain before what is left counts as flooding
+const GRACE_S = 4; // an agent that reached its goal is left there this long before it is taken away
+
+export async function setupScoreboard(rcon) {
+    await rcon.run('scoreboard objectives add pf_deaths deathCount');
+    await rcon.run('scoreboard objectives add pf_dmg minecraft.custom:minecraft.damage_taken');
+}
+
+async function position(rcon, agent) {
+    const reply = await rcon.run(`data get entity ${agent} Pos`);
+    const match = reply.match(/\[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]/);
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+async function score(rcon, agent, objective) {
+    const reply = await rcon.run(`scoreboard players get ${agent} ${objective}`);
+    const match = reply.match(/has (-?\d+)/);
+    return match ? Number(match[1]) : 0;
+}
+
+async function itemCount(rcon, agent, item) {
+    const reply = await rcon.run(`clear ${agent} ${item} 0`);
+    const match = reply.match(/Found (\d+)/);
+    return match ? Number(match[1]) : 0;
+}
+
+const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const round1 = (value) => Math.round(value * 10) / 10;
+
+/**
+ * Moves an agent, and makes sure it arrived. A teleport does nothing to a player who is dead at that moment,
+ * between dying and respawning, so it is tried again until the server says it worked.
+ */
+async function teleport(rcon, agent, where) {
+    for (let tries = 0; tries < 8; tries++) {
+        const reply = await rcon.run(`tp ${agent} ${where}`);
+        if (/Teleported/i.test(reply)) return true;
+        await sleep(750);
+    }
+    return false;
+}
+
+/** Takes an agent out of its course to the well beside it. The water there puts out any fire. */
+export async function park(rcon, agent, cell) {
+    const [lx, ly, lz] = cell.lobby;
+    // nothing can hurt it from here until the next run starts
+    await rcon.run(`effect give ${agent} minecraft:resistance 60 255 true`);
+    await rcon.run(`effect give ${agent} minecraft:fire_resistance 60 0 true`);
+    await teleport(rcon, agent, `${lx + 0.5} ${ly} ${lz + 0.5}`);
+}
+
+/**
+ * @param {object} job - course, repeat, solution (a Solution), agent (its name), cell (a Cell), template (the course voxelized).
+ * @returns {object} the result row for this run.
+ */
+export async function runJob(job) {
+    const { course, solution, agent, cell } = job;
+    const rcon = cell.rcon;
+    const goal = course.goal;
+    const result = {
+        solution: solution.name, course: course.name, repeat: job.repeat, agent,
+        success: false, time: course.timeout, deaths: 0, damage: 0, still: 0, attempts: 0, griefed: 0, flooded: 0, progress: 0,
+        // how far it got: for a place, blocks from the goal at the start, at its closest and at the end
+        start_distance: null, closest: null, end_distance: null,
+        // for a collect course, how many of the wanted items it ended up holding
+        items: null, items_wanted: goal.item ? goal.count : null,
+        note: '', reports: [], trace: [],
+    };
+    if (!solution.inGame(agent)) {
+        // a crashed agent restarts itself. give it a moment before giving up on this run
+        for (let i = 0; i < 60 && !solution.inGame(agent) && !solution.exited; i++) await sleep(1000);
+        if (!solution.inGame(agent)) return { ...result, note: 'agent not in game', score: 0 };
+    }
+
+    // set up: park the agent, rebuild the course, and reset the agent to a known state
+    solution.command(agent, 'stop');
+    await park(rcon, agent, cell);
+    const failures = await cell.build(course);
+    if (failures.length) result.note = `build problems: ${failures.slice(0, 3).join(' | ')}`;
+    const goal_block = goal.reach ? [goal.reach[0], goal.reach[1] - 1, goal.reach[2]] : null;
+    if (goal_block) {
+        // the block under the goal turns to gold, so the goal can be seen. it replaces what is there, never adds a block
+        const at = cell.abs(goal_block).join(' ');
+        await rcon.run(`execute unless block ${at} air run setblock ${at} gold_block`);
+    }
+    await sleep((course.settle ?? 1) * 1000);
+    await cell.killEntities(course.size, 'item');
+
+    const start = cell.abs(course.start);
+    const start_pos = [start[0] + 0.5, start[1], start[2] + 0.5];
+    const reset = async () => {
+        await rcon.run(`gamemode survival ${agent}`);
+        await rcon.run(`clear ${agent}`);
+        for (const [item, count] of course.kit ?? []) await rcon.run(`give ${agent} ${item} ${count}`);
+        await rcon.run(`spawnpoint ${agent} ${start[0]} ${start[1]} ${start[2]}`);
+        await teleport(rcon, agent, `${start_pos.join(' ')} -90 0`);
+        await rcon.run(`effect give ${agent} minecraft:instant_health 1 20 true`);
+        await rcon.run(`effect give ${agent} minecraft:saturation 1 20 true`);
+        await sleep(2000); // the agent's client catches up with the new place and inventory
+    };
+    await reset();
+    // an agent whose process restarted during all this was offline for some of it, and has no kit. do it again
+    for (let tries = 0; tries < 3 && !solution.inGame(agent); tries++) {
+        for (let i = 0; i < 60 && !solution.inGame(agent) && !solution.exited; i++) await sleep(1000);
+        if (!solution.inGame(agent)) return { ...result, note: 'agent not in game', score: 0 };
+        await sleep(3000);
+        await reset();
+    }
+    await rcon.run(`effect clear ${agent}`);
+    await rcon.run(`scoreboard players set ${agent} pf_deaths 0`);
+    await rcon.run(`scoreboard players set ${agent} pf_dmg 0`);
+
+    // the goal, and the command that pursues it
+    const goal_pos = goal.reach ? cell.abs(goal.reach).map((v, i) => i === 1 ? v : v + 0.5) : null;
+    const radius = goal.radius ?? 2;
+    const command = goal.command ?? {
+        name: 'goToCoordinates',
+        params: { x: goal_pos[0], y: goal_pos[1], z: goal_pos[2], closeness: Math.max(0.5, radius - 1) },
+    };
+    let closest = goal_pos ? distance(start_pos, goal_pos) : null;
+    result.start_distance = closest === null ? null : round1(closest);
+
+    // run: whenever the command ends without the goal reached it is given again, as a player or model would
+    let running = false;
+    let last_report = '';
+    let last_pos = start_pos;
+    const began = Date.now();
+    const issue = () => {
+        running = true;
+        result.attempts++;
+        solution.command(agent, command.name, command.params).then((res) => {
+            const report = String(res.error ?? res.result ?? '');
+            last_report = report.replace(/\s+/g, ' ').substring(0, 300);
+            // what each attempt reported and when it ended, kept in the trace file
+            result.reports.push([round1((Date.now() - began) / 1000), report.substring(0, 1500)]);
+            running = false;
+        });
+    };
+    issue();
+    let polls = 0;
+    while (Date.now() - began < course.timeout * 1000) {
+        await sleep(POLL_MS);
+        polls++;
+        const elapsed = (Date.now() - began) / 1000;
+        const pos = await position(rcon, agent);
+        if (pos) {
+            last_pos = pos;
+            result.trace.push([round1(elapsed), ...pos.map(round1)]);
+            if (goal_pos) {
+                const d = distance(pos, goal_pos);
+                closest = Math.min(closest, d);
+                if (d <= radius) { result.success = true; result.time = elapsed; break; }
+            }
+        }
+        if (goal.item && polls % 4 === 0 && await itemCount(rcon, agent, goal.item) >= goal.count) {
+            result.success = true; result.time = elapsed; break;
+        }
+        if (!solution.inGame(agent)) {
+            // its process died, usually killed for an action that would not stop. it restarts by itself
+            result.note = (result.note + ' agent process restarted').trim();
+            for (let i = 0; i < 60 && !solution.inGame(agent) && !solution.exited; i++) await sleep(1000);
+            if (!solution.inGame(agent)) break;
+            running = false;
+        }
+        if (!running) { await sleep(500); issue(); }
+    }
+
+    // measure at the moment the run ends, then make the agent safe, so nothing after counts: a fire still
+    // burning, or a mob still chasing
+    result.time = round1(result.time);
+    result.deaths = await score(rcon, agent, 'pf_deaths');
+    result.damage = await score(rcon, agent, 'pf_dmg') / 10;
+    await rcon.run(`effect give ${agent} minecraft:resistance 60 255 true`);
+    await rcon.run(`effect give ${agent} minecraft:fire_resistance 60 0 true`);
+    if (goal_pos) {
+        result.closest = round1(closest);
+        result.end_distance = round1(distance(last_pos, goal_pos));
+        result.progress = Math.max(0, Math.min(1, 1 - closest / Math.max(result.start_distance, 0.1)));
+    }
+    if (goal.item) {
+        result.items = await itemCount(rcon, agent, goal.item);
+        result.progress = Math.min(1, result.items / goal.count);
+    }
+    if (result.success) {
+        result.progress = 1;
+        await sleep(GRACE_S * 1000); // left standing at its goal for a moment
+    }
+    result.progress = Math.round(result.progress * 100) / 100;
+    solution.command(agent, 'stop');
+
+    const window = Math.round(STILL_WINDOW_S * 1000 / POLL_MS);
+    let still_polls = 0;
+    for (let i = window; i < result.trace.length; i++) {
+        if (distance(result.trace[i].slice(1), result.trace[i - window].slice(1)) < 1) still_polls++;
+    }
+    result.still = round1(still_polls * POLL_MS / 1000);
+    // counted last first, since counting removes the blocks and what rests on them would pop off
+    for (const { box, block } of [...(course.protect ?? [])].reverse()) {
+        const expected = countBlocks(job.template, box, block, goal_block);
+        const from = cell.abs(box.slice(0, 3)), to = cell.abs(box.slice(3));
+        // counting by replacing them with air. the cell is rebuilt before its next run anyway
+        const reply = await rcon.run(`fill ${from.join(' ')} ${to.join(' ')} air replace ${block}`);
+        const left = Number(reply.match(/filled (\d+)/i)?.[1] ?? 0);
+        result.griefed += Math.max(0, expected - left);
+    }
+    // water where the course wants none: a dam dug out, a pool wall opened. water from a hole that was plugged
+    // again takes a while to drain away, and only what stays counts
+    if (course.dry) await sleep(DRAIN_S * 1000);
+    for (const box of course.dry ?? []) {
+        const from = cell.abs(box.slice(0, 3)), to = cell.abs(box.slice(3));
+        const reply = await rcon.run(`fill ${from.join(' ')} ${to.join(' ')} air replace water`);
+        result.flooded += Number(reply.match(/filled (\d+)/i)?.[1] ?? 0);
+    }
+    if (!result.success && last_report) result.note = (result.note + ' last: ' + last_report).trim();
+    result.score = scoreRun(result, course);
+    return result;
+}
+
+/** How many of a block a course has in a box, from its design. The block under the goal is gold, so it doesn't count. */
+function countBlocks(template, box, block, goal_block) {
+    let count = 0;
+    for (let x = box[0]; x <= box[3]; x++) for (let y = box[1]; y <= box[4]; y++) for (let z = box[2]; z <= box[5]; z++) {
+        if (goal_block && goal_block[0] === x && goal_block[1] === y && goal_block[2] === z) continue;
+        if (template.grid.get(`${x},${y},${z}`) === block) count++;
+    }
+    return count;
+}
+
+/**
+ * One number per run, 0 to 100, weighted the way the goals are ranked: reaching the goal first, then staying
+ * alive and unhurt, then not standing stuck, then speed. A failed run still earns a little for getting closer,
+ * or for part of the items.
+ */
+export function scoreRun(result, course) {
+    const safety = Math.max(0, 1 - result.deaths * 0.5 - result.damage / 40);
+    // blocks lost from what a course protects, and water let into what it wants dry, each cost a tenth of the care
+    const care = Math.max(0, 1 - (result.griefed + (result.flooded ?? 0)) / 10);
+    if (!result.success) return round1(15 * result.progress * safety);
+    const moving = 1 - Math.min(1, result.still / Math.max(result.time, 1));
+    const speed = 1 - Math.min(1, result.time / course.timeout);
+    return round1(50 + 25 * safety * care + 15 * moving + 10 * speed);
+}

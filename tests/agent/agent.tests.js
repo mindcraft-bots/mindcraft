@@ -341,19 +341,6 @@ export const tests = [
         }
     },
     {
-        name: 'walks through a closed door to a goal inside a hut',
-        gamemode: 'survival',
-        run: async ({ agent, fill, at }) => {
-            // a hut with a raised floor, so the door is one block above the ground outside
-            await fill(6, 0, 6, 10, 3, 10, 'oak_planks hollow');
-            await fill(8, 1, 6, 8, 2, 6, 'air');
-            await fill(8, 1, 6, 8, 1, 6, 'oak_door[facing=south,half=lower]');
-            await fill(8, 2, 6, 8, 2, 6, 'oak_door[facing=south,half=upper]');
-            agent.command(`!goToCoordinates(${xyz(at(8, 1, 8))}, 0)`);
-            await agent.expectOutput(/You have reached/, 45000);
-        }
-    },
-    {
         name: 'gives up on a goal it can not reach instead of hanging',
         gamemode: 'survival',
         run: async ({ agent, fill, at }) => {

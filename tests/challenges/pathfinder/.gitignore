@@ -1,0 +1,5 @@
+# copies of the agent framework that candidates are developed in, and what runs produce
+solutions/
+results/
+# this machine's own settings, over config.json
+config.local.json
