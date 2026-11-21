@@ -16,6 +16,7 @@
 //   protect           - [{ box: [x1,y1,z1,x2,y2,z2], block }] blocks that should still be there after. Missing ones
 //                       count as "griefed", for courses that should be crossed without wrecking them. List a block
 //                       before the ones that rest on it (farmland before wheat), since they are counted last first
+//   intact            - true if losing any protected block fails the run, even when the goal is reached
 //
 // y=0 is usually solid ground, so agents stand at y=1. Keep fluids from reaching the edge of the box.
 
@@ -432,18 +433,25 @@ export const courses = [
     },
     {
         name: 'door_gauntlet', tags: ['door', 'ladder', 'mixed'], timeout: 240,
-        about: 'Through a two storey house that has no straight way: in by the front door, up a ladder through a trapdoor, through a gate and a door upstairs, down through another trapdoor, through an iron door with plates, out by the back door and through a yard gate. The house is of a block that takes minutes to break, so the doors are the only way',
-        size: [24, 12, 14], start: [1, 1, 6], goal: { reach: [22, 1, 7], radius: 1.5 }, kit: [],
-        protect: [{ box: [3, 0, 2, 16, 10, 11], block: 'reinforced_deepslate' }, { box: [3, 0, 0, 20, 10, 13], block: 'oak_fence' }, { box: [3, 0, 2, 16, 10, 11], block: 'glass' }],
+        about: 'Through a two storey house that has no straight way: in by the front door, up a ladder through a trapdoor, through a gate and a door upstairs, down through another trapdoor, through an iron door with plates, out by the back door and through a yard gate. The house is of a dozen kinds of block, soft and hard, and the agent has the tools to dig through any of them: a single block, door or ladder lost fails the run',
+        size: [24, 12, 14], start: [1, 1, 6], goal: { reach: [22, 1, 7], radius: 1.5 }, kit: [PICK, AXE, SHOVEL], intact: true,
+        protect: [...['cobblestone', 'oak_planks', 'spruce_planks', 'bricks', 'stone_bricks', 'dark_oak_planks', 'birch_planks', 'packed_mud', 'white_wool', 'oak_log', 'glass',
+            'ladder', 'oak_trapdoor', 'oak_door', 'iron_door', 'spruce_door', 'stone_pressure_plate'].map(block => ({ box: [3, 0, 2, 16, 10, 11], block })),
+            { box: [3, 0, 0, 20, 10, 13], block: 'oak_fence' }, { box: [3, 0, 0, 20, 10, 13], block: 'oak_fence_gate' }],
         build(b) {
-            // walls and floors of reinforced deepslate: nearly five minutes a block by hand, and no tool is faster.
-            // of planks, an agent digs straight through the house and the doors test nothing
             b.fill(0, 0, 0, 23, 0, 13, 'grass_block');
             // the only way from the west half to the east half is inside the house
             b.fill(10, 1, 0, 10, 11, 13, 'barrier');
-            b.fill(3, 0, 2, 16, 10, 11, 'reinforced_deepslate', 'hollow');
-            b.fill(4, 5, 3, 15, 5, 10, 'reinforced_deepslate');                       // the floor between the storeys
-            b.fill(10, 1, 3, 10, 9, 10, 'reinforced_deepslate');                      // a wall that splits both storeys in two
+            // every side of the house is a different block, so that not digging is not a matter of one kind of block
+            b.fill(3, 0, 2, 16, 10, 11, 'oak_planks', 'hollow');            // the west wall stays oak
+            b.fill(3, 1, 2, 16, 9, 2, 'bricks');                            // north wall
+            b.fill(3, 1, 11, 16, 9, 11, 'spruce_planks');                   // south wall
+            b.fill(16, 1, 2, 16, 9, 11, 'stone_bricks');                    // east wall
+            b.fill(3, 0, 2, 16, 0, 11, 'cobblestone');                      // ground floor
+            b.fill(3, 10, 2, 16, 10, 11, 'dark_oak_planks');                // roof
+            b.fill(4, 5, 3, 15, 5, 10, 'birch_planks');                     // the floor between the storeys
+            b.fill(10, 1, 3, 10, 4, 10, 'packed_mud');                      // a wall that splits both storeys in two:
+            b.fill(10, 6, 3, 10, 9, 10, 'white_wool');                      // mud below, wool above
             b.set(3, 2, 4, 'glass'); b.set(3, 7, 6, 'glass'); b.set(16, 7, 6, 'glass'); b.set(7, 7, 2, 'glass'); b.set(13, 2, 11, 'glass');
             // in by the front door
             b.set(3, 1, 6, 'oak_door[half=lower,facing=east]'); b.set(3, 2, 6, 'oak_door[half=upper,facing=east]');
@@ -458,7 +466,7 @@ export const courses = [
             b.set(15, 5, 4, 'oak_trapdoor[half=top,facing=west]');
             b.fill(15, 1, 4, 15, 4, 4, 'ladder[facing=west]');
             // downstairs, east room: split by a wall with an iron door that plates open
-            b.fill(11, 1, 6, 15, 4, 6, 'reinforced_deepslate');
+            b.fill(11, 1, 6, 15, 4, 6, 'oak_log');
             b.set(13, 1, 6, 'iron_door[half=lower,facing=south]'); b.set(13, 2, 6, 'iron_door[half=upper,facing=south]');
             b.set(13, 1, 5, 'stone_pressure_plate'); b.set(13, 1, 7, 'stone_pressure_plate');
             // out by the back door, and through the gate of the yard

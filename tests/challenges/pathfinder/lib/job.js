@@ -210,6 +210,11 @@ export async function runJob(job) {
         const left = Number(reply.match(/filled (\d+)/i)?.[1] ?? 0);
         result.griefed += Math.max(0, expected - left);
     }
+    // a course that must be left intact is failed by a single lost block, however the goal was reached
+    if (course.intact && result.griefed > 0 && result.success) {
+        result.success = false;
+        result.note = `${result.note} reached the goal but broke ${result.griefed} protected blocks`.trim();
+    }
     // water where the course wants none: a dam dug out, a pool wall opened. water from a hole that was plugged
     // again takes a while to drain away, and only what stays counts
     if (course.dry) await sleep(DRAIN_S * 1000);
