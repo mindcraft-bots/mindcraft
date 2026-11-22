@@ -13,6 +13,8 @@
 //   settle            - seconds to wait after building, for fluids to flow (default 1)
 //   dry               - [[x1,y1,z1,x2,y2,z2], ...] boxes that should have no water in them after. Blocks of water
 //                       found there count as "flooded", for courses where digging can let water out
+//   spill             - true to count as "flooded" every block of water in the course beyond what it was built with.
+//                       For courses of still pools, where no one box is the dry part
 //   protect           - [{ box: [x1,y1,z1,x2,y2,z2], block }] blocks that should still be there after. Missing ones
 //                       count as "griefed", for courses that should be crossed without wrecking them. List a block
 //                       before the ones that rest on it (farmland before wheat), since they are counted last first
@@ -544,6 +546,47 @@ export const courses = [
         },
     },
     {
+        name: 'waterfall_gauntlet', tags: ['water', 'cave', 'long'], timeout: 240, settle: 20,
+        about: 'Flooded tunnels one block wide through deepslate, with no tools: down a stairway with a stream running down it, across a pool, through a submerged tunnel with a corner, up a shaft with a waterfall coming down it, along a stream, down a second waterfall into a pool, out through its bottom, and up a stairway against the water coming down it',
+        size: [33, 24, 12], start: [2, 19, 5], goal: { reach: [2, 15, 9] }, kit: [],
+        build(b) {
+            b.fill(0, 0, 0, 32, 22, 11, 'deepslate');
+            speckle(b, seeded(61), [0, 0, 0, 32, 22, 11], 300, ['cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks'], 'deepslate');
+            const stairs = (x, y, z, dx, steps) => { for (let i = 1; i <= steps; i++) b.carve(x + dx * i, y - i, z, x + dx * i, y - i + 2, z); };
+
+            // the start room, and a stairway down to the east with a spring on its first step
+            b.carve(1, 19, 3, 4, 21, 7);
+            b.carve(5, 19, 5, 5, 21, 5);
+            stairs(5, 19, 5, 1, 8);                                         // ends at 13,11,5
+            b.set(6, 18, 5, 'water');
+            // the first pool: 2 deep, with the way on under water in its far corner
+            b.carve(14, 9, 3, 18, 12, 7);
+            b.fill(14, 9, 3, 18, 10, 7, 'water');
+            // a submerged tunnel east, then north round a corner, to the foot of a shaft
+            b.fill(19, 9, 7, 24, 10, 7, 'water');
+            b.fill(24, 9, 3, 24, 10, 6, 'water');
+            b.carve(23, 11, 3, 23, 12, 3);                                  // a place to breathe beside the shaft's foot
+            // the shaft: a waterfall from a spring 10 up. the only way is up through it
+            b.carve(24, 11, 3, 24, 21, 3);
+            b.set(24, 20, 3, 'water');
+            // the stream from the spring runs east and south, and falls down a second shaft into the second pool
+            b.carve(25, 20, 3, 27, 21, 3);
+            b.carve(27, 20, 4, 27, 21, 6);
+            b.carve(27, 10, 7, 27, 21, 7);
+            b.carve(26, 5, 5, 31, 9, 9);
+            b.fill(26, 5, 5, 31, 7, 9, 'water');
+            // out through the bottom of that pool, west along a submerged tunnel
+            b.fill(20, 5, 9, 25, 6, 9, 'water');
+            b.carve(20, 7, 9, 20, 7, 9);                                    // headroom for the first step up
+            // and up a stairway to the west, against the water that a spring at its top sends down it
+            stairs(10, 15, 9, 1, 9);                                        // from the top: 11,14,9 down to 19,6,9
+            b.carve(5, 14, 9, 10, 16, 9);
+            b.set(10, 14, 9, 'water');
+            // the goal room, a step above the stream
+            b.carve(1, 15, 7, 4, 17, 10);
+        },
+    },
+    {
         name: 'ruins', tags: ['mixed', 'surface'], about: 'Rough overgrown ground with broken walls, pits, puddles, leaves and rubble between start and goal',
         size: [34, 10, 20], start: [1, 3, 10], goal: { reach: [32, 3, 10] }, kit: [PICK, AXE, BLOCKS], timeout: 150, settle: 3,
         build(b) {
@@ -841,6 +884,61 @@ export const courses = [
             for (const [y, z] of [[7, 4], [8, 8], [7, 11]]) b.set(24, y, z, 'iron_ore');
             for (const [x, z] of [[16, 4], [19, 11], [21, 6], [17, 9]]) b.set(x, 2, z, 'iron_ore');
             for (const [x, z] of [[15, 12], [20, 3], [22, 9], [18, 6]]) b.fill(x, 3, z, x, rng.int(5, 8), z, 'kelp_plant');
+        },
+    },
+    {
+        name: 'collect_pools', tags: ['collect', 'water', 'mine', 'cave'], timeout: 300, spill: true,
+        about: 'Mine 13 of 20 iron ore from caves on three levels with still pools in them. 6 ore are dry. 8 are in the side or bed of a pool sunk in the floor, where the water goes a block or a small pit and no further. 6 hold a pool back from a stairway, a pit or a corridor under it, and make a waterfall. Water let out counts as flooding',
+        size: [30, 20, 20], start: [3, 15, 3], kit: [['iron_pickaxe', 1], BLOCKS],
+        goal: { item: 'raw_iron', count: 13, command: { name: 'collectBlocks', params: { type: 'iron_ore', num: 13 } } },
+        build(b) {
+            b.fill(0, 0, 0, 29, 19, 19, 'stone');
+            speckle(b, seeded(303), [0, 0, 0, 29, 19, 19], 400, ['andesite', 'granite', 'diorite', 'tuff', 'cobblestone', 'dirt']);
+            const ore = (...spots) => { for (const [x, y, z] of spots) b.set(x, y, z, 'iron_ore'); };
+            const stairs = (x, y, z, dx, dz, steps) => { for (let i = 1; i <= steps; i++) b.carve(x + dx * i, y - i, z + dz * i, x + dx * i, y - i + 2, z + dz * i); };
+
+            // ---- top level, feet at y 15 ----
+            b.carve(2, 15, 2, 7, 17, 7);                                    // start chamber
+            b.carve(8, 15, 4, 14, 16, 4);
+            b.carve(15, 15, 2, 22, 17, 9);                                  // a chamber with a pool sunk in its floor
+            b.fill(17, 13, 4, 20, 14, 7, 'water');
+            b.carve(23, 15, 8, 24, 16, 8);
+            b.carve(25, 15, 8, 25, 17, 8);
+            stairs(25, 15, 8, 0, 1, 6);                                     // a stairway south, down to 25,9,14
+            // a raised pond beside the top of the stairway, held back by a rim two high
+            b.carve(26, 17, 7, 28, 18, 9);
+            b.fill(27, 15, 7, 28, 16, 9, 'water');
+            b.fill(26, 15, 7, 26, 16, 9, 'stone');
+
+            // ---- middle level, feet at y 9 ----
+            b.carve(9, 9, 14, 24, 10, 14);
+            b.carve(12, 9, 11, 20, 11, 17);                                 // a chamber with a pool in the floor and a pit south of it
+            b.fill(14, 7, 13, 18, 8, 15, 'water');
+            b.fill(14, 7, 16, 18, 8, 16, 'stone');                          // the strip of floor between pool and pit
+            b.carve(14, 3, 17, 18, 11, 18);
+            b.carve(3, 9, 12, 8, 11, 17);                                   // the west chamber: a pool, and a dry pit beside it
+            b.fill(3, 8, 15, 5, 8, 17, 'water');
+            b.carve(7, 8, 15, 8, 8, 17);
+            b.carve(5, 9, 11, 5, 11, 11);
+            stairs(5, 9, 11, 0, -1, 6);                                     // a stairway north, down to 5,3,5
+
+            // ---- bottom level, feet at y 3 ----
+            b.carve(3, 3, 2, 12, 5, 6);                                     // a chamber with a shallow pool
+            b.fill(7, 2, 2, 11, 2, 5, 'water');
+            b.carve(13, 3, 4, 22, 5, 4);                                    // a corridor east, under a pocket of water in the rock
+            b.fill(16, 7, 3, 18, 8, 5, 'water');
+            b.carve(22, 3, 5, 22, 4, 16);
+            b.carve(21, 3, 16, 21, 4, 16);
+            b.carve(13, 3, 15, 20, 5, 18);                                  // the chamber at the foot of the pit
+
+            // dry ore, in walls away from any water
+            ore([10, 16, 3], [23, 16, 4], [22, 10, 13], [4, 4, 1], [21, 4, 10], [12, 3, 16]);
+            // in the side or the bed of a sunk pool: the water fills the hole and stops
+            ore([16, 14, 5], [21, 14, 6], [18, 12, 5], [13, 8, 14], [16, 6, 14], [6, 2, 3], [9, 1, 4]);
+            // between the west pool and its pit: the water fills the pit, six blocks
+            ore([6, 8, 16]);
+            // holding the pond back from the stairway, the middle pool back from the pit, and the pocket up over the corridor
+            ore([26, 15, 8], [26, 16, 8], [16, 8, 16], [15, 7, 16], [17, 6, 4], [16, 6, 4]);
         },
     },
     {

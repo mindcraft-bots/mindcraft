@@ -51,7 +51,7 @@ Results go to `results/<name>/`:
   and `end_distance` (blocks from the goal at the start, at its nearest and at the end), `items` of
   `items_wanted` on collect courses, `progress` (0 to 1), `deaths`, `damage`, `still` (seconds without
   moving a block), `attempts` (times the command had to be given), `griefed` and `flooded` (blocks of water where a course
-  wants none, see `dry` in the course fields).
+  wants none, see `dry` and `spill` in the course fields).
 - `traces/<solution>.<course>.<repeat>.json`: where the agent was every half second, in world coordinates with
   the cell's `origin` to subtract, and `reports`: what the command reported each time it ended.
 - `logs/<solution>.log`: everything that solution's agents printed.
@@ -177,12 +177,12 @@ clutter (rubble, plants, furniture, cobwebs, ores in the rock), the same every r
 | climbing with few blocks | climb (46 up by sixteen stages with 20 dirt), scraps_run (mixed small stacks) |
 | jumping, thin footing, bridging | parkour, thin, bridge_lava (a long bridge round obstacles, over lava) |
 | doors, ladders | doors, openables, ladders, door_gauntlet (doors, trapdoors, ladders and gates through two storeys) |
-| water | water_cross, water_current, water_dive, water_maze, swim_long (42 of swimming, 14 of it under a roof, for pace) |
+| water | water_cross, water_current, water_dive, water_maze, swim_long (42 of swimming, 14 of it under a roof, for pace), waterfall_gauntlet (one-wide flooded tunnels: stairways with water running down them, waterfall shafts up and down, submerged stretches) |
 | lava | lava_field, lava_flow |
 | odd blocks | weird_blocks, hazard_blocks |
 | entities | crowd, monsters |
 | falling blocks, caves | gravel_tunnel, cave, cave_dead_ends |
-| collecting | collect_logs, collect_ore, collect_obsidian (beside lava and water), collect_sand, collect_dam, collect_dam_bare (water let out counts as flooding), collect_seabed (ore under water, shallow to deep) |
+| collecting | collect_logs, collect_ore, collect_obsidian (beside lava and water), collect_sand, collect_dam, collect_dam_bare (water let out counts as flooding), collect_seabed (ore under water, shallow to deep), collect_pools (ore in the rims and beds of still pools on three levels of cave: all water let out counts as flooding) |
 | long sessions | mine_session (20 ore from a large block of mixed rock with caves, water and lava, up to 12 minutes) |
 | mixed | farm_house, mine, ruins, gauntlet |
 

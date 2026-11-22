@@ -1,6 +1,8 @@
 // Runs one agent through one course and measures how it went. Everything measured comes from the Minecraft
 // server over RCON, not from the agent, so a solution can't change how it is scored.
 
+import { voxelize } from './world.js';
+
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 const POLL_MS = 500;
@@ -217,11 +219,21 @@ export async function runJob(job) {
     }
     // water where the course wants none: a dam dug out, a pool wall opened. water from a hole that was plugged
     // again takes a while to drain away, and only what stays counts
-    if (course.dry) await sleep(DRAIN_S * 1000);
-    for (const box of course.dry ?? []) {
+    if (course.dry || course.spill) await sleep(DRAIN_S * 1000);
+    const waterIn = async (box) => {
         const from = cell.abs(box.slice(0, 3)), to = cell.abs(box.slice(3));
         const reply = await rcon.run(`fill ${from.join(' ')} ${to.join(' ')} air replace water`);
-        result.flooded += Number(reply.match(/filled (\d+)/i)?.[1] ?? 0);
+        return Number(reply.match(/filled (\d+)/i)?.[1] ?? 0);
+    };
+    for (const box of course.dry ?? []) result.flooded += await waterIn(box);
+    // or, for a course of still pools: all the water in it, less what it was built with
+    if (course.spill) {
+        const [sx, sy, sz] = course.size;
+        const layers = Math.max(1, Math.floor(32768 / (sx * sz))); // as many layers as one /fill takes
+        let water = 0;
+        for (let y = 0; y < sy; y += layers) water += await waterIn([0, y, 0, sx - 1, Math.min(sy - 1, y + layers - 1), sz - 1]);
+        const built = [...voxelize(course).grid.values()].filter(block => block === 'water').length;
+        result.flooded += Math.max(0, water - built);
     }
     if (!result.success && last_report) result.note = (result.note + ' last: ' + last_report).trim();
     result.score = scoreRun(result, course);
