@@ -24,7 +24,8 @@ export class History {
         this.max_memory_chars = settings.max_memory_chars ?? 4000;
 
         // Number of messages to remove from current history and save into memory
-        this.summary_chunk_size = 5; 
+        const percent_to_compact = 0.75;
+        this.summary_chunk_size = Math.floor(this.max_messages * percent_to_compact); 
         // chunking reduces expensive calls to promptMemSaving and appendFullHistory
         // and improves the quality of the memory summary
     }
