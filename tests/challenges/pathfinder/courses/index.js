@@ -547,43 +547,54 @@ export const courses = [
     },
     {
         name: 'waterfall_gauntlet', tags: ['water', 'cave', 'long'], timeout: 240, settle: 20,
-        about: 'Flooded tunnels one block wide through deepslate, with no tools: down a stairway with a stream running down it, across a pool, through a submerged tunnel with a corner, up a shaft with a waterfall coming down it, along a stream, down a second waterfall into a pool, out through its bottom, and up a stairway against the water coming down it',
-        size: [33, 24, 12], start: [2, 19, 5], goal: { reach: [2, 15, 9] }, kit: [],
+        about: 'Winding flooded tunnels one block wide through deepslate, with no tools and nothing to dig. Four springs send streams down stairways, and at three junctions the water runs off down a dead-end stairway that the way does not take. The way goes down with a stream, across a current that pulls back to a dead end, up a stairway against the water, down a waterfall into a pool, out under water, up through a second waterfall, down again, across two streams that meet, and up a last stairway against the water',
+        size: [34, 24, 17], start: [2, 19, 5], goal: { reach: [32, 17, 13] }, kit: [],
         build(b) {
-            b.fill(0, 0, 0, 32, 22, 11, 'deepslate');
-            speckle(b, seeded(61), [0, 0, 0, 32, 22, 11], 300, ['cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks'], 'deepslate');
-            const stairs = (x, y, z, dx, steps) => { for (let i = 1; i <= steps; i++) b.carve(x + dx * i, y - i, z, x + dx * i, y - i + 2, z); };
+            b.fill(0, 0, 0, 33, 22, 16, 'deepslate');
+            speckle(b, seeded(61), [0, 0, 0, 33, 22, 16], 400, ['cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks'], 'deepslate');
+            const cut = ([x, y, z], high) => b.carve(x, y, z, x, y + high - 1, z);
+            // a tunnel from a point by [dx, dy, dz, steps] moves: level ones 2 high, stair steps with the headroom they take,
+            // and straight up or down a shaft one block across. Returns where it ends
+            const tunnel = (from, ...moves) => {
+                let at = from;
+                for (const [dx, dy, dz, steps] of moves) for (let i = 0; i < steps; i++) {
+                    const next = [at[0] + dx, at[1] + dy, at[2] + dz];
+                    if (!dx && !dz) cut(next, 1);
+                    else if (dy) { cut(next, 3); if (dy > 0) cut(at, 3); }
+                    else { cut(at, 2); cut(next, 2); }
+                    at = next;
+                }
+                return at;
+            };
+            const E = [1, 0, 0], W = [-1, 0, 0], S = [0, 0, 1], N = [0, 0, -1];
+            const down = ([dx, , dz], n) => [dx, -1, dz, n], up = ([dx, , dz], n) => [dx, 1, dz, n], level = ([dx, , dz], n) => [dx, 0, dz, n];
 
-            // the start room, and a stairway down to the east with a spring on its first step
-            b.carve(1, 19, 3, 4, 21, 7);
-            b.carve(5, 19, 5, 5, 21, 5);
-            stairs(5, 19, 5, 1, 8);                                         // ends at 13,11,5
-            b.set(6, 18, 5, 'water');
-            // the first pool: 2 deep, with the way on under water in its far corner
-            b.carve(14, 9, 3, 18, 12, 7);
-            b.fill(14, 9, 3, 18, 10, 7, 'water');
-            // a submerged tunnel east, then north round a corner, to the foot of a shaft
-            b.fill(19, 9, 7, 24, 10, 7, 'water');
-            b.fill(24, 9, 3, 24, 10, 6, 'water');
-            b.carve(23, 11, 3, 23, 12, 3);                                  // a place to breathe beside the shaft's foot
-            // the shaft: a waterfall from a spring 10 up. the only way is up through it
-            b.carve(24, 11, 3, 24, 21, 3);
-            b.set(24, 20, 3, 'water');
-            // the stream from the spring runs east and south, and falls down a second shaft into the second pool
-            b.carve(25, 20, 3, 27, 21, 3);
-            b.carve(27, 20, 4, 27, 21, 6);
-            b.carve(27, 10, 7, 27, 21, 7);
-            b.carve(26, 5, 5, 31, 9, 9);
-            b.fill(26, 5, 5, 31, 7, 9, 'water');
-            // out through the bottom of that pool, west along a submerged tunnel
-            b.fill(20, 5, 9, 25, 6, 9, 'water');
-            b.carve(20, 7, 9, 20, 7, 9);                                    // headroom for the first step up
-            // and up a stairway to the west, against the water that a spring at its top sends down it
-            stairs(10, 15, 9, 1, 9);                                        // from the top: 11,14,9 down to 19,6,9
-            b.carve(5, 14, 9, 10, 16, 9);
-            b.set(10, 14, 9, 'water');
-            // the goal room, a step above the stream
-            b.carve(1, 15, 7, 4, 17, 10);
+            b.carve(1, 19, 3, 4, 21, 7);                                    // the start room
+            cut([5, 19, 5], 3);
+            // down east and south with the first stream, to a junction where the stream runs on down a dead end
+            let at = tunnel([5, 19, 5], down(E, 4), level(S, 3), down(S, 3));               // 9,12,11
+            tunnel(at, down(S, 3), level(S, 1));                                            // the dead end: 9,9,15
+            // east along the level, against water that comes down the next stairway and runs back to that dead end
+            at = tunnel(at, level(E, 4), up(E, 3), level(E, 1));                            // 17,15,11, the second spring
+            // north two, and down a waterfall into a pool
+            at = tunnel(at, level(N, 2), [0, -1, 0, 4]);                                    // 17,11,9, in the pool room's roof
+            b.carve(16, 7, 7, 19, 10, 10);
+            b.fill(16, 7, 7, 19, 8, 10, 'water');
+            // out of the pool under water: east, north round a corner, to the foot of a shaft with a waterfall in it
+            b.fill(20, 7, 8, 23, 8, 8, 'water');
+            b.fill(23, 7, 4, 23, 8, 7, 'water');
+            b.carve(22, 9, 4, 22, 10, 4);                                   // a place to breathe beside the shaft's foot
+            at = tunnel([23, 8, 4], [0, 1, 0, 8], level(E, 2));                             // up to the third spring at 23,16,4, on to 25,16,4
+            tunnel(at, down(E, 3), level(E, 1));                                            // a dead end the stream runs down: 29,13,4
+            // south down a stairway with the other half of that stream, and along to where it meets the fourth
+            at = tunnel(at, down(S, 4), level(S, 5));                                       // 25,12,13
+            tunnel(at, down(W, 3), level(W, 1));                                            // the dead end both streams run down: 21,9,13
+            // up the last stairway east, against the fourth stream, to the goal room a step above its spring
+            at = tunnel(at, up(E, 4), level(E, 1));                                         // 30,16,13
+            cut(at, 3);
+            b.carve(31, 17, 12, 32, 19, 14);
+
+            for (const spring of [[6, 18, 5], [17, 15, 11], [23, 16, 4], [30, 16, 13]]) b.set(...spring, 'water');
         },
     },
     {

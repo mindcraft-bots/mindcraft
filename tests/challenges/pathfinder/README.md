@@ -177,7 +177,7 @@ clutter (rubble, plants, furniture, cobwebs, ores in the rock), the same every r
 | climbing with few blocks | climb (46 up by sixteen stages with 20 dirt), scraps_run (mixed small stacks) |
 | jumping, thin footing, bridging | parkour, thin, bridge_lava (a long bridge round obstacles, over lava) |
 | doors, ladders | doors, openables, ladders, door_gauntlet (doors, trapdoors, ladders and gates through two storeys) |
-| water | water_cross, water_current, water_dive, water_maze, swim_long (42 of swimming, 14 of it under a roof, for pace), waterfall_gauntlet (one-wide flooded tunnels: stairways with water running down them, waterfall shafts up and down, submerged stretches, and four plugs of earth to dig out that hold water back) |
+| water | water_cross, water_current, water_dive, water_maze, swim_long (42 of swimming, 14 of it under a roof, for pace), waterfall_gauntlet (winding one-wide flooded tunnels: stairways with and against the stream, waterfall shafts up and down, a submerged stretch, and dead ends that the current runs down) |
 | lava | lava_field, lava_flow |
 | odd blocks | weird_blocks, hazard_blocks |
 | entities | crowd, monsters |
