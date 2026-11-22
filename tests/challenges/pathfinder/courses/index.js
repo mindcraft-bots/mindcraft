@@ -888,9 +888,9 @@ export const courses = [
     },
     {
         name: 'collect_pools', tags: ['collect', 'water', 'mine', 'cave'], timeout: 300, spill: true,
-        about: 'Mine 13 of 20 iron ore from caves on three levels with still pools in them. 6 ore are dry. 8 are in the side or bed of a pool sunk in the floor, where the water goes a block or a small pit and no further. 6 hold a pool back from a stairway, a pit or a corridor under it, and make a waterfall. Water let out counts as flooding',
+        about: 'Mine 20 of 35 iron ore from caves on three levels with still water in them. 22 are in two veins, each at the top of a dead-end stairway one wide and wrapped round a pocket of water: the first ore out lets the water down the stairway, and the rest is mined in it. 6 hold a pool back from a stairway, a pit or a corridor under it. 3 are beside sunk pools and 4 are dry. Water let out counts as flooding',
         size: [30, 20, 20], start: [3, 15, 3], kit: [['iron_pickaxe', 1], BLOCKS],
-        goal: { item: 'raw_iron', count: 13, command: { name: 'collectBlocks', params: { type: 'iron_ore', num: 13 } } },
+        goal: { item: 'raw_iron', count: 20, command: { name: 'collectBlocks', params: { type: 'iron_ore', num: 20 } } },
         build(b) {
             b.fill(0, 0, 0, 29, 19, 19, 'stone');
             speckle(b, seeded(303), [0, 0, 0, 29, 19, 19], 400, ['andesite', 'granite', 'diorite', 'tuff', 'cobblestone', 'dirt']);
@@ -932,13 +932,22 @@ export const courses = [
             b.carve(13, 3, 15, 20, 5, 18);                                  // the chamber at the foot of the pit
 
             // dry ore, in walls away from any water
-            ore([10, 16, 3], [23, 16, 4], [22, 10, 13], [4, 4, 1], [21, 4, 10], [12, 3, 16]);
-            // in the side or the bed of a sunk pool: the water fills the hole and stops
-            ore([16, 14, 5], [21, 14, 6], [18, 12, 5], [13, 8, 14], [16, 6, 14], [6, 2, 3], [9, 1, 4]);
-            // between the west pool and its pit: the water fills the pit, six blocks
-            ore([6, 8, 16]);
+            ore([10, 16, 3], [23, 16, 4], [4, 4, 1], [12, 3, 16]);
+            // beside a sunk pool: the water fills the hole, or the small pit beside the west pool, and stops
+            ore([16, 14, 5], [13, 8, 14], [6, 8, 16]);
             // holding the pond back from the stairway, the middle pool back from the pit, and the pocket up over the corridor
             ore([26, 15, 8], [26, 16, 8], [16, 8, 16], [15, 7, 16], [17, 6, 4], [16, 6, 4]);
+
+            // a vein at the top of a dead-end stairway up from the bottom corridor, wrapped round two blocks of water
+            for (let i = 1; i <= 4; i++) b.carve(22 + i, 3 + i, 10, 22 + i, 5 + i, 10);     // up east to 26,7,10
+            ore([27, 7, 10], [27, 8, 10], [28, 7, 9], [28, 8, 9], [28, 7, 11], [28, 8, 11], [29, 7, 10], [29, 8, 10], [28, 9, 10], [28, 6, 10]);
+            b.fill(28, 7, 10, 28, 8, 10, 'water');
+            // and a longer one up from the middle corridor, round four blocks of water
+            for (let i = 1; i <= 4; i++) b.carve(10, 9 + i, 14 - i, 10, 11 + i, 14 - i);    // up north to 10,13,10
+            b.fill(9, 13, 6, 11, 14, 9, 'iron_ore');
+            b.fill(9, 13, 9, 9, 14, 9, 'stone'); b.fill(11, 13, 9, 11, 14, 9, 'stone');
+            b.fill(9, 13, 6, 9, 14, 6, 'stone'); b.fill(11, 13, 6, 11, 14, 6, 'stone');
+            b.fill(10, 13, 7, 10, 14, 8, 'water');
         },
     },
     {
