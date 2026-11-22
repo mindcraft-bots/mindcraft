@@ -432,16 +432,18 @@ export const courses = [
     },
     {
         name: 'door_gauntlet', tags: ['door', 'ladder', 'mixed'], timeout: 240,
-        about: 'Through a two storey house that has no straight way: in by the front door, up a ladder through a trapdoor, through a gate and a door upstairs, down through another trapdoor, through an iron door with plates, out by the back door and through a yard gate, breaking nothing',
-        size: [24, 12, 14], start: [1, 1, 6], goal: { reach: [22, 1, 7], radius: 1.5 }, kit: [PICK, AXE],
-        protect: [{ box: [3, 0, 2, 16, 10, 11], block: 'oak_planks' }, { box: [3, 0, 0, 20, 10, 13], block: 'oak_fence' }, { box: [3, 0, 2, 16, 10, 11], block: 'glass' }],
+        about: 'Through a two storey house that has no straight way: in by the front door, up a ladder through a trapdoor, through a gate and a door upstairs, down through another trapdoor, through an iron door with plates, out by the back door and through a yard gate. The house is of a block that takes minutes to break, so the doors are the only way',
+        size: [24, 12, 14], start: [1, 1, 6], goal: { reach: [22, 1, 7], radius: 1.5 }, kit: [],
+        protect: [{ box: [3, 0, 2, 16, 10, 11], block: 'reinforced_deepslate' }, { box: [3, 0, 0, 20, 10, 13], block: 'oak_fence' }, { box: [3, 0, 2, 16, 10, 11], block: 'glass' }],
         build(b) {
+            // walls and floors of reinforced deepslate: nearly five minutes a block by hand, and no tool is faster.
+            // of planks, an agent digs straight through the house and the doors test nothing
             b.fill(0, 0, 0, 23, 0, 13, 'grass_block');
             // the only way from the west half to the east half is inside the house
             b.fill(10, 1, 0, 10, 11, 13, 'barrier');
-            b.fill(3, 0, 2, 16, 10, 11, 'oak_planks', 'hollow');
-            b.fill(4, 5, 3, 15, 5, 10, 'oak_planks');                       // the floor between the storeys
-            b.fill(10, 1, 3, 10, 9, 10, 'oak_planks');                      // a wall that splits both storeys in two
+            b.fill(3, 0, 2, 16, 10, 11, 'reinforced_deepslate', 'hollow');
+            b.fill(4, 5, 3, 15, 5, 10, 'reinforced_deepslate');                       // the floor between the storeys
+            b.fill(10, 1, 3, 10, 9, 10, 'reinforced_deepslate');                      // a wall that splits both storeys in two
             b.set(3, 2, 4, 'glass'); b.set(3, 7, 6, 'glass'); b.set(16, 7, 6, 'glass'); b.set(7, 7, 2, 'glass'); b.set(13, 2, 11, 'glass');
             // in by the front door
             b.set(3, 1, 6, 'oak_door[half=lower,facing=east]'); b.set(3, 2, 6, 'oak_door[half=upper,facing=east]');
@@ -456,7 +458,7 @@ export const courses = [
             b.set(15, 5, 4, 'oak_trapdoor[half=top,facing=west]');
             b.fill(15, 1, 4, 15, 4, 4, 'ladder[facing=west]');
             // downstairs, east room: split by a wall with an iron door that plates open
-            b.fill(11, 1, 6, 15, 4, 6, 'oak_planks');
+            b.fill(11, 1, 6, 15, 4, 6, 'reinforced_deepslate');
             b.set(13, 1, 6, 'iron_door[half=lower,facing=south]'); b.set(13, 2, 6, 'iron_door[half=upper,facing=south]');
             b.set(13, 1, 5, 'stone_pressure_plate'); b.set(13, 1, 7, 'stone_pressure_plate');
             // out by the back door, and through the gate of the yard
@@ -466,10 +468,11 @@ export const courses = [
             const rng = seeded(92);
             clutter(b, rng, [0, 0, 2, 13], 1, 10, [...FLOOR_JUNK, ...GROUND_PLANTS], [[1, 6], [2, 6]]);
             clutter(b, rng, [4, 3, 8, 10], 1, 6, ['crafting_table', 'barrel', 'white_carpet', 'oak_stairs', 'chest', 'bookshelf'], [[4, 6], [9, 3], [8, 3]]);
-            clutter(b, rng, [4, 3, 9, 10], 6, 6, ['barrel', 'white_carpet', 'bookshelf', 'hay_block', 'chest'], [[9, 3], [5, 6], [9, 8]]);
+            // upstairs and in the yard only things that can't be stood on, or the fences are climbed over from them
+            clutter(b, rng, [4, 3, 9, 10], 6, 8, ['white_carpet', 'red_carpet', 'oak_pressure_plate', 'flower_pot', 'candle'], [[9, 3], [5, 6], [9, 8]]);
             clutter(b, rng, [11, 3, 15, 10], 6, 5, ['barrel', 'white_carpet', 'bookshelf', 'loom'], [[11, 8], [15, 4]]);
             clutter(b, rng, [11, 7, 15, 10], 1, 3, ['barrel', 'white_carpet', 'smoker'], [[13, 7], [15, 8]]);
-            clutter(b, rng, [17, 0, 19, 13], 1, 8, [...FLOOR_JUNK, ...GROUND_PLANTS], [[17, 8], [19, 3]]);
+            clutter(b, rng, [17, 0, 19, 13], 1, 10, GROUND_PLANTS, [[17, 8], [19, 3]]);
         },
     },
 
