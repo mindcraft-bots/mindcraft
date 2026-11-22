@@ -13,7 +13,7 @@ and the modes in `src/agent/modes.js` such as `unstuck` and `self_preservation`.
 
 1. Reach the goal position, or get the goal item.
 2. Don't die, don't take damage.
-3. Don't stand stuck.
+3. Don't get stuck.
 4. Be quick.
 5. Keep the change small and contained: in the pathfinder, the navigation skills and the modes. Not new
    systems spread through the codebase. Courses with protected blocks (houses, farms) also want them left intact.

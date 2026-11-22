@@ -88,7 +88,7 @@
             padding: 0;
         }
         .brand:hover { background: none !important; }
-        #brain { width: 49px; height: 42px; image-rendering: pixelated; }
+        #brain { width: 50px; height: 43px; image-rendering: pixelated; } /* exact size set in sizeBrain() */
         .brand h1 {
             margin: 0;
             font-size: 26px;
@@ -438,7 +438,7 @@
             '.......ooooooo.......',
             '.....ooppmoolpoo.....',
             '...oolmlmollpppmoo...',
-            '..olpppopllppmplpmo..',
+            '..olppppoplppmplpmo..',
             '.ollmmpmoppmmpplpmo..',
             '.opmmlpolpmllpmmpDmo.',
             'ollpppmolmllpppmppmmo',
@@ -455,24 +455,36 @@
             '............ooo......',
         ];
         const BRAIN_COLORS = { o: '#5e1f20', D: '#8a3330', m: '#bb4e44', s: '#e9826c', p: '#f5977f', l: '#fdb8a0', b: '#ea6a58' };
-        const BRAIN_SCALE = 4; // canvas pixels per block, so a block can pop from a point
         const brainCanvas = document.getElementById('brain');
-        brainCanvas.width = BRAIN[0].length * BRAIN_SCALE;
-        brainCanvas.height = BRAIN.length * BRAIN_SCALE;
         const brainCtx = brainCanvas.getContext('2d');
+        // every block is a whole number of screen pixels: scaling the canvas by a fraction makes
+        // some blocks a pixel wider than others and warps the art. ~2.4 CSS px per block, and the
+        // canvas is drawn at screen resolution so a block can still pop from a point
+        let BRAIN_SCALE = 4;
+        function sizeBrain() {
+            const dpr = window.devicePixelRatio || 1;
+            BRAIN_SCALE = Math.max(2, Math.round(2.4 * dpr));
+            brainCanvas.width = BRAIN[0].length * BRAIN_SCALE;
+            brainCanvas.height = BRAIN.length * BRAIN_SCALE;
+            brainCanvas.style.width = brainCanvas.width / dpr + 'px';
+            brainCanvas.style.height = brainCanvas.height / dpr + 'px';
+        }
         let brainRun = 0;
         function playBrain() {
+            sizeBrain(); // again on each play, in case the page zoom changed
             const run = ++brainRun;
             const blocks = [];
             BRAIN.forEach((row, y) => [...row].forEach((c, x) => { if (BRAIN_COLORS[c]) blocks.push({ x, y, c }); }));
-            // blocks pop into place in a random order
-            for (let i = blocks.length - 1; i > 0; i--) {
-                const j = Math.floor(Math.random() * (i + 1));
-                [blocks[i], blocks[j]] = [blocks[j], blocks[i]];
-            }
+            // blocks grow outward from the brain's centre, with a little jitter so the front is ragged
+            const cx = blocks.reduce((s, b) => s + b.x, 0) / blocks.length;
+            const cy = blocks.reduce((s, b) => s + b.y, 0) / blocks.length;
+            blocks.forEach(b => b.dist = Math.hypot(b.x - cx, b.y - cy) + Math.random() * 1.5);
+            blocks.sort((a, b) => a.dist - b.dist);
             const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-            const spread = 900, pop = 180;
-            blocks.forEach(b => b.delay = Math.random() * spread);
+            // delay grows with the square root of the block's rank, so the first few blocks
+            // land one at a time and the rate keeps climbing until the outer shell fills in a rush
+            const spread = 1800, pop = 180;
+            blocks.forEach((b, i) => b.delay = spread * Math.sqrt(i / (blocks.length - 1)));
             const start = performance.now();
             const frame = (now) => {
                 if (run !== brainRun) return;
