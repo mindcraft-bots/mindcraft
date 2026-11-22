@@ -145,7 +145,9 @@ difficulty, immediate respawn.
 Every course is sealed in a shell of barrier blocks built just outside its box, on all six sides. Barriers
 can't be broken in survival and are invisible, so a course looks the same and can be watched from anywhere.
 An agent can't leave its course, fall out of it, or get round an obstacle by going outside. Inside the box a course decides what can be dug: where a course wants to
-force a route it uses bedrock itself (see `gauntlet`), so use bedrock freely for that when writing courses.
+force a route it uses barrier blocks itself, for walls, ceilings and where it matters the floor too (see `gauntlet`,
+and the `room` helper in `courses/index.js`). Use them freely for that when writing courses, and never bedrock or
+a visible wall that is only there to hold the agent in.
 
 Things that make results noisy: 16 agents pathfinding at once share the CPU, and the pathfinder's search has
 time limits, so heavy runs can differ a little. Use `--repeats` and compare means, not single runs.
@@ -159,21 +161,24 @@ of the box), and check it with `preview.js` and a run.
 
 Each course tests one skill, not a plan. Go-to courses give the agent the tools and blocks it might need in
 its kit, so nothing has to be gathered first. Jumping courses (parkour, thin) give no blocks on purpose.
+Traversal courses should not be a straight line of like pieces: mix jumps, single blocks, turns, doorways, blocks
+overhead, odd hitboxes and hazards, and check with a planner or a run that every step can be taken.
 Collect courses are the other kind: there, gathering the blocks is the goal. Most courses carry seeded
 clutter (rubble, plants, furniture, cobwebs, ores in the rock), the same every run.
 
 | kind | courses |
 | --- | --- |
-| towering, tunneling | tower_up, tunnel_stone, tunnel_hand, dig_down, dig_down_lava, materials_wall |
-| climbing with few blocks | climb (27 up by ledges and jumps with 10 dirt), scraps_run (mixed small stacks) |
-| jumping, thin footing, bridging | parkour, thin, bridge_gap |
-| doors, ladders | doors, openables, ladders |
-| water | water_cross, water_current, water_dive, water_maze |
+| towering, tunneling | tower_up, tunnel_stone, tunnel_hand, tunnel_long (30 of mixed rock, for pace), dig_down, dig_down_lava, materials_wall |
+| climbing with few blocks | climb (46 up by sixteen stages with 20 dirt), scraps_run (mixed small stacks) |
+| jumping, thin footing, bridging | parkour, thin, bridge_lava (a long bridge round obstacles, over lava) |
+| doors, ladders | doors, openables, ladders, door_gauntlet (doors, trapdoors, ladders and gates through two storeys) |
+| water | water_cross, water_current, water_dive, water_maze, swim_long (42 of swimming, 14 of it under a roof, for pace) |
 | lava | lava_field, lava_flow |
 | odd blocks | weird_blocks, hazard_blocks |
 | entities | crowd, monsters |
 | falling blocks, caves | gravel_tunnel, cave, cave_dead_ends |
-| collecting | collect_logs, collect_ore, collect_obsidian (beside lava and water), collect_sand, collect_dam, collect_dam_bare (water let out counts as flooding) |
+| collecting | collect_logs, collect_ore, collect_obsidian (beside lava and water), collect_sand, collect_dam, collect_dam_bare (water let out counts as flooding), collect_seabed (ore under water, shallow to deep) |
+| long sessions | mine_session (20 ore from a large block of mixed rock with caves, water and lava, up to 12 minutes) |
 | mixed | farm_house, mine, ruins, gauntlet |
 
 ## Working on this as an agent

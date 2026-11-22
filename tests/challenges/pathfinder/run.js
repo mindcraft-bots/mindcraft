@@ -170,8 +170,9 @@ for (const [i, solution] of solutions.entries()) {
         const origin = [base_x + (n % CELLS_PER_ROW) * CELL_PITCH, argv.y, base_z + (argv.slot * 8 + Math.floor(n / CELLS_PER_ROW)) * CELL_PITCH];
         const cell = new Cell(await newRcon(), origin);
         cells.push(cell);
-        await cell.prepare();
         workers.push((async () => {
+            // each worker prepares its own cell, so all the cells are made ready at the same time
+            await cell.prepare();
             workers_running++;
             await park(cell.rcon, agent, cell).catch(() => {}); // out of the fall and into its well
             waiting.delete(agent);

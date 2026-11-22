@@ -5,7 +5,7 @@
 // They use the same fields and helpers as the main courses, see index.js.
 
 import { seeded } from '../lib/world.js';
-import { PICK, AXE, SHOVEL, BLOCKS, FLOOR_JUNK, GROUND_PLANTS, clutter, carveCave, cavePath, messUpCave, CAVE_SIZE, CAVE_START } from './index.js';
+import { room, PICK, AXE, SHOVEL, BLOCKS, FLOOR_JUNK, GROUND_PLANTS, clutter, carveCave, cavePath, messUpCave, CAVE_SIZE, CAVE_START } from './index.js';
 
 export const heldout = [
     {
@@ -50,7 +50,7 @@ export const heldout = [
         name: 'h_web_corridor', tags: ['cave'], about: 'A corridor where cobwebs leave only a weaving way through, then a puddle',
         size: [20, 6, 7], start: [2, 1, 3], goal: { reach: [17, 1, 3] }, kit: [], timeout: 120,
         build(b) {
-            b.fill(0, 0, 0, 19, 5, 6, 'stone', 'hollow');
+            room(b, 19, 5, 6);
             b.fill(6, 1, 1, 6, 2, 3, 'cobweb');
             b.fill(9, 1, 3, 9, 2, 5, 'cobweb');
             b.fill(12, 1, 1, 12, 2, 2, 'cobweb'); b.fill(12, 1, 4, 12, 2, 5, 'cobweb');

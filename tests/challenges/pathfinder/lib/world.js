@@ -80,10 +80,15 @@ export class Cell {
         const [x1, , z1] = this.abs([-6, 0, -6]);
         const [x2, , z2] = this.abs([57, 0, 57]);
         await this.rcon.run(`forceload add ${x1} ${z1} ${x2} ${z2}`);
-        // whatever an earlier run that was cut short left here
-        this.built_size = [56, 40, 56];
-        await this.clear();
         const [ax, ay, az] = this.abs([-4, 0, -4]);
+        // a run that ends properly takes its waiting well away again (see release), so a well that is still here
+        // marks a run that was cut short, and whatever it left has to be cleared. That is slow, about 400,000
+        // blocks, so it is only done then: a cell that was left clean is empty air already
+        const dirty = await this.rcon.run(`execute if block ${ax} ${ay} ${az} barrier`);
+        if (!/failed/i.test(dirty)) {
+            this.built_size = [56, 60, 56];
+            await this.clear();
+        }
         await this.rcon.run(`fill ${ax} ${ay} ${az} ${ax + 2} ${ay + 2} ${az + 2} barrier`);
         await this.rcon.run(`setblock ${ax + 1} ${ay + 2} ${az + 1} air`);
         await this.rcon.run(`setblock ${ax + 1} ${ay + 1} ${az + 1} water`); // puts out an agent that arrives burning
