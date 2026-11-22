@@ -46,7 +46,7 @@
         "test": "node --test \"tests/unit/*.test.js\"",
         "test:agent": "node tests/agent/run.js",
         "test:all": "node --test \"tests/unit/*.test.js\" && node tests/agent/run.js",
-        "challenge": "node tests/challenges/pathfinder/run.js",
+        "challenge": "node tests/challenges/run.js",
         "reinstall": "npm run clean:modules && npm install",
         "clean:modules": "node -e \"const fs=require('fs');const p=require('path');['node_modules','package-lock.json'].forEach(f=>{if(fs.existsSync(f)){if(fs.lstatSync(f).isDirectory()){fs.rmSync(f,{recursive:true,force:true});}else{fs.unlinkSync(f);}}});\""
     },

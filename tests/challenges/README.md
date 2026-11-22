@@ -1,0 +1,151 @@
+# Challenges
+
+Suites of small courses that agents find hard, and a runner that scores copies of the agent framework on them.
+A suite is a folder here with courses in it:
+
+| suite | what it tests | its README |
+| --- | --- | --- |
+| `pathfinder` | getting around in survival: towering, tunneling, jumping, doors, ladders, water, lava, collecting | [pathfinder/README.md](pathfinder/README.md) |
+| `combat` | fighting and staying alive: a melee fight, living through an attack on modes alone, a fight with a bow | [combat/README.md](combat/README.md) |
+
+No language model is involved. Agents run with the scripted mock model and the runner gives them commands directly,
+so runs are free, fast and many can run at once. What is tested is everything under the command: the pathfinder,
+the skills in `src/agent/library/skills.js` and the modes in `src/agent/modes.js`.
+
+Everything here but the courses is shared: the runner, the tools, and the solutions. Any solution can be run on
+any suite.
+
+## Quick start
+
+A Paper server must be running with RCON on. The defaults are the Paper test server: port 25566, RCON 25576,
+password `testpass`. From the repository root:
+
+```
+node tests/challenges/run.js                                  # the repository's own code, all pathfinder courses
+node tests/challenges/run.js --suite combat --solutions base,my_idea
+node tests/challenges/fork.js my_idea                         # copy the framework to solutions/my_idea
+node tests/challenges/run.js --solutions base,my_idea         # compare them
+node tests/challenges/run.js --solutions my_idea --courses parkour,thin --repeats 3
+node tests/challenges/run.js --solutions base,my_idea --tags water,lava
+node tests/challenges/preview.js farm_house                   # print a course as text, no server needed
+```
+
+Options of `run.js`: `--suite pathfinder` `--solutions a,b` `--courses a,b` `--tags a,b` `--repeats 2` `--bots 40` `--agents 4` (per solution)
+`--set main|heldout|all` `--port` `--rcon-port` `--rcon-password` `--at x,z` `--y 230` `--name results_folder` `--slot 0` `--goal x,y,z`.
+
+`--goal` is for finding where a course stops an agent: it sends the agent to that point inside the course (in
+the course's own coordinates) instead of the real goal. Try points just past each obstacle.
+
+Several `run.js` can run at the same time on one server if each gets its own `--slot` (0, 1, 2, ...). The slot
+keeps their cells, MindServer ports and agent names apart. Two runs with the same slot will wreck each other.
+
+Results go to `results/<name>/`:
+
+- `summary.md`: a table of solutions, a table of courses by solution, and a list of every failed run with how
+  close it got and what its last command reported.
+- `results.json`: one row per run. Besides success, time and score, each row has `start_distance`, `closest`
+  and `end_distance` (blocks from the goal at the start, at its nearest and at the end), `items` of
+  `items_wanted` on collect courses, `kills` of `targets` in a fight, `progress` (0 to 1), `deaths`, `damage`, `still` (seconds without
+  moving a block), `attempts` (times the command had to be given), `griefed` and `flooded` (blocks of water where a course
+  wants none, see `dry` and `spill` in the course fields).
+- `traces/<solution>.<course>.<repeat>.json`: where the agent was every half second, in world coordinates with
+  the cell's `origin` to subtract, and `reports`: what the command reported each time it ended.
+- `logs/<solution>.log`: everything that solution's agents printed.
+
+Agents are named for people and their solution, like `Ada_base` or `Finn_gates`, so they can be told apart in
+game. `/tp Ada_base` goes to one.
+
+## How many bots at once
+
+One number sets how many bots a run uses in total, over all its solutions: `max_bots` in `config.json`. The
+runner shares it out evenly, so 40 bots is 40 agents for one solution or 10 each for four. More bots finish a
+run sooner, since more courses go at once.
+
+- `config.json` holds the default, 40.
+- `config.local.json`, if it exists, overrides it for this machine. It is not in git. `{ "max_bots": 24 }`
+- `--bots 60` overrides both for one run. `--agents` still sets agents per solution, but never past the limit.
+
+The right number depends on the machine. Each bot is its own process of about 200 MB, and the Minecraft server
+has to keep up with all of them. Measured on an 8 core, 16 thread machine with 64 GB: up to about 50 bots the
+results match a run with 8, the server ticks in under 20 ms and CPU averages under 45%. Past about 55 courses in
+progress the server's tick goes over its 50 ms limit, and 222 bot processes left 2 GB of memory free. Every run
+prints its load at the end and saves the samples in `load.json`: if the server's mean tick nears 50 ms, or free
+memory gets low, lower the limit.
+
+## Solutions
+
+A solution is a folder in `solutions/` here (not in git) holding a copy of the framework made by `fork.js`:
+
+- `src/` is the agent code. Navigation lives mostly in `src/agent/library/skills.js` (`goToPosition`,
+  `goToGoal`, `collectBlock`, ...), `src/agent/modes.js` and `src/utils/mcdata.js` (`initBot`).
+- `node_modules/mineflayer-pathfinder`, `-collectblock` and `-pvp` are the solution's own copies, with the
+  repository's patches already applied. Edit them freely. Everything else loads from the repository's `node_modules`.
+- `SOLUTION.md` is where to write what the idea is and which files changed. It starts with the commit the repository was at.
+
+`base` is the repository itself and needs no fork. `fork.js <name> --from <other>` copies another solution, so
+the current best can be built on. Different solutions run side by side in the same world, each with its own
+MindServer port, agents and cells.
+
+Rules for solutions:
+
+- Survival only. No commands, no cheats, no creative mode. The agent has only the course's kit.
+- Don't special-case courses or coordinates. Courses are examples of the world, and a suite may have held-out ones.
+- Don't change how the runner talks to agents: the `run-command` socket event and the commands' names and params.
+- Never remove the auto-kill of actions that ignore an interrupt (`cleanKill`). Fix the action instead.
+
+Solutions are kept as whole folders, on the machine they were made on, and never go into this repository: only
+the one that wins does, as changes to the real code.
+
+## What a solution changes
+
+```
+node tests/challenges/diff.js my_idea                     # the files that differ, with lines added and removed
+node tests/challenges/diff.js my_idea --patch > my.patch  # the whole difference as a patch
+```
+
+Both compare the solution with the repository as it is now, in `src/agent`, `src/utils` and the three navigation
+packages. When a solution wins, the patch is how it comes into the main code: the header of `diff.js` says how to
+apply it. Changes to the copied packages end up in `patches/` with `npx patch-package <package>`.
+
+## How a run works
+
+Each agent gets a cell: a square of sky at `--y`, far from spawn (`--at`), kept loaded while the run lasts. Cells
+are 144 blocks apart and well above the ground, so a skill that searches 64 blocks around the agent (collecting
+does) finds nothing but its own course.
+For every run the runner, over RCON:
+
+1. Moves the agent to a small well of water beside the cell (which puts out any fire), clears the cell and
+   builds the course into it. The block under the goal is turned to gold, so the goal can be seen.
+2. Resets the agent: survival, empty inventory plus the kit, full health and food, spawn point at the start.
+3. Sends the goal command, and sends it again whenever it ends before the goal is reached, until the timeout.
+   That stands in for a model that keeps trying. Which command depends on the goal: go to a place, collect an
+   item, or attack the nearest kind of enemy. A course that only asks the agent to stay alive gets none.
+4. Reads the agent's position twice a second, and deaths and damage from scoreboards, all from the server.
+5. The moment the run ends, reads the final numbers and makes the agent immune to harm, so a fire still burning
+   or a mob still chasing doesn't count. An agent that reached its goal is left standing there for 4 seconds.
+
+An agent with no runs left is taken back to its well and its cell is emptied, so idle agents are plainly done.
+
+It sets these on the server while running: no mob spawning, fixed noon, clear weather, random ticks off,
+immediate respawn, inventory kept on death, and the difficulty the suite asks for (easy unless it says otherwise).
+An agent that dies comes back at the start of its course with its kit, so a death costs score and time and the
+run goes on, except in a suite where dying ends the run (combat). These are the server's settings, so two suites
+that want different ones should not run on one server at the same time.
+
+Every course is sealed in a shell of barrier blocks built just outside its box, on all six sides. Barriers
+can't be broken in survival and are invisible, so a course looks the same and can be watched from anywhere.
+An agent can't leave its course, fall out of it, or get round an obstacle by going outside. Inside the box a course decides what can be dug: where a course wants to
+force a route it uses barrier blocks itself, for walls, ceilings and where it matters the floor too (see `gauntlet`,
+and the `room` helper in `courses/index.js`). Use them freely for that when writing courses, and never bedrock or
+a visible wall that is only there to hold the agent in.
+
+Things that make results noisy: 16 agents pathfinding at once share the CPU, and the pathfinder's search has
+time limits, so heavy runs can differ a little. Use `--repeats` and compare means, not single runs.
+
+## Adding a suite
+
+Make a folder here with `courses/index.js` exporting `courses`, and optionally `courses/heldout.js` exporting
+`heldout`. `courses/index.js` may also export `settings` for the whole suite (difficulty, whether dying ends a
+run, a title): see `lib/suite.js`. The fields of a course are described at the top of
+`pathfinder/courses/index.js`, and the ones fights add at the top of `combat/courses/index.js`. A new kind of goal
+needs three things in `lib/job.js`: when it is reached, what command pursues it, and how it is scored.

@@ -1,7 +1,7 @@
 // Shows what a solution changes from the repository's own code: in src/agent, src/utils and the three navigation packages.
 //
-//   node tests/challenges/pathfinder/diff.js <solution>                    the files that differ, with lines added and removed
-//   node tests/challenges/pathfinder/diff.js <solution> --patch > x.patch  the whole difference as a patch
+//   node tests/challenges/diff.js <solution>                    the files that differ, with lines added and removed
+//   node tests/challenges/diff.js <solution> --patch > x.patch  the whole difference as a patch
 //
 // The patch is how a solution is brought into the main code. From the repository root:
 //
@@ -19,7 +19,7 @@ import { repo_root, solutionDir } from './lib/solution.js';
 
 const name = process.argv.slice(2).find(arg => !arg.startsWith('--'));
 const as_patch = process.argv.includes('--patch');
-if (!name || name === 'base') { console.error('usage: node tests/challenges/pathfinder/diff.js <solution> [--patch]'); process.exit(1); }
+if (!name || name === 'base') { console.error('usage: node tests/challenges/diff.js <solution> [--patch]'); process.exit(1); }
 const dir = solutionDir(name);
 if (!existsSync(dir)) { console.error(`No solution "${name}".`); process.exit(1); }
 

@@ -1,6 +1,6 @@
 // Makes a solution: a copy of the agent framework to change freely, without touching the repository's own code.
 //
-//   node tests/challenges/pathfinder/fork.js <name> [--from base|<other solution>]
+//   node tests/challenges/fork.js <name> [--from base|<other solution>]
 //
 // The copy gets the framework's source and its own copies of the navigation packages, so those can be edited too:
 //   solutions/<name>/src/                              the agent code (skills, modes, ...)
@@ -17,7 +17,7 @@ const name = args.find(arg => !arg.startsWith('--'));
 const from_index = args.indexOf('--from');
 const from = from_index >= 0 ? args[from_index + 1] : 'base';
 if (!name || !/^[A-Za-z0-9_-]+$/.test(name) || name === 'base') {
-    console.error('usage: node tests/challenges/pathfinder/fork.js <name> [--from base|<other solution>]   (name: letters, digits, - and _)');
+    console.error('usage: node tests/challenges/fork.js <name> [--from base|<other solution>]   (name: letters, digits, - and _)');
     process.exit(1);
 }
 const source = solutionDir(from);
@@ -41,4 +41,4 @@ for (const pkg of PACKAGES) {
 let commit = 'an unknown commit';
 try { commit = 'commit ' + execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repo_root, encoding: 'utf8' }).trim(); } catch { /* not a git checkout */ }
 writeFileSync(path.join(target, 'SOLUTION.md'), `# ${name}\n\nForked from ${from} on ${new Date().toISOString().substring(0, 10)}, with the repository at ${commit}.\n\n## What this changes\n\n(describe the idea and list the files changed)\n`);
-console.log(`Created ${target}\nRun it with: node tests/challenges/pathfinder/run.js --solutions base,${name}`);
+console.log(`Created ${target}\nRun it with: node tests/challenges/run.js --solutions base,${name}`);

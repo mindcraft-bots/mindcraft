@@ -1,6 +1,6 @@
-// Runs solutions through the challenge courses on a Minecraft server and scores them. No model or API key needed.
+// Runs solutions through a suite of challenge courses on a Minecraft server and scores them. No model or API key needed.
 //
-//   node tests/challenges/pathfinder/run.js --solutions base,mine [--courses a,b] [--tags water,lava] [--repeats 3] [--agents 4]
+//   node tests/challenges/run.js [--suite pathfinder|combat] --solutions base,mine [--courses a,b] [--tags water,lava] [--repeats 3] [--agents 4]
 //
 // See README.md here for the whole workflow.
 
@@ -13,11 +13,12 @@ import { Rcon } from './lib/rcon.js';
 import { Cell, voxelize } from './lib/world.js';
 import { Solution, challenge_root } from './lib/solution.js';
 import { runJob, setupScoreboard, park } from './lib/job.js';
-import { getCourses, courses as main_courses } from './courses/index.js';
+import { loadSuite, getCourses } from './lib/suite.js';
 import { summarize } from './lib/report.js';
 
 const list = (value) => value ? String(value).split(',').map(s => s.trim()).filter(Boolean) : [];
 const argv = yargs(hideBin(process.argv))
+    .option('suite', { type: 'string', default: 'pathfinder', describe: 'Which set of courses: a folder here with courses in it, like pathfinder or combat' })
     .option('solutions', { type: 'string', default: 'base', describe: 'Solutions to run, by folder name in solutions/. "base" is the repository itself' })
     .option('courses', { type: 'string', describe: 'Only these courses, by name' })
     .option('set', { type: 'string', default: 'main', choices: ['main', 'heldout', 'all'], describe: 'Which courses: the main ones, the held-out ones that solutions are not developed against, or both' })
@@ -44,13 +45,13 @@ const CELLS_PER_ROW = 8;
 const GAMERULES = [
     ['spawn_mobs', 'doMobSpawning', false], ['advance_time', 'doDaylightCycle', false], ['advance_weather', 'doWeatherCycle', false],
     ['random_tick_speed', 'randomTickSpeed', 0], ['immediate_respawn', 'doImmediateRespawn', true], ['keep_inventory', 'keepInventory', true],
-    ['spawn_phantoms', 'doInsomnia', false], ['spawn_wandering_traders', 'doTraderSpawning', false], ['spawn_patrols', 'doPatrolSpawning', false],
+    ['mob_griefing', 'mobGriefing', true], ['spawn_phantoms', 'doInsomnia', false], ['spawn_wandering_traders', 'doTraderSpawning', false], ['spawn_patrols', 'doPatrolSpawning', false],
 ];
 
 const solution_names = list(argv.solutions);
 // the held-out courses are only loaded when asked for
-const heldout_courses = argv.set === 'main' ? [] : (await import('./courses/heldout.js')).heldout;
-const courses = getCourses(list(argv.courses), list(argv.tags), argv.set === 'heldout' ? heldout_courses : [...main_courses, ...heldout_courses]);
+const suite = await loadSuite(argv.suite, argv.set);
+const courses = getCourses(list(argv.courses), list(argv.tags), suite.courses);
 
 // How many bots this machine can run at once before results suffer is its own number: see README.md.
 // config.json has the default, config.local.json (not in git) overrides it for one machine, and --bots for one run.
@@ -100,15 +101,16 @@ const admin = await newRcon().catch((err) => {
     process.exit(1);
 });
 for (const [name, old_name, value] of GAMERULES) {
-    const reply = await admin.run(`gamerule ${name} ${value}`);
-    if (/^(Unknown|Incorrect)/.test(reply)) await admin.run(`gamerule ${old_name} ${value}`);
+    const set = name === 'mob_griefing' ? suite.settings.mob_griefing : value; // the one rule a suite may choose
+    const reply = await admin.run(`gamerule ${name} ${set}`);
+    if (/^(Unknown|Incorrect)/.test(reply)) await admin.run(`gamerule ${old_name} ${set}`);
 }
 await admin.run('time set noon');
 await admin.run('weather clear');
-await admin.run('difficulty easy');
+await admin.run(`difficulty ${suite.settings.difficulty}`);
 await setupScoreboard(admin);
 
-console.log(`${courses.length} courses x ${argv.repeats} repeats x ${solution_names.length} solutions = ${courses.length * argv.repeats * solution_names.length} runs`);
+console.log(`Suite ${suite.name}: ${courses.length} courses x ${argv.repeats} repeats x ${solution_names.length} solutions = ${courses.length * argv.repeats * solution_names.length} runs`);
 console.log(`${agents_each} agents per solution, ${agents_each * solution_names.length} bots in all (limit ${max_bots})`);
 console.log(`Results in ${out_dir}\n`);
 
@@ -184,16 +186,17 @@ for (const [i, solution] of solutions.entries()) {
                     result = await runJob({ course, repeat, solution, agent, cell, template: templates.get(course.name) });
                 } catch (err) {
                     result = { solution: solution.name, course: course.name, repeat, agent, success: false, time: course.timeout, deaths: 0, damage: 0, still: 0, attempts: 0, griefed: 0, flooded: 0, progress: 0, score: 0, note: `runner error: ${err.message}`, trace: [] };
+                    console.error(err);
                 }
                 result.score ??= 0;
                 const { trace, reports, ...row } = result;
                 writeFileSync(path.join(out_dir, 'traces', `${solution.name}.${course.name}.${repeat}.json`), JSON.stringify({ ...row, origin: cell.origin, reports, trace }));
                 results.push(row);
                 // how far a failed run got: blocks from the goal at its closest, or items of those wanted
-                const got = row.success ? '' : row.items_wanted ? `  got ${row.items}/${row.items_wanted}` : row.closest != null ? `  closest ${row.closest} of ${row.start_distance} blocks` : '';
+                const got = row.targets ? `  killed ${row.kills}/${row.targets}` : row.success ? '' : row.items_wanted ? `  got ${row.items}/${row.items_wanted}` : row.closest != null ? `  closest ${row.closest} of ${row.start_distance} blocks` : '';
                 console.log(`[${results.length}/${total}] ${solution.name.padEnd(12)} ${course.name.padEnd(16)} ${row.success ? 'ok  ' : 'FAIL'} ${String(row.time).padStart(6)}s  score ${String(row.score).padStart(5)}${got}` +
                     `${row.deaths ? `  deaths ${row.deaths}` : ''}${row.damage ? `  dmg ${row.damage}` : ''}${row.still >= 5 ? `  still ${row.still}s` : ''}${row.griefed ? `  griefed ${row.griefed}` : ''}${row.flooded ? `  flooded ${row.flooded}` : ''}${row.note ? `  (${row.note.substring(0, 110)})` : ''}`);
-                writeFileSync(path.join(out_dir, 'results.json'), JSON.stringify({ args: argv, courses: courses.map(c => c.name), results }, null, 1));
+                writeFileSync(path.join(out_dir, 'results.json'), JSON.stringify({ args: argv, suite: suite.name, courses: courses.map(c => c.name), results }, null, 1));
             }
             // nothing left for this agent: take it out of its course and empty the cell, so it is plainly done
             workers_running--;
@@ -215,7 +218,7 @@ writeFileSync(path.join(out_dir, 'load.json'), JSON.stringify({ agents: cell_ind
 await cleanup();
 admin.close();
 
-const summary = summarize(results, courses, solution_names) + '\n' + load_line + '\n';
+const summary = summarize(results, courses, solution_names, suite.settings.title) + '\n' + load_line + '\n';
 writeFileSync(path.join(out_dir, 'summary.md'), summary);
 console.log('\n' + summary);
 console.log(`Saved to ${path.join(out_dir, 'summary.md')}`);

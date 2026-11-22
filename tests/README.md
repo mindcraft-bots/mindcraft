@@ -6,7 +6,7 @@ Three kinds, from quick to thorough. None needs a language model or an API key.
 | --- | --- | --- | --- |
 | Unit tests | `unit/` | nothing | `npm test` |
 | In-world tests | `agent/` | a Minecraft world with cheats | `npm run test:agent` |
-| Pathfinder challenge | `challenges/pathfinder/` | a Paper server with RCON | `npm run challenge` |
+| Challenges | `challenges/` | a Paper server with RCON | `npm run challenge` |
 
 ## Unit tests
 
@@ -21,10 +21,11 @@ mock model runs the agent tests. See the top of `agent/run.js` for options. Abou
 
 Keep these minimal. A test that asks "can the bot get through this situation" is a challenge course, not a test.
 
-## Pathfinder challenge
+## Challenges
 
-Courses that agents get stuck on, and a runner that scores copies of the agent framework on them: how often
-they reach the goal, how much they get hurt, how long they stand stuck, how long they take. It measures how
-good navigation is, where the tests above only say whether something works. It is how changes to the pathfinder
-and navigation skills are developed and compared before they go into the main code. See
-[challenges/pathfinder/README.md](challenges/pathfinder/README.md).
+Suites of courses that agents find hard, and a runner that scores copies of the agent framework on them. The
+pathfinder suite measures getting around: how often agents reach the goal, how much they get hurt, how long they
+stand stuck, how long they take. The combat suite measures fighting and staying alive. They say how good a
+behaviour is, where the tests above only say whether something works, and are how changes to navigation and
+combat are developed and compared before they go into the main code. See
+[challenges/README.md](challenges/README.md).

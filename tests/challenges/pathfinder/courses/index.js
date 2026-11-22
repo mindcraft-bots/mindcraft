@@ -1,4 +1,4 @@
-// The challenge courses. Each is a small piece of world that isolates one thing agents find hard, or mixes several.
+// The pathfinder courses. Each is a small piece of world that isolates one thing agents find hard, or mixes several.
 //
 // A course has:
 //   name, tags        - tags group courses, like "water" or "mixed"
@@ -22,7 +22,7 @@
 //
 // y=0 is usually solid ground, so agents stand at y=1. Keep fluids from reaching the edge of the box.
 
-import { seeded } from '../lib/world.js';
+import { seeded } from '../../lib/world.js';
 
 export const PICK = ['stone_pickaxe', 1];
 export const AXE = ['stone_axe', 1];
@@ -1091,19 +1091,3 @@ export const courses = [
         },
     },
 ];
-
-/**
- * @param {string[]} names - only these courses.
- * @param {string[]} tags - only courses with one of these tags.
- * @param {object[]} from - the courses to choose from, the main ones by default.
- */
-export function getCourses(names, tags, from = courses) {
-    let selected = from;
-    if (names?.length) {
-        const missing = names.filter(name => !from.find(c => c.name === name));
-        if (missing.length) throw new Error(`No course named ${missing.join(', ')}. There are: ${from.map(c => c.name).join(', ')}`);
-        selected = names.map(name => from.find(c => c.name === name));
-    }
-    if (tags?.length) selected = selected.filter(c => c.tags.some(tag => tags.includes(tag)));
-    return selected;
-}

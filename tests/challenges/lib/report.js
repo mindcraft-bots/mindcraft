@@ -9,7 +9,7 @@ function table(header, rows) {
     return [line(header), '| ' + widths.map(w => '-'.repeat(w)).join(' | ') + ' |', ...rows.map(line)].join('\n');
 }
 
-export function summarize(results, courses, solution_names) {
+export function summarize(results, courses, solution_names, title = 'Challenge') {
     const of = (solution, course) => results.filter(r => r.solution === solution && (!course || r.course === course));
     const overall = solution_names.map(name => {
         const rows = of(name);
@@ -36,19 +36,19 @@ export function summarize(results, courses, solution_names) {
     ]);
     const failures = results.filter(r => !r.success).map(r => [
         r.solution, r.course,
-        r.items_wanted ? `${r.items}/${r.items_wanted} items` : r.closest != null ? `${r.closest} of ${r.start_distance} blocks` : '-',
+        r.targets ? `${r.kills}/${r.targets} killed` : r.items_wanted ? `${r.items}/${r.items_wanted} items` : r.closest != null ? `${r.closest} of ${r.start_distance} blocks` : '-',
         r.end_distance ?? '-', r.deaths, fmt(r.damage), fmt(r.still, 0), r.attempts,
         (r.note || '').replace(/\|/g, '/').replace(/^last: /, '').substring(0, 90),
     ]);
     return [
-        '# Pathfinder challenge results', '',
-        'Score is 0 to 100 per run: reaching the goal counts most, then staying alive and unhurt, then not standing still, then speed.',
-        'Progress is how much of the way agents got on average, counting failed runs by their closest approach (or share of the items).',
+        `# ${title[0].toUpperCase() + title.slice(1)} results`, '',
+        'Score is 0 to 100 per run, weighted the way the suite ranks its goals: see its README.',
+        'Progress is how much of the way agents got on average, counting failed runs by their closest approach, or their share of the items or of the kills.',
         'Still is seconds spent without moving a block. Time is the mean over successful runs. Griefed is protected blocks lost. Flooded is blocks of water where a course wants none.', '',
         table(['solution', 'runs', 'score', 'success', 'progress', 'deaths', 'damage/run', 'still s/run', 'time s', 'griefed', 'flooded'], overall), '',
         'Per course: successes/runs, mean score, mean time of the successes (or how far the failures got), mean damage and deaths if any.', '',
         table(['course', ...solution_names], per_course), '',
-        ...(failures.length ? ['Failed runs: how close each got, where it ended up, and what its last command reported.', '',
-            table(['solution', 'course', 'closest to goal', 'ended at (blocks)', 'deaths', 'damage', 'still s', 'attempts', 'last report'], failures), ''] : []),
+        ...(failures.length ? ['Failed runs: how far each got, where it ended up, and what its last command reported.', '',
+            table(['solution', 'course', 'how far', 'ended at (blocks)', 'deaths', 'damage', 'still s', 'attempts', 'last report'], failures), ''] : []),
     ].join('\n');
 }

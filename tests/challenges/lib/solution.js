@@ -9,7 +9,7 @@ import { fileURLToPath } from 'url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const challenge_root = path.join(here, '..');
-export const repo_root = path.join(here, '../../../..');
+export const repo_root = path.join(here, '../../..');
 export const solutions_dir = path.join(challenge_root, 'solutions');
 
 /** Where a solution's copy of the framework is. "base" is the repository itself. */
@@ -20,7 +20,7 @@ export function solutionDir(name) {
 // The modes that matter for getting around stay on, as in survival play. The ones that send an idle agent
 // wandering off after animals, items or torches are off, since they would end runs at random.
 // Every mode is listed, because a profile's modes replace the defaults instead of merging with them.
-const MODES = {
+export const MODES = {
     self_preservation: true, unstuck: true, cowardice: false, self_defense: true,
     hunting: false, item_collecting: false, torch_placing: false, elbow_room: false, idle_staring: false, cheat: false,
 };
@@ -41,7 +41,7 @@ export class Solution {
         this.name = name;
         this.dir = solutionDir(name);
         if (!existsSync(path.join(this.dir, 'main.js')))
-            throw new Error(`No solution "${name}" at ${this.dir}. Make one with: node tests/challenges/pathfinder/fork.js ${name}`);
+            throw new Error(`No solution "${name}" at ${this.dir}. Make one with: node tests/challenges/fork.js ${name}`);
         this.options = options;
         const slot = options.slot ?? 0;
         this.mindserver_port = 8110 + slot * 20 + options.index;

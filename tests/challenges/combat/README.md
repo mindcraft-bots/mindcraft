@@ -1,0 +1,42 @@
+# Combat suite
+
+Courses that put an agent in an arena with enemies. How to run it, and how solutions work, is in
+[../README.md](../README.md):
+
+```
+node tests/challenges/run.js --suite combat --solutions base,my_idea --repeats 4
+```
+
+Mobs can't be seeded, so one run says little. Use more repeats than the pathfinder suite needs.
+
+## What we are optimizing, in order
+
+1. Don't die. Dying ends the run as failed.
+2. Kill every enemy.
+3. Take little damage.
+
+The score per run follows that order: at most 15 for an agent that died (by its share of the kills), 30 to 50 for
+one that lived but left enemies standing, 60 to 100 for one that did it all (by damage taken, and a little by
+time). See `scoreFight` in `../lib/job.js`.
+
+## Courses
+
+| course | what it is |
+| --- | --- |
+| `monster_fight` | Iron armor on, a sword, a shield, food and blocks, against ten monsters in a walled yard with some cover: zombies, husks, skeletons, a creeper and a spider. The runner asks for the nearest kind of enemy with `attack`. |
+| `survival` | No weapon, three bread and sixteen blocks against nine monsters for two minutes, on ground with a hut, posts, a trench and a pond. No command is given at all: `self_preservation`, `cowardice` and `self_defense` are on, and the test is how they act together. Alive at the end is a pass. |
+| `archer_fight` | A bow, 64 arrows and iron armor against three skeletons that stand on platforms of their own across gaps over lava. Nothing reaches them but an arrow. The framework can't use a bow yet, so the repository's own code fails this. Shooting is meant to become part of `attack`, not a command of its own. |
+
+## How the suite runs
+
+- Normal difficulty, and creepers hurt the agent but not the arena.
+- Arenas are open to the sky at noon so they can be watched. The kinds of monster that burn wear a button on their heads.
+- Enemies are summoned unable to move and let go the moment the run begins. The runner counts them by their tag
+  (`ch_target`), so use `mob()` in `courses/index.js` for every enemy. It also gives each kind what it fights with:
+  a mob summoned with data of its own gets none of its usual gear, so a skeleton would have no bow.
+- A kit entry with a slot, like `['iron_helmet', 1, 'armor.head']`, is worn.
+
+## Not here yet
+
+Fights between agents: one solution against another, and many at once. Those need several agents in one cell, a
+result per agent and a ranking over many matches, which the runner does not do yet. One agent per cell for now.

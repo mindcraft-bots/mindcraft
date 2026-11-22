@@ -2,6 +2,7 @@
 // server over RCON, not from the agent, so a solution can't change how it is scored.
 
 import { voxelize } from './world.js';
+import { MODES } from './solution.js';
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -31,6 +32,27 @@ async function itemCount(rcon, agent, item) {
     const reply = await rcon.run(`clear ${agent} ${item} 0`);
     const match = reply.match(/Found (\d+)/);
     return match ? Number(match[1]) : 0;
+}
+
+/** How many of a course's enemies are left: the entities it summoned with the tag ch_target. */
+async function targetsLeft(rcon, cell, size, type = '') {
+    const [x, y, z] = cell.abs([-1, -1, -1]);
+    const reply = await rcon.run(`execute if entity @e[tag=ch_target${type ? ',type=' + type : ''},x=${x},y=${y},z=${z},dx=${size[0] + 2},dy=${size[1] + 2},dz=${size[2] + 2}]`);
+    return Number(reply.match(/count: (\d+)/i)?.[1] ?? 0);
+}
+
+/** The kind of enemy nearest the agent, of the kinds a course has, or null when none is left. */
+async function nearestTargetType(rcon, agent, types) {
+    const here = await position(rcon, agent);
+    let best = null, best_distance = Infinity;
+    for (const type of types) {
+        const reply = await rcon.run(`execute at ${agent} run data get entity @e[type=${type},tag=ch_target,sort=nearest,limit=1] Pos`);
+        const match = reply.match(/\[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]/);
+        if (!match) continue;
+        const d = here ? distance(here, [Number(match[1]), Number(match[2]), Number(match[3])]) : 0;
+        if (d < best_distance) { best = type; best_distance = d; }
+    }
+    return best;
 }
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -73,6 +95,8 @@ export async function runJob(job) {
         start_distance: null, closest: null, end_distance: null,
         // for a collect course, how many of the wanted items it ended up holding
         items: null, items_wanted: goal.item ? goal.count : null,
+        // for a fight, how many of the enemies died
+        kills: null, targets: null,
         note: '', reports: [], trace: [],
     };
     if (!solution.inGame(agent)) {
@@ -94,13 +118,17 @@ export async function runJob(job) {
     }
     await sleep((course.settle ?? 1) * 1000);
     await cell.killEntities(course.size, 'item');
+    // the automatic behaviours this course wants on or off, over the usual ones
+    await Promise.all(Object.entries({ ...MODES, ...(course.modes ?? {}) }).map(([mode_name, on]) => solution.command(agent, 'setMode', { mode_name, on })));
 
     const start = cell.abs(course.start);
     const start_pos = [start[0] + 0.5, start[1], start[2] + 0.5];
     const reset = async () => {
         await rcon.run(`gamemode survival ${agent}`);
         await rcon.run(`clear ${agent}`);
-        for (const [item, count] of course.kit ?? []) await rcon.run(`give ${agent} ${item} ${count}`);
+        // a kit entry with a third part is put in that slot, like armor.chest or weapon.offhand, so armor is worn
+        for (const [item, count, slot] of course.kit ?? [])
+            await rcon.run(slot ? `item replace entity ${agent} ${slot} with ${item} ${count}` : `give ${agent} ${item} ${count}`);
         await rcon.run(`spawnpoint ${agent} ${start[0]} ${start[1]} ${start[2]}`);
         await teleport(rcon, agent, `${start_pos.join(' ')} -90 0`);
         await rcon.run(`effect give ${agent} minecraft:instant_health 1 20 true`);
@@ -122,9 +150,17 @@ export async function runJob(job) {
     // the goal, and the command that pursues it
     const goal_pos = goal.reach ? cell.abs(goal.reach).map((v, i) => i === 1 ? v : v + 0.5) : null;
     const radius = goal.radius ?? 2;
-    const command = goal.command ?? {
-        name: 'goToCoordinates',
-        params: { x: goal_pos[0], y: goal_pos[1], z: goal_pos[2], closeness: Math.max(0.5, radius - 1) },
+    // a fight's enemies are asked for by kind, the nearest first. a course that only wants the agent to live gets no command at all
+    const target_types = [...new Set(job.template.entities.filter(e => /ch_target/.test(e.nbt)).map(e => e.entity))];
+    if (goal.kill) result.targets = await targetsLeft(rcon, cell, course.size);
+    const nextCommand = async () => {
+        if (goal.command) return goal.command;
+        if (goal.survive) return null;
+        if (goal.kill) {
+            const type = await nearestTargetType(rcon, agent, target_types);
+            return type && { name: 'attack', params: { type } };
+        }
+        return { name: 'goToCoordinates', params: { x: goal_pos[0], y: goal_pos[1], z: goal_pos[2], closeness: Math.max(0.5, radius - 1) } };
     };
     let closest = goal_pos ? distance(start_pos, goal_pos) : null;
     result.start_distance = closest === null ? null : round1(closest);
@@ -134,8 +170,10 @@ export async function runJob(job) {
     let last_report = '';
     let last_pos = start_pos;
     const began = Date.now();
-    const issue = () => {
+    const issue = async () => {
         running = true;
+        const command = await nextCommand();
+        if (!command) { running = !!goal.survive; return; }
         result.attempts++;
         solution.command(agent, command.name, command.params).then((res) => {
             const report = String(res.error ?? res.result ?? '');
@@ -145,7 +183,14 @@ export async function runJob(job) {
             running = false;
         });
     };
-    issue();
+    // enemies are built unable to move, and let go the moment the run begins
+    if (target_types.length) {
+        const [x, y, z] = cell.abs([-1, -1, -1]);
+        await rcon.run(`execute as @e[tag=ch_target,x=${x},y=${y},z=${z},dx=${course.size[0] + 2},dy=${course.size[1] + 2},dz=${course.size[2] + 2}] run data merge entity @s {NoAI:0b}`);
+    }
+    let died = false;
+    let left = result.targets;
+    await issue();
     let polls = 0;
     while (Date.now() - began < course.timeout * 1000) {
         await sleep(POLL_MS);
@@ -164,6 +209,12 @@ export async function runJob(job) {
         if (goal.item && polls % 4 === 0 && await itemCount(rcon, agent, goal.item) >= goal.count) {
             result.success = true; result.time = elapsed; break;
         }
+        // where dying ends the run, it ends it at once
+        if (course.fatal && await score(rcon, agent, 'pf_deaths') > 0) { died = true; result.time = elapsed; break; }
+        if (goal.kill && polls % 2 === 0) {
+            left = await targetsLeft(rcon, cell, course.size);
+            if (left === 0) { result.success = true; result.time = elapsed; break; }
+        }
         if (!solution.inGame(agent)) {
             // its process died, usually killed for an action that would not stop. it restarts by itself
             result.note = (result.note + ' agent process restarted').trim();
@@ -171,8 +222,10 @@ export async function runJob(job) {
             if (!solution.inGame(agent)) break;
             running = false;
         }
-        if (!running) { await sleep(500); issue(); }
+        if (!running) { await sleep(500); await issue(); }
     }
+    // living to the end is the whole goal of a course that asks only that
+    if (goal.survive && !died) { result.success = true; result.time = course.timeout; }
 
     // measure at the moment the run ends, then make the agent safe, so nothing after counts: a fire still
     // burning, or a mob still chasing
@@ -190,6 +243,13 @@ export async function runJob(job) {
         result.items = await itemCount(rcon, agent, goal.item);
         result.progress = Math.min(1, result.items / goal.count);
     }
+    if (goal.kill) {
+        if (!result.success) left = await targetsLeft(rcon, cell, course.size);
+        result.kills = result.targets - left;
+        result.progress = result.targets ? result.kills / result.targets : 0;
+    }
+    if (goal.survive) result.progress = Math.min(1, result.time / course.timeout);
+    if (died) { result.success = false; result.note = (result.note + ' died').trim(); }
     if (result.success) {
         result.progress = 1;
         await sleep(GRACE_S * 1000); // left standing at its goal for a moment
@@ -256,6 +316,7 @@ function countBlocks(template, box, block, goal_block) {
  * or for part of the items.
  */
 export function scoreRun(result, course) {
+    if (course.goal.kill || course.goal.survive) return scoreFight(result, course);
     const safety = Math.max(0, 1 - result.deaths * 0.5 - result.damage / 40);
     // blocks lost from what a course protects, and water let into what it wants dry, each cost a tenth of the care
     const care = Math.max(0, 1 - (result.griefed + (result.flooded ?? 0)) / 10);
@@ -263,4 +324,17 @@ export function scoreRun(result, course) {
     const moving = 1 - Math.min(1, result.still / Math.max(result.time, 1));
     const speed = 1 - Math.min(1, result.time / course.timeout);
     return round1(50 + 25 * safety * care + 15 * moving + 10 * speed);
+}
+
+/**
+ * The score of a fight, by its own ranking: not dying first, then killing every enemy, then taking little damage.
+ * A dead agent gets at most 15, a living one that left enemies 30 to 50, and one that did it all 60 to 100.
+ */
+function scoreFight(result, course) {
+    if (result.deaths > 0) return round1(15 * result.progress);
+    if (!result.success) return round1(30 + 20 * result.progress);
+    const unhurt = 1 - Math.min(1, result.damage / 40);
+    if (course.goal.survive) return round1(60 + 40 * unhurt);
+    const speed = 1 - Math.min(1, result.time / course.timeout);
+    return round1(60 + 30 * unhurt + 10 * speed);
 }
