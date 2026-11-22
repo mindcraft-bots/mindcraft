@@ -118,8 +118,8 @@ export const courses = [
     },
     {
         name: 'survival', tags: ['modes'], timeout: 120,
-        about: 'No weapon, three bread and sixteen blocks against ten monsters for two minutes, on a 45 by 45 field with a walled camp, a hut with a door, a rock mound with a cave, a pond and a trench. The agent starts in the camp at one corner with nothing near it. Three monsters come for it from across the field and the rest wait to be run into. No command is given: self_preservation, cowardice and self_defense are on and must keep the agent alive between them',
-        size: [45, 13, 45], start: [5, 3, 5], goal: { survive: 120 },
+        about: 'No weapon, three bread and sixteen blocks against eleven monsters for two minutes, on a 45 by 45 field with a walled camp, a hut with a door, a rock mound with a cave, a pond and a trench. The agent starts in the camp at one corner, in sight of a spider in a den at the gap in the camp wall. Three monsters come for it from across the field and the rest wait to be run into. No command is given: self_preservation, cowardice and self_defense are on and must keep the agent alive between them',
+        size: [45, 13, 45], start: [5, 3, 6], goal: { survive: 120 },
         modes: { self_preservation: true, cowardice: true, self_defense: true },
         kit: [['bread', 3], ['cobblestone', 16]],
         build(b) {
@@ -129,8 +129,13 @@ export const courses = [
                 mounds: [[16, 17, 30, 29, 'x']],
                 walls: [[11, 1, 11, 11, 5], [1, 12, 10, 12, 4], [30, 6, 30, 16, 4], [31, 16, 43, 16, 5], [6, 32, 20, 32, 7]],
                 huts: [[36, 30]], ponds: [[4, 18, 8, 22]], trenches: [[22, 36, 30, 37]],
-                keep: [[5, 5], ...Object.values(hunters).flat(), ...Object.values(lurkers).flat()],
+                keep: [[5, 6], ...Object.values(hunters).flat(), ...Object.values(lurkers).flat()],
             });
+            // a den against the camp's east gap, dark enough inside that the spider in it is hostile from the first moment.
+            // it sees the agent through the gap, so there is a reason to move at once
+            b.fill(12, 2, 3, 18, 6, 9, 'cobblestone', 'hollow');
+            b.carve(12, 3, 6, 12, 4, 7);
+            mob(b, 'spider', 16, 3, 6, range(24));
             for (const [type, spots] of Object.entries(hunters)) mobs(b, type, spots, HUNTER);
             for (const [type, spots] of Object.entries(lurkers)) mobs(b, type, spots, LURKER);
             for (const [x, y, z] of chambers) mob(b, 'spider', x, y, z);
