@@ -9,21 +9,23 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const POLL_MS = 500;
 const STILL_WINDOW_S = 5; // an agent that moved less than a block in this long counts as standing still
 const DRAIN_S = 10; // how long let-out water is given to drain before what is left counts as flooding
-const FIGHT_RANGE = 14; // how near an enemy has to be before the attack command is given for it
+export const FIGHT_RANGE = 14; // how near an enemy has to be before the attack command is given for it
 const GRACE_S = 4; // an agent that reached its goal is left there this long before it is taken away
 
 export async function setupScoreboard(rcon) {
     await rcon.run('scoreboard objectives add pf_deaths deathCount');
     await rcon.run('scoreboard objectives add pf_dmg minecraft.custom:minecraft.damage_taken');
+    await rcon.run('scoreboard objectives add pf_dealt minecraft.custom:minecraft.damage_dealt');
+    await rcon.run('scoreboard objectives add pf_pkills playerKillCount');
 }
 
-async function position(rcon, agent) {
+export async function position(rcon, agent) {
     const reply = await rcon.run(`data get entity ${agent} Pos`);
     const match = reply.match(/\[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]/);
     return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
 }
 
-async function score(rcon, agent, objective) {
+export async function score(rcon, agent, objective) {
     const reply = await rcon.run(`scoreboard players get ${agent} ${objective}`);
     const match = reply.match(/has (-?\d+)/);
     return match ? Number(match[1]) : 0;
@@ -63,7 +65,7 @@ const round1 = (value) => Math.round(value * 10) / 10;
  * Moves an agent, and makes sure it arrived. A teleport does nothing to a player who is dead at that moment,
  * between dying and respawning, so it is tried again until the server says it worked.
  */
-async function teleport(rcon, agent, where) {
+export async function teleport(rcon, agent, where) {
     for (let tries = 0; tries < 8; tries++) {
         const reply = await rcon.run(`tp ${agent} ${where}`);
         if (/Teleported/i.test(reply)) return true;

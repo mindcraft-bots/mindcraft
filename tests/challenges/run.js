@@ -13,6 +13,7 @@ import { Rcon } from './lib/rcon.js';
 import { Cell, voxelize } from './lib/world.js';
 import { Solution, challenge_root } from './lib/solution.js';
 import { runJob, setupScoreboard, park } from './lib/job.js';
+import { runMatch, matchesOf, agentsPerSolution } from './lib/match.js';
 import { loadSuite, getCourses } from './lib/suite.js';
 import { summarize } from './lib/report.js';
 
@@ -52,6 +53,11 @@ const solution_names = list(argv.solutions);
 // the held-out courses are only loaded when asked for
 const suite = await loadSuite(argv.suite, argv.set);
 const courses = getCourses(list(argv.courses), list(argv.tags), suite.courses);
+// courses one agent runs alone, and courses several run together (see lib/match.js)
+const solo_courses = courses.filter(course => !course.agents);
+const shared_courses = courses.filter(course => course.agents);
+// how many agents of each solution the biggest shared course takes
+const agents_per_match = Math.max(0, ...shared_courses.map(course => agentsPerSolution(course, solution_names.length)));
 
 // How many bots this machine can run at once before results suffer is its own number: see README.md.
 // config.json has the default, config.local.json (not in git) overrides it for one machine, and --bots for one run.
@@ -65,11 +71,13 @@ if (solution_names.length > max_bots)
     throw new Error(`${solution_names.length} solutions need at least one bot each, but the limit is ${max_bots}. Raise --bots or run fewer solutions.`);
 // each solution gets the same number of agents: an even share of the limit, and no more than it has runs for
 const fair_share = Math.floor(max_bots / solution_names.length);
-const agents_each = Math.max(1, Math.min(argv.agents ?? fair_share, fair_share, courses.length * argv.repeats));
+const agents_each = Math.max(1, agents_per_match, Math.min(argv.agents ?? fair_share, fair_share, Math.max(1, solo_courses.length * argv.repeats)));
+if (agents_each > fair_share)
+    throw new Error(`These courses need ${agents_each} agents of each solution, ${agents_each * solution_names.length} in all, but the limit is ${max_bots}. Raise --bots.`);
 if (argv.agents && argv.agents > agents_each)
     console.log(`--agents ${argv.agents} cut back to ${agents_each} per solution${argv.agents > fair_share ? `, to stay under ${max_bots} bots in all` : ', which is all its runs need'}.`);
 if (argv.goal) {
-    for (const course of courses) course.goal = { reach: argv.goal.split(',').map(Number) };
+    for (const course of solo_courses) course.goal = { reach: argv.goal.split(',').map(Number) };
 }
 const templates = new Map(courses.map(course => [course.name, voxelize(course)]));
 for (const [name, template] of templates) {
@@ -110,7 +118,8 @@ await admin.run('weather clear');
 await admin.run(`difficulty ${suite.settings.difficulty}`);
 await setupScoreboard(admin);
 
-console.log(`Suite ${suite.name}: ${courses.length} courses x ${argv.repeats} repeats x ${solution_names.length} solutions = ${courses.length * argv.repeats * solution_names.length} runs`);
+console.log(`Suite ${suite.name}: ${solo_courses.length} courses x ${argv.repeats} repeats x ${solution_names.length} solutions = ${solo_courses.length * argv.repeats * solution_names.length} runs` +
+    (shared_courses.length ? `, and ${shared_courses.length} courses that agents run together` : ''));
 console.log(`${agents_each} agents per solution, ${agents_each * solution_names.length} bots in all (limit ${max_bots})`);
 console.log(`Results in ${out_dir}\n`);
 
@@ -160,18 +169,25 @@ const sampler = setInterval(async () => {
 let workers_running = 0;
 
 const results = [];
-const total = courses.length * argv.repeats * solutions.filter((_, i) => started[i].length).length;
+// solutions with enough agents in game for the shared courses take part in them
+const contenders = solutions.filter((_, i) => started[i].length >= Math.max(1, agents_per_match));
+const match_queue = [];
+for (let repeat = 0; repeat < argv.repeats; repeat++) for (const course of shared_courses)
+    for (const match of contenders.length ? matchesOf(course, contenders) : []) match_queue.push({ course, repeat, match });
+const total = solo_courses.length * argv.repeats * solutions.filter((_, i) => started[i].length).length + match_queue.reduce((sum, m) => sum + m.match.length, 0);
+const cell_of = new Map(); // agent name -> its cell
 let cell_index = 0;
 const workers = [];
 for (const [i, solution] of solutions.entries()) {
     // each solution works through the same list of runs, shared out between its agents
     const queue = [];
-    for (let repeat = 0; repeat < argv.repeats; repeat++) for (const course of courses) queue.push({ course, repeat });
+    for (let repeat = 0; repeat < argv.repeats; repeat++) for (const course of solo_courses) queue.push({ course, repeat });
     for (const agent of started[i]) {
         const n = cell_index++;
         const origin = [base_x + (n % CELLS_PER_ROW) * CELL_PITCH, argv.y, base_z + (argv.slot * 8 + Math.floor(n / CELLS_PER_ROW)) * CELL_PITCH];
         const cell = new Cell(await newRcon(), origin);
         cells.push(cell);
+        cell_of.set(agent, cell);
         workers.push((async () => {
             // each worker prepares its own cell, so all the cells are made ready at the same time
             await cell.prepare();
@@ -205,6 +221,39 @@ for (const [i, solution] of solutions.entries()) {
     }
 }
 await Promise.all(workers);
+
+// then the courses agents run together. Each lane is a set of agents, the same few of every solution, with a cell:
+// lanes run their matches side by side
+if (match_queue.length && !stopping) {
+    const agentsOf = (solution) => started[solutions.indexOf(solution)];
+    const lanes = Math.floor(Math.min(...contenders.map(solution => agentsOf(solution).length)) / agents_per_match);
+    await Promise.all(Array.from({ length: lanes }, async (_, lane) => {
+        const pick = (solution, n) => agentsOf(solution)[lane * agents_per_match + n];
+        const cell = cell_of.get(pick(contenders[0], 0));
+        workers_running++;
+        while (match_queue.length > 0 && !stopping) {
+            const { course, repeat, match } = match_queue.shift();
+            let entrants = match.map(e => ({ solution: e.solution, agent: pick(e.solution, e.n), side: e.side }));
+            // who starts where moves round with each repeat, so no side keeps the same end of the arena
+            const turn = repeat % entrants.length;
+            entrants = [...entrants.slice(turn), ...entrants.slice(0, turn)];
+            let rows;
+            try {
+                rows = await runMatch({ course, repeat, cell, entrants });
+            } catch (err) {
+                console.error(err);
+                rows = entrants.map(e => ({ solution: e.solution.name, course: course.name, repeat, agent: e.agent, match: 'error', success: false, time: course.timeout, deaths: 0, damage: 0, dealt: 0, kills: 0, place: null, of: entrants.length, still: 0, attempts: 0, griefed: 0, flooded: 0, progress: 0, score: 0, note: `runner error: ${err.message}` }));
+            }
+            for (const row of rows) {
+                results.push(row);
+                console.log(`[${results.length}/${total}] ${row.solution.padEnd(12)} ${course.name.padEnd(16)} ${row.success ? 'won ' : row.deaths ? 'died' : 'draw'} ${String(row.time).padStart(6)}s  score ${String(row.score).padStart(5)}  place ${row.place}/${row.of}  dealt ${row.dealt}  took ${row.damage}  (${row.match}${row.note ? ': ' + row.note.substring(0, 80) : ''})`);
+            }
+            writeFileSync(path.join(out_dir, 'results.json'), JSON.stringify({ args: argv, suite: suite.name, courses: courses.map(c => c.name), results }, null, 1));
+        }
+        workers_running--;
+        if (!stopping) await cell.clear().catch(() => {});
+    }));
+}
 clearInterval(sampler);
 clearInterval(guard);
 const busy = load.filter(sample => sample.running > 0);

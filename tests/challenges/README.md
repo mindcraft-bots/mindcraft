@@ -6,7 +6,7 @@ A suite is a folder here with courses in it:
 | suite | what it tests | its README |
 | --- | --- | --- |
 | `pathfinder` | getting around in survival: towering, tunneling, jumping, doors, ladders, water, lava, collecting | [pathfinder/README.md](pathfinder/README.md) |
-| `combat` | fighting and staying alive: a melee fight, living through an attack on modes alone, a fight with a bow | [combat/README.md](combat/README.md) |
+| `combat` | fighting and staying alive: a melee fight, living through an attack on modes alone, a fight with a bow, and agents against each other | [combat/README.md](combat/README.md) |
 
 No language model is involved. Agents run with the scripted mock model and the runner gives them commands directly,
 so runs are free, fast and many can run at once. What is tested is everything under the command: the pathfinder,
@@ -141,6 +141,18 @@ a visible wall that is only there to hold the agent in.
 
 Things that make results noisy: 16 agents pathfinding at once share the CPU, and the pathfinder's search has
 time limits, so heavy runs can differ a little. Use `--repeats` and compare means, not single runs.
+
+## Courses that agents run together
+
+A course with `agents` is run by several agents in one cell, from one solution or several (`lib/match.js`). The
+runner works out the matches from the solutions it was given: for `{ mode: 'versus' }` every two solutions against
+each other, for `{ mode: 'free_for_all' }` all of them in one. It starts as many agents of each solution as the
+biggest such course takes, runs the ordinary courses first, and then the matches, several side by side when there
+are agents enough. Each agent in a match gets its own row in `results.json`, and the summary lists the matches.
+
+So far the only thing agents do together is fight. A match is told which agents are on which side, so a course
+where one side works together toward a goal, with nobody against it, needs a new `mode` and a goal in
+`lib/match.js`, and nothing else in the runner.
 
 ## Adding a suite
 

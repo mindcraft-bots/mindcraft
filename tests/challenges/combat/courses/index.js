@@ -3,6 +3,10 @@
 //   goal { kill: true }       - every enemy dead. The runner asks for them with the attack command, the nearest kind first
 //   goal { survive: seconds } - alive when the time is up. The runner gives no command at all: only the agent's modes act
 //   modes                     - { mode: on } over the runner's usual modes, for this course
+//   agents                    - for a course that several agents run together, in place of start and goal:
+//                               { mode: 'versus', size } every two solutions against each other, size agents a side,
+//                               or { mode: 'free_for_all', each, at_least } every solution's agents in one fight.
+//                               With it, starts lists where agents can begin, in order round the arena
 // and a kit entry may have a third part, a slot like armor.chest, so that armor is worn and not just carried.
 //
 // Enemies are summoned with mob(): tagged ch_target so the runner can count them, kept from despawning, and
@@ -44,8 +48,11 @@ const HUNTER = range(64), LURKER = range(14);
  *   walls  [x1, z1, x2, z2, gap]        - three high, with a gap two wide that many blocks along
  *   huts   [x, z]                       - five by five with a door in the south side
  *   ponds and trenches [x1, z1, x2, z2] - two deep
+ *   lava   [x1, z1, x2, z2]             - a pool level with the ground
+ *   falls  [x, z, 'water' or 'lava']    - a spring at the top of a mound's side, at a spot just outside the mound: it
+ *       falls to the ground and runs out over it, water seven blocks and lava three. Give the course time to settle
  */
-function arena(b, seed, { mounds = [], walls = [], huts = [], ponds = [], trenches = [], keep = [] }) {
+function arena(b, seed, { mounds = [], walls = [], huts = [], ponds = [], trenches = [], lava = [], falls = [], keep = [] }) {
     const rng = seeded(seed);
     b.fill(0, 0, 0, 44, 1, 44, 'stone');
     b.fill(0, 2, 0, 44, 2, 44, 'grass_block');
@@ -77,6 +84,8 @@ function arena(b, seed, { mounds = [], walls = [], huts = [], ponds = [], trench
     }
     for (const [x1, z1, x2, z2] of ponds) b.fill(x1, 1, z1, x2, 2, z2, 'water');
     for (const [x1, z1, x2, z2] of trenches) b.carve(x1, 1, z1, x2, 2, z2);
+    for (const [x1, z1, x2, z2] of lava) b.fill(x1, 2, z1, x2, 2, z2, 'lava');
+    keep = [...keep, ...lava.flatMap(([x1, z1, x2, z2]) => [[x1, z1], [x2, z2]]), ...falls];
     // loose cover on the open ground: posts, low walls, bushes
     for (let i = 0; i < 40; i++) {
         const x = rng.int(2, 42), z = rng.int(2, 42);
@@ -86,6 +95,8 @@ function arena(b, seed, { mounds = [], walls = [], huts = [], ponds = [], trench
         else if (kind === 1) b.fill(x, 3, z, Math.min(42, x + rng.int(1, 2)), 3, z, 'cobblestone_wall', 'replace air');
         else b.fill(x, 3, z, x, 3, z, rng.pick(['short_grass', 'fern', 'oak_leaves[persistent=true]', 'cobblestone']), 'replace air');
     }
+    // last, so nothing is put where they come down
+    for (const [x, z, fluid] of falls) { b.carve(x, 3, z, x, 7, z); b.set(x, 7, z, fluid); }
     return chambers;
 }
 
@@ -94,10 +105,49 @@ function mobs(b, type, spots, extra = '') {
     for (const [x, z, y = 3] of spots) { b.carve(x, y, z, x, y + 1, z); mob(b, type, x, y, z, extra); }
 }
 
+/**
+ * A round arena for agents to fight each other in: a floor of sand 15 across from the middle, a wall three high
+ * round it, and stands rising behind the wall. In it, the same on every side so no start is better than another:
+ * four clusters of pillars for cover, a cross of shallow channels with water running out from a spring in the
+ * middle, lava pits on one diagonal, cactus and magma on the other, and campfires.
+ */
+const RING = 20; // the middle, in x and z
+function colosseum(b) {
+    const tiers = [[15.3, 2, 'sand'], [16.6, 5, 'smooth_sandstone'], [18.0, 6, 'sandstone'], [19.4, 7, 'cut_sandstone'], [20.6, 8, 'chiseled_sandstone']];
+    for (let z = 0; z <= 2 * RING; z++) {
+        // each row as runs of the same height
+        let from = 0, kind = null;
+        const tier = (x) => tiers.find(([r]) => Math.hypot(x - RING, z - RING) <= r) ?? null;
+        for (let x = 0; x <= 2 * RING + 1; x++) {
+            const t = x <= 2 * RING ? tier(x) : undefined;
+            if (t === kind) continue;
+            if (kind) {
+                b.fill(from, 0, z, x - 1, 1, z, 'sandstone');
+                b.fill(from, 2, z, x - 1, kind[1], z, kind[2]);
+            }
+            from = x; kind = t;
+        }
+    }
+    const each = (spots, fn) => { for (const [dx, dz] of spots) fn(RING + dx, RING + dz); };
+    // pillars three high, four to a cluster
+    each([[-6, -1], [-6, 1], [6, -1], [6, 1], [-1, -6], [1, -6], [-1, 6], [1, 6]], (x, z) => b.fill(x, 3, z, x, 5, z, 'sandstone_wall'));
+    each([[-7, 0], [7, 0], [0, -7], [0, 7]], (x, z) => b.fill(x, 3, z, x, 5, z, 'cut_sandstone'));
+    // a cross of channels one deep, with a spring in the middle: water runs out along each arm
+    b.fill(RING - 5, 2, RING, RING + 5, 2, RING, 'air'); b.fill(RING, 2, RING - 5, RING, 2, RING + 5, 'air');
+    b.set(RING, 2, RING, 'water');
+    // lava on one diagonal, cactus and magma on the other
+    each([[5, -6], [-6, 5]], (x, z) => b.fill(x, 2, z, x + 1, 2, z + 1, 'lava'));
+    each([[-6, -6], [6, 6]], (x, z) => { b.fill(x - 1, 2, z - 1, x + 1, 2, z + 1, 'magma_block'); b.fill(x, 3, z, x, 4, z, 'cactus'); });
+    each([[3, 3], [-3, -3], [3, -3], [-3, 3]], (x, z) => b.set(x, 3, z, 'campfire'));
+}
+// where fighters start, in order round the ring: the runner spaces them evenly, so two start opposite each other
+const RING_STARTS = [[0, -13], [9, -9], [13, 0], [9, 9], [0, 13], [-9, 9], [-13, 0], [-9, -9]].map(([dx, dz]) => [RING + dx, 3, RING + dz]);
+const FIGHTER_KIT = [['iron_sword', 1], ...IRON_ARMOR, ['shield', 1, 'weapon.offhand'], ['cooked_beef', 8], ['cobblestone', 16]];
+
 export const courses = [
     {
-        name: 'monster_fight', tags: ['melee'], timeout: 300,
-        about: 'A well equipped agent against eleven monsters spread over a 45 by 45 field of walled yards, rock mounds with caves, a pond and loose cover. The agent starts at one edge. Zombies and husks come for it from across the field, a skeleton holds the top of a mound, and a spider waits in each cave. Iron armor on, a sword, a shield, food and blocks',
+        name: 'monster_fight', tags: ['melee'], timeout: 300, settle: 15,
+        about: 'A well equipped agent against eleven monsters spread over a 45 by 45 field of walled yards, rock mounds with caves, a pond, two lava pools and loose cover. A waterfall runs off one mound and over the ground, and a lava fall off the other. The agent starts at one edge. Zombies and husks come for it from across the field, a skeleton holds the top of a mound, and a spider waits in each cave. Iron armor on, a sword, a shield, food and blocks',
         size: [45, 13, 45], start: [4, 3, 22], goal: { kill: true },
         kit: [['iron_sword', 1], ...IRON_ARMOR, ['shield', 1, 'weapon.offhand'], ['cooked_beef', 16], ['cobblestone', 32]],
         build(b) {
@@ -106,6 +156,7 @@ export const courses = [
                 mounds: [[12, 6, 26, 18, 'x'], [28, 26, 42, 38, 'z']],
                 walls: [[30, 3, 30, 14, 5], [31, 14, 42, 14, 6], [4, 30, 18, 30, 6], [18, 31, 18, 42, 6]],
                 ponds: [[20, 35, 24, 38]], trenches: [[8, 8, 9, 16]],
+                lava: [[8, 36, 10, 38], [36, 4, 38, 5]], falls: [[22, 19, 'water'], [40, 25, 'lava']],
                 keep: [[4, 22], ...Object.values(spots).flat()],
             });
             mobs(b, 'zombie', spots.zombie, HUNTER);
@@ -117,8 +168,8 @@ export const courses = [
         },
     },
     {
-        name: 'survival', tags: ['modes'], timeout: 120,
-        about: 'No weapon, three bread and sixteen blocks against eleven monsters for two minutes, on a 45 by 45 field with a walled camp, a hut with a door, a rock mound with a cave, a pond and a trench. The agent starts in the camp at one corner, in sight of a spider in a den at the gap in the camp wall. Three monsters come for it from across the field and the rest wait to be run into. No command is given: self_preservation, cowardice and self_defense are on and must keep the agent alive between them',
+        name: 'survival', tags: ['modes'], timeout: 120, settle: 15,
+        about: 'No weapon, three bread and sixteen blocks against eleven monsters for two minutes, on a 45 by 45 field with a walled camp, a hut with a door, a rock mound with a cave and with a waterfall and a lava fall off its sides, a pond, a lava pool and a trench. The agent starts in the camp at one corner, in sight of a spider in a den at the gap in the camp wall. Three monsters come for it from across the field and the rest wait to be run into. No command is given: self_preservation, cowardice and self_defense are on and must keep the agent alive between them',
         size: [45, 13, 45], start: [5, 3, 6], goal: { survive: 120 },
         modes: { self_preservation: true, cowardice: true, self_defense: true },
         kit: [['bread', 3], ['cobblestone', 16]],
@@ -129,6 +180,7 @@ export const courses = [
                 mounds: [[16, 17, 30, 29, 'x']],
                 walls: [[11, 1, 11, 11, 5], [1, 12, 10, 12, 4], [30, 6, 30, 16, 4], [31, 16, 43, 16, 5], [6, 32, 20, 32, 7]],
                 huts: [[36, 30]], ponds: [[4, 18, 8, 22]], trenches: [[22, 36, 30, 37]],
+                lava: [[26, 10, 28, 12]], falls: [[15, 25, 'water'], [27, 16, 'lava']],
                 keep: [[5, 6], ...Object.values(hunters).flat(), ...Object.values(lurkers).flat()],
             });
             // a den against the camp's east gap, dark enough inside that the spider in it is hostile from the first moment.
@@ -159,5 +211,19 @@ export const courses = [
                 mob(b, 'skeleton', x, y + 1, z, rooted);
             }
         },
+    },
+    {
+        name: 'duel', tags: ['pvp'], timeout: 180, settle: 6,
+        about: 'One agent against another in the colosseum, each from its own solution, starting at opposite sides with the same kit. With one solution in the run, two of its agents fight each other',
+        size: [41, 12, 41], starts: RING_STARTS, kit: FIGHTER_KIT,
+        agents: { mode: 'versus', size: 1 },
+        build: colosseum,
+    },
+    {
+        name: 'battle_royale', tags: ['pvp'], timeout: 300, settle: 6,
+        about: 'Every solution in the run puts agents into the colosseum, at least six in all and eight at most, each for itself. The last one alive wins',
+        size: [41, 12, 41], starts: RING_STARTS, kit: FIGHTER_KIT,
+        agents: { mode: 'free_for_all', each: 1, at_least: 6 },
+        build: colosseum,
     },
 ];

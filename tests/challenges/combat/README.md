@@ -23,9 +23,11 @@ time). See `scoreFight` in `../lib/job.js`.
 
 | course | what it is |
 | --- | --- |
-| `monster_fight` | Iron armor on, a sword, a shield, food and blocks, against eleven monsters spread over a 45 by 45 field of walled yards, rock mounds with caves, a pond and loose cover. The agent starts at one edge. Zombies and husks come for it from across the field, a skeleton holds the top of a mound, and a spider waits in each cave. The runner walks the agent toward the nearest enemy when none is close, then asks for that kind with `attack`. |
-| `survival` | No weapon, three bread and sixteen blocks against eleven monsters for two minutes, on the same kind of field with a walled camp, a hut with a door and a cave. The agent starts in the camp, in sight of a spider in a dark den at the camp's gap, so it has to move at once. Three monsters come for it from the far side, and the rest only notice it close up. No command is given at all: `self_preservation`, `cowardice` and `self_defense` are on, and the test is how they act together. Alive at the end is a pass. |
+| `monster_fight` | Iron armor on, a sword, a shield, food and blocks, against eleven monsters spread over a 45 by 45 field of walled yards, rock mounds with caves, a pond, lava pools and loose cover, with a waterfall running off one mound and a lava fall off the other. The agent starts at one edge. Zombies and husks come for it from across the field, a skeleton holds the top of a mound, and a spider waits in each cave. The runner walks the agent toward the nearest enemy when none is close, then asks for that kind with `attack`. |
+| `survival` | No weapon, three bread and sixteen blocks against eleven monsters for two minutes, on the same kind of field, lava and running water included, with a walled camp, a hut with a door and a cave. The agent starts in the camp, in sight of a spider in a dark den at the camp's gap, so it has to move at once. Three monsters come for it from the far side, and the rest only notice it close up. No command is given at all: `self_preservation`, `cowardice` and `self_defense` are on, and the test is how they act together. Alive at the end is a pass. |
 | `archer_fight` | A bow, 64 arrows and iron armor against three skeletons that stand on platforms of their own across gaps over lava. Nothing reaches them but an arrow. The framework can't use a bow yet, so the repository's own code fails this. Shooting is meant to become part of `attack`, not a command of its own. |
+| `duel` | One agent against another in the colosseum, each from its own solution, starting at opposite sides with the same kit: iron armor on, a sword, a shield, food and blocks. Every two solutions in the run meet. With one solution, two of its agents fight each other. |
+| `battle_royale` | Every solution in the run puts agents into the colosseum, at least six in all and eight at most, each for itself. The last one alive wins. |
 
 ## How the suite runs
 
@@ -39,7 +41,18 @@ time). See `scoreFight` in `../lib/job.js`.
   a mob summoned with data of its own gets none of its usual gear, so a skeleton would have no bow.
 - A kit entry with a slot, like `['iron_helmet', 1, 'armor.head']`, is worn.
 
-## Not here yet
+## Agents against agents
 
-Fights between agents: one solution against another, and many at once. Those need several agents in one cell, a
-result per agent and a ranking over many matches, which the runner does not do yet. One agent per cell for now.
+`duel` and `battle_royale` are run by several agents together (`../lib/match.js`). They happen in the colosseum:
+a round floor of sand with a wall and stands, four clusters of pillars, water running out along a cross of
+channels from a spring in the middle, lava pits on one diagonal, cactus on magma on the other, and campfires.
+It is the same on every side, and who starts where moves round with each repeat.
+
+- The runner stands in for the model as it does elsewhere: an agent with nothing to do is walked toward its nearest
+  living opponent, and told to `attackPlayer` once it is within 14 blocks.
+- An agent that dies is out, and is taken from the arena. The match ends when one side is left, or at the timeout.
+- Every agent gets a row of its own: its place, the damage it dealt and took, how long it lasted. The summary lists
+  each match with its winner.
+- Scored in the same order as the other fights: at most 15 for an agent that died (more for lasting longer and
+  dealing more than it took), 30 to 50 for one still alive when time ran out, 60 to 100 for the winner.
+- One match says little. Use many repeats, and read the wins, not one fight.
