@@ -84,7 +84,7 @@ A solution is a folder in `solutions/` (not in git) holding a copy of the framew
   `goToGoal`, `collectBlock`, ...), `src/agent/modes.js` and `src/utils/mcdata.js` (`initBot`).
 - `node_modules/mineflayer-pathfinder`, `-collectblock` and `-pvp` are the solution's own copies, with the
   repository's patches already applied. Edit them freely. Everything else loads from the repository's `node_modules`.
-- `SOLUTION.md` is where to write what the idea is and which files changed.
+- `SOLUTION.md` is where to write what the idea is and which files changed. It starts with the commit the repository was at.
 
 `base` is the repository itself and needs no fork. `fork.js <name> --from <other>` copies another solution, so
 the current best can be built on. Different solutions run side by side in the same world, each with its own
@@ -97,8 +97,8 @@ Rules for solutions:
 - Don't change how the runner talks to agents: the `run-command` socket event and the commands' names and params.
 - Never remove the auto-kill of actions that ignore an interrupt (`cleanKill`). Fix the action instead.
 
-When a solution wins, port its diff into the repository by hand. `git diff --no-index src tests/challenges/pathfinder/solutions/<name>/src`
-shows the source changes. Changes to the copied packages go into `patches/` with `npx patch-package <package>`.
+Solutions are kept as whole folders, on the machine they were made on, and never go into this repository: only
+the one that wins does, as changes to the real code.
 
 ## Held-out courses
 
@@ -110,16 +110,16 @@ check that a gain on the main courses is a real improvement and not a fit to tho
 
 A solution that gains on the main courses and loses on the held-out ones has been overfitted.
 
-## Saving a solution
-
-`solutions/` is not in git, so a solution only exists on the machine it was made on. To keep one:
+## What a solution changes
 
 ```
-node tests/challenges/pathfinder/export.js my_idea
+node tests/challenges/pathfinder/diff.js my_idea                     # the files that differ, with lines added and removed
+node tests/challenges/pathfinder/diff.js my_idea --patch > my.patch  # the whole difference as a patch
 ```
 
-writes `saved/my_idea.patch`, what it changes in `src/` and in the navigation packages, and `saved/my_idea.md`,
-its write-up. Those are in git. The header of `export.js` says how to apply the patch to the main code.
+Both compare the solution with the repository as it is now, in `src/agent`, `src/utils` and the three navigation
+packages. When a solution wins, the patch is how it comes into the main code: the header of `diff.js` says how to
+apply it. Changes to the copied packages end up in `patches/` with `npx patch-package <package>`.
 
 ## How a run works
 

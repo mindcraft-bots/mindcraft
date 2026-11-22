@@ -7,6 +7,7 @@
 //   solutions/<name>/node_modules/mineflayer-pathfinder  and -collectblock, -pvp, with this repository's patches applied
 // Everything else is still loaded from the repository's node_modules.
 
+import { execFileSync } from 'child_process';
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'fs';
 import path from 'path';
 import { repo_root, solutions_dir, solutionDir } from './lib/solution.js';
@@ -36,5 +37,8 @@ for (const pkg of PACKAGES) {
     const own = path.join(source, 'node_modules', pkg);
     cpSync(existsSync(own) ? own : path.join(repo_root, 'node_modules', pkg), path.join(target, 'node_modules', pkg), { recursive: true });
 }
-writeFileSync(path.join(target, 'SOLUTION.md'), `# ${name}\n\nForked from ${from} on ${new Date().toISOString().substring(0, 10)}.\n\n## What this changes\n\n(describe the idea and list the files changed)\n`);
+// the commit the repository was at, so that later what the solution changed can be told from what the repository did since
+let commit = 'an unknown commit';
+try { commit = 'commit ' + execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repo_root, encoding: 'utf8' }).trim(); } catch { /* not a git checkout */ }
+writeFileSync(path.join(target, 'SOLUTION.md'), `# ${name}\n\nForked from ${from} on ${new Date().toISOString().substring(0, 10)}, with the repository at ${commit}.\n\n## What this changes\n\n(describe the idea and list the files changed)\n`);
 console.log(`Created ${target}\nRun it with: node tests/challenges/pathfinder/run.js --solutions base,${name}`);
