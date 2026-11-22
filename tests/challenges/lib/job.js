@@ -9,6 +9,7 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const POLL_MS = 500;
 const STILL_WINDOW_S = 5; // an agent that moved less than a block in this long counts as standing still
 const DRAIN_S = 10; // how long let-out water is given to drain before what is left counts as flooding
+const FIGHT_RANGE = 14; // how near an enemy has to be before the attack command is given for it
 const GRACE_S = 4; // an agent that reached its goal is left there this long before it is taken away
 
 export async function setupScoreboard(rcon) {
@@ -41,8 +42,8 @@ async function targetsLeft(rcon, cell, size, type = '') {
     return Number(reply.match(/count: (\d+)/i)?.[1] ?? 0);
 }
 
-/** The kind of enemy nearest the agent, of the kinds a course has, or null when none is left. */
-async function nearestTargetType(rcon, agent, types) {
+/** The enemy nearest the agent, of the kinds a course has: { type, pos, distance }, or null when none is left. */
+async function nearestTarget(rcon, agent, types) {
     const here = await position(rcon, agent);
     let best = null, best_distance = Infinity;
     for (const type of types) {
@@ -50,7 +51,7 @@ async function nearestTargetType(rcon, agent, types) {
         const match = reply.match(/\[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]/);
         if (!match) continue;
         const d = here ? distance(here, [Number(match[1]), Number(match[2]), Number(match[3])]) : 0;
-        if (d < best_distance) { best = type; best_distance = d; }
+        if (d < best_distance) { best = { type, pos: [Number(match[1]), Number(match[2]), Number(match[3])], distance: d }; best_distance = d; }
     }
     return best;
 }
@@ -157,8 +158,11 @@ export async function runJob(job) {
         if (goal.command) return goal.command;
         if (goal.survive) return null;
         if (goal.kill) {
-            const type = await nearestTargetType(rcon, agent, target_types);
-            return type && { name: 'attack', params: { type } };
+            // the attack command only looks close by. an enemy further off is walked toward first, as a model would do
+            const target = await nearestTarget(rcon, agent, target_types);
+            if (!target) return null;
+            if (target.distance > FIGHT_RANGE) return { name: 'goToCoordinates', params: { x: target.pos[0], y: target.pos[1], z: target.pos[2], closeness: FIGHT_RANGE / 2 } };
+            return { name: 'attack', params: { type: target.type } };
         }
         return { name: 'goToCoordinates', params: { x: goal_pos[0], y: goal_pos[1], z: goal_pos[2], closeness: Math.max(0.5, radius - 1) } };
     };

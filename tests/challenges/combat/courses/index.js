@@ -32,57 +32,108 @@ function mob(b, type, x, y, z, extra = '') {
     b.summon(type, x, y, z, `{${parts.join(',')}}`);
 }
 
+/** follow_range for an enemy: far for one that comes from across the arena, near for one that waits to be found. */
+const range = (blocks) => `attributes:[{id:"minecraft:follow_range",base:${blocks}.0}]`;
+const HUNTER = range(64), LURKER = range(14);
+
+/**
+ * The ground of the two big arenas, 45 by 45 with agents standing at y 3, and what breaks it up:
+ *   mounds [x1, z1, x2, z2, 'x' or 'z'] - rock five high with a tunnel two wide through it along that axis, and a
+ *       side passage to a chamber deep enough to be dark, where spiders are hostile whatever the time of day.
+ *       Returns each chamber's middle, for putting something in it
+ *   walls  [x1, z1, x2, z2, gap]        - three high, with a gap two wide that many blocks along
+ *   huts   [x, z]                       - five by five with a door in the south side
+ *   ponds and trenches [x1, z1, x2, z2] - two deep
+ */
+function arena(b, seed, { mounds = [], walls = [], huts = [], ponds = [], trenches = [], keep = [] }) {
+    const rng = seeded(seed);
+    b.fill(0, 0, 0, 44, 1, 44, 'stone');
+    b.fill(0, 2, 0, 44, 2, 44, 'grass_block');
+    const chambers = [];
+    for (const [x1, z1, x2, z2, axis] of mounds) {
+        b.fill(x1, 3, z1, x2, 7, z2, 'stone');
+        for (let i = 0; i < 30; i++) b.fill(rng.int(x1, x2), rng.int(3, 7), rng.int(z1, z2), rng.int(x1, x2), rng.int(3, 7), rng.int(z1, z2), rng.pick(['andesite', 'cobblestone', 'mossy_cobblestone', 'tuff']), 'replace stone');
+        const xm = Math.floor((x1 + x2) / 2), zm = Math.floor((z1 + z2) / 2);
+        if (axis === 'x') {
+            b.carve(x1, 3, zm, x2, 4, zm + 1);
+            b.carve(xm, 3, z1 + 3, xm + 1, 4, zm);
+            b.carve(xm - 2, 3, z1 + 1, xm + 3, 5, z1 + 3);
+            chambers.push([xm, 3, z1 + 2]);
+        } else {
+            b.carve(xm, 3, z1, xm + 1, 4, z2);
+            b.carve(x1 + 3, 3, zm, xm, 4, zm + 1);
+            b.carve(x1 + 1, 3, zm - 2, x1 + 3, 5, zm + 3);
+            chambers.push([x1 + 2, 3, zm]);
+        }
+    }
+    for (const [x1, z1, x2, z2, gap] of walls) {
+        b.fill(x1, 3, z1, x2, 5, z2, rng.pick(['cobblestone', 'stone_bricks', 'mossy_stone_bricks']));
+        if (x1 === x2) b.carve(x1, 3, z1 + gap, x1, 5, z1 + gap + 1);
+        else b.carve(x1 + gap, 3, z1, x1 + gap + 1, 5, z1);
+    }
+    for (const [x, z] of huts) {
+        b.fill(x, 2, z, x + 4, 6, z + 4, 'cobblestone', 'hollow');
+        b.set(x + 2, 3, z + 4, 'oak_door[half=lower,facing=north]'); b.set(x + 2, 4, z + 4, 'oak_door[half=upper,facing=north]');
+    }
+    for (const [x1, z1, x2, z2] of ponds) b.fill(x1, 1, z1, x2, 2, z2, 'water');
+    for (const [x1, z1, x2, z2] of trenches) b.carve(x1, 1, z1, x2, 2, z2);
+    // loose cover on the open ground: posts, low walls, bushes
+    for (let i = 0; i < 40; i++) {
+        const x = rng.int(2, 42), z = rng.int(2, 42);
+        if (keep.some(([kx, kz]) => Math.abs(kx - x) <= 3 && Math.abs(kz - z) <= 3)) continue;
+        const kind = rng.int(0, 3);
+        if (kind === 0) b.fill(x, 3, z, x, 5, z, 'oak_log', 'replace air');
+        else if (kind === 1) b.fill(x, 3, z, Math.min(42, x + rng.int(1, 2)), 3, z, 'cobblestone_wall', 'replace air');
+        else b.fill(x, 3, z, x, 3, z, rng.pick(['short_grass', 'fern', 'oak_leaves[persistent=true]', 'cobblestone']), 'replace air');
+    }
+    return chambers;
+}
+
+/** Summons enemies at [x, z] spots on the arena's ground, in space cleared for them. */
+function mobs(b, type, spots, extra = '') {
+    for (const [x, z, y = 3] of spots) { b.carve(x, y, z, x, y + 1, z); mob(b, type, x, y, z, extra); }
+}
+
 export const courses = [
     {
-        name: 'monster_fight', tags: ['melee'], timeout: 180,
-        about: 'A well equipped agent against ten monsters in a walled yard with some cover: four zombies, two husks, two skeletons, a creeper and a spider. Iron armor on, a sword, a shield, food and blocks to build with',
-        size: [25, 8, 25], start: [12, 1, 12], goal: { kill: true },
+        name: 'monster_fight', tags: ['melee'], timeout: 300,
+        about: 'A well equipped agent against eleven monsters spread over a 45 by 45 field of walled yards, rock mounds with caves, a pond and loose cover. The agent starts at one edge. Zombies and husks come for it from across the field, a skeleton holds the top of a mound, and a spider waits in each cave. Iron armor on, a sword, a shield, food and blocks',
+        size: [45, 13, 45], start: [4, 3, 22], goal: { kill: true },
         kit: [['iron_sword', 1], ...IRON_ARMOR, ['shield', 1, 'weapon.offhand'], ['cooked_beef', 16], ['cobblestone', 32]],
         build(b) {
-            b.fill(0, 0, 0, 24, 0, 24, 'stone_bricks');
-            const rng = seeded(501);
-            // cover: posts, low walls and a few steps, none near the middle
-            for (let i = 0; i < 14; i++) {
-                const x = rng.int(2, 22), z = rng.int(2, 22);
-                if (Math.abs(x - 12) < 4 && Math.abs(z - 12) < 4) continue;
-                if (i % 3 === 0) b.fill(x, 1, z, x, 3, z, 'cobblestone');
-                else if (i % 3 === 1) b.fill(x, 1, z, Math.min(22, x + rng.int(1, 3)), 1, z, 'cobblestone_wall');
-                else b.fill(x, 1, z, x + 1, 1, Math.min(22, z + 1), 'stone_brick_slab');
-            }
-            for (const [x, z] of [[2, 2], [22, 2], [2, 22], [22, 22]]) { b.fill(x, 1, z, x, 4, z, 'air'); mob(b, 'zombie', x, 1, z); }
-            for (const [x, z] of [[12, 2], [12, 22]]) { b.fill(x, 1, z, x, 4, z, 'air'); mob(b, 'husk', x, 1, z); }
-            for (const [x, z] of [[2, 12], [22, 12]]) { b.fill(x, 1, z, x, 4, z, 'air'); mob(b, 'skeleton', x, 1, z); }
-            b.fill(19, 1, 6, 19, 4, 6, 'air'); mob(b, 'creeper', 19, 1, 6);
-            b.fill(5, 1, 18, 6, 2, 19, 'air'); mob(b, 'spider', 5, 1, 18);
+            const spots = { zombie: [[20, 31], [36, 8], [30, 22], [40, 40]], husk: [[24, 41], [39, 20]], skeleton: [[36, 33]], creeper: [[28, 9]] };
+            const chambers = arena(b, 501, {
+                mounds: [[12, 6, 26, 18, 'x'], [28, 26, 42, 38, 'z']],
+                walls: [[30, 3, 30, 14, 5], [31, 14, 42, 14, 6], [4, 30, 18, 30, 6], [18, 31, 18, 42, 6]],
+                ponds: [[20, 35, 24, 38]], trenches: [[8, 8, 9, 16]],
+                keep: [[4, 22], ...Object.values(spots).flat()],
+            });
+            mobs(b, 'zombie', spots.zombie, HUNTER);
+            mobs(b, 'husk', spots.husk, HUNTER);
+            mobs(b, 'skeleton', spots.skeleton);
+            mobs(b, 'skeleton', [[19, 12, 8]]);                             // on top of the first mound
+            mobs(b, 'creeper', spots.creeper);
+            for (const [x, y, z] of chambers) mob(b, 'spider', x, y, z);
         },
     },
     {
         name: 'survival', tags: ['modes'], timeout: 120,
-        about: 'No weapon, three bread and sixteen blocks against nine monsters for two minutes, on ground with a hut, posts, a trench and a pond. No command is given: self_preservation, cowardice and self_defense are on and must keep the agent alive between them',
-        size: [29, 12, 29], start: [14, 3, 14], goal: { survive: 120 },
+        about: 'No weapon, three bread and sixteen blocks against ten monsters for two minutes, on a 45 by 45 field with a walled camp, a hut with a door, a rock mound with a cave, a pond and a trench. The agent starts in the camp at one corner with nothing near it. Three monsters come for it from across the field and the rest wait to be run into. No command is given: self_preservation, cowardice and self_defense are on and must keep the agent alive between them',
+        size: [45, 13, 45], start: [5, 3, 5], goal: { survive: 120 },
         modes: { self_preservation: true, cowardice: true, self_defense: true },
         kit: [['bread', 3], ['cobblestone', 16]],
         build(b) {
-            b.fill(0, 0, 0, 28, 1, 28, 'dirt');
-            b.fill(0, 2, 0, 28, 2, 28, 'grass_block');                      // the ground: agents stand at y 3
-            // a hut with a door, a way to shut monsters out
-            b.fill(20, 2, 4, 24, 6, 8, 'cobblestone', 'hollow');
-            b.set(22, 3, 8, 'oak_door[half=lower,facing=north]'); b.set(22, 4, 8, 'oak_door[half=upper,facing=north]');
-            // posts three high, which nothing here can climb
-            for (const [x, z] of [[6, 6], [9, 21], [22, 19]]) b.fill(x, 3, z, x, 5, z, 'oak_log');
-            // a trench two deep and a pond two deep
-            b.carve(4, 1, 12, 9, 2, 13);
-            b.fill(13, 1, 22, 17, 2, 25, 'water');
-            const rng = seeded(502);
-            for (let i = 0; i < 16; i++) {
-                const x = rng.int(2, 26), z = rng.int(2, 26);
-                if (Math.abs(x - 14) < 3 && Math.abs(z - 14) < 3) continue;
-                b.fill(x, 3, z, x, 3, z, rng.pick(['short_grass', 'fern', 'dandelion', 'cobblestone', 'oak_leaves[persistent=true]']), 'replace air');
-            }
-            for (const [x, z] of [[2, 2], [26, 2], [2, 26], [26, 26], [14, 2]]) { b.carve(x, 3, z, x, 4, z); mob(b, 'zombie', x, 3, z); }
-            for (const [x, z] of [[2, 14], [26, 14]]) { b.carve(x, 3, z, x, 4, z); mob(b, 'husk', x, 3, z); }
-            b.carve(14, 3, 26, 14, 4, 26); mob(b, 'skeleton', 14, 3, 26);
-            b.carve(8, 3, 3, 8, 4, 3); mob(b, 'creeper', 8, 3, 3);
+            const hunters = { zombie: [[38, 38], [40, 12]], husk: [[14, 40]] };
+            const lurkers = { zombie: [[24, 8], [10, 26], [32, 26]], husk: [[36, 4]], skeleton: [[26, 34]], creeper: [[20, 14]] };
+            const chambers = arena(b, 502, {
+                mounds: [[16, 17, 30, 29, 'x']],
+                walls: [[11, 1, 11, 11, 5], [1, 12, 10, 12, 4], [30, 6, 30, 16, 4], [31, 16, 43, 16, 5], [6, 32, 20, 32, 7]],
+                huts: [[36, 30]], ponds: [[4, 18, 8, 22]], trenches: [[22, 36, 30, 37]],
+                keep: [[5, 5], ...Object.values(hunters).flat(), ...Object.values(lurkers).flat()],
+            });
+            for (const [type, spots] of Object.entries(hunters)) mobs(b, type, spots, HUNTER);
+            for (const [type, spots] of Object.entries(lurkers)) mobs(b, type, spots, LURKER);
+            for (const [x, y, z] of chambers) mob(b, 'spider', x, y, z);
         },
     },
     {

@@ -23,14 +23,17 @@ time). See `scoreFight` in `../lib/job.js`.
 
 | course | what it is |
 | --- | --- |
-| `monster_fight` | Iron armor on, a sword, a shield, food and blocks, against ten monsters in a walled yard with some cover: zombies, husks, skeletons, a creeper and a spider. The runner asks for the nearest kind of enemy with `attack`. |
-| `survival` | No weapon, three bread and sixteen blocks against nine monsters for two minutes, on ground with a hut, posts, a trench and a pond. No command is given at all: `self_preservation`, `cowardice` and `self_defense` are on, and the test is how they act together. Alive at the end is a pass. |
+| `monster_fight` | Iron armor on, a sword, a shield, food and blocks, against eleven monsters spread over a 45 by 45 field of walled yards, rock mounds with caves, a pond and loose cover. The agent starts at one edge. Zombies and husks come for it from across the field, a skeleton holds the top of a mound, and a spider waits in each cave. The runner walks the agent toward the nearest enemy when none is close, then asks for that kind with `attack`. |
+| `survival` | No weapon, three bread and sixteen blocks against ten monsters for two minutes, on the same kind of field with a walled camp, a hut with a door and a cave. The agent starts in the camp with nothing near it: three monsters come for it from the far side, and the rest only notice it close up. No command is given at all: `self_preservation`, `cowardice` and `self_defense` are on, and the test is how they act together. Alive at the end is a pass. |
 | `archer_fight` | A bow, 64 arrows and iron armor against three skeletons that stand on platforms of their own across gaps over lava. Nothing reaches them but an arrow. The framework can't use a bow yet, so the repository's own code fails this. Shooting is meant to become part of `attack`, not a command of its own. |
 
 ## How the suite runs
 
 - Normal difficulty, and creepers hurt the agent but not the arena.
 - Arenas are open to the sky at noon so they can be watched. The kinds of monster that burn wear a button on their heads.
+- Spiders are only hostile in the dark, so they are put in the chambers of the caves, which are deep enough to be
+  dark at noon. One that follows an agent out loses interest after a few seconds in daylight.
+- An enemy summoned with `HUNTER` sees the agent from anywhere in the arena, one with `LURKER` from 14 blocks.
 - Enemies are summoned unable to move and let go the moment the run begins. The runner counts them by their tag
   (`ch_target`), so use `mob()` in `courses/index.js` for every enemy. It also gives each kind what it fights with:
   a mob summoned with data of its own gets none of its usual gear, so a skeleton would have no bow.
