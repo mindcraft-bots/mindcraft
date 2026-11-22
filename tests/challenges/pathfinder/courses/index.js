@@ -25,10 +25,14 @@ export const PICK = ['stone_pickaxe', 1];
 export const AXE = ['stone_axe', 1];
 export const SHOVEL = ['stone_shovel', 1];
 
-/** A ladder up the side of a raised start pad, so an agent that falls off a course can get back on. */
-function returnLadder(b, top) {
-    b.fill(0, 1, 2, 0, top, 2, 'stone');
-    b.fill(0, 1, 1, 0, top, 1, 'ladder[facing=north]');
+/**
+ * Lava over the whole floor under a raised course. Without it an agent that finds no way along the course walks
+ * along the floor to the spot under the goal, which looks like progress. With it a fall is a death, and the agent
+ * starts again from the start. Random ticks are off in a run, so the lava sets nothing on fire.
+ */
+function lavaFloor(b, [sx, , sz]) {
+    b.fill(0, 0, 0, sx - 1, 0, sz - 1, 'stone');
+    b.fill(0, 1, 0, sx - 1, 1, sz - 1, 'lava');
 }
 
 /**
@@ -296,13 +300,11 @@ export const courses = [
     // ---- jumping and thin footing ----
     {
         name: 'parkour', tags: ['jump', 'thin'], timeout: 180,
-        about: 'A winding run of jumps with no blocks to bridge with: single blocks, a beam with a slab on it and a block overhead, a gap of 2 with a run-up, a doorway, a chest to land on, a magma block in a beam, a drop, and jumps up',
+        about: 'A winding run of jumps with no blocks to bridge with: single blocks, a beam with a slab on it and a block overhead, a gap of 2 with a run-up, a doorway, a chest to land on, a magma block in a beam, a drop, and jumps up. Lava below',
         size: [30, 10, 13], start: [1, 5, 3], goal: { reach: [28, 6, 10], radius: 1.5 }, kit: [],
         protect: [{ box: [10, 5, 5, 10, 7, 9], block: 'stone_bricks' }],
         build(b) {
-            // the floor is under a block of water, so a fall costs time and not health
-            b.fill(0, 0, 0, 29, 0, 12, 'stone');
-            b.fill(0, 1, 0, 29, 1, 12, 'water');
+            lavaFloor(b, [30, 10, 13]);
             b.fill(0, 4, 2, 2, 4, 4, 'smooth_stone');                       // start pad
             b.set(4, 4, 3, 'bricks');                                       // a jump of 1 to a single block
             b.fill(6, 4, 3, 6, 4, 7, 'deepslate_bricks');                   // a jump of 1 to a beam running south
@@ -322,18 +324,17 @@ export const courses = [
             b.set(28, 4, 5, 'prismarine');                                  // a turn south, a jump of 1
             b.set(28, 5, 7, 'quartz_block');                                // a jump of 1 and up 1
             b.fill(27, 5, 9, 29, 5, 11, 'smooth_stone');                    // a jump of 1 to the goal pad
-            returnLadder(b, 4);
         },
     },
     {
         name: 'thin', tags: ['jump', 'thin'], timeout: 180,
-        about: 'Along the tops of fences, wall posts, iron bars and glass panes, round three corners, with a gap to jump between two single blocks and a block low overhead',
+        about: 'Along the tops of fences, wall posts, iron bars and glass panes, round three corners, with a gap to jump between two single blocks and a block low overhead. Lava below',
         size: [23, 9, 13], start: [1, 4, 4], goal: { reach: [21, 4, 5], radius: 1.5 }, kit: [],
         build(b) {
-            b.fill(0, 0, 0, 22, 0, 12, 'stone');
+            lavaFloor(b, [23, 9, 13]);
             b.fill(0, 1, 3, 2, 3, 5, 'stone');                              // start pad
-            b.fill(3, 3, 4, 7, 3, 4, 'oak_fence');                          // fences east
-            b.fill(7, 3, 5, 7, 3, 9, 'oak_fence');                          // and round a corner, south
+            b.fill(3, 3, 4, 7, 3, 4, 'nether_brick_fence');                 // fences east
+            b.fill(7, 3, 5, 7, 3, 9, 'nether_brick_fence');                 // and round a corner, south
             b.set(7, 3, 10, 'stone');
             b.fill(8, 3, 10, 11, 3, 10, 'cobblestone_wall');                // wall posts east
             b.set(12, 3, 10, 'stone');                                      // a single block
@@ -342,7 +343,6 @@ export const courses = [
             b.fill(16, 3, 6, 16, 3, 9, 'iron_bars');                        // iron bars north
             b.fill(16, 3, 5, 19, 3, 5, 'glass_pane');                       // glass panes east
             b.fill(20, 3, 4, 22, 3, 6, 'stone');                            // goal pad
-            returnLadder(b, 3);
         },
     },
     {
@@ -366,11 +366,11 @@ export const courses = [
 
     {
         name: 'scraps_run', tags: ['tools', 'jump'], timeout: 180,
-        about: 'A narrow raised walkway with jumps, a gap, a rise and a low tunnel, to be bridged with small stacks of five kinds of block. Sand only stays where something is under it',
+        about: 'A narrow raised walkway with jumps, a gap, a rise and a low tunnel, to be bridged with small stacks of five kinds of block. Sand only stays where something is under it. Lava below',
         size: [36, 14, 7], start: [1, 6, 3], goal: { reach: [34, 8, 3] },
         kit: [['sand', 6], ['glass', 3], ['oak_log', 3], ['oak_planks', 2], ['cobbled_deepslate', 2], ['netherrack', 2]],
         build(b) {
-            b.fill(0, 0, 0, 35, 0, 6, 'stone');
+            lavaFloor(b, [36, 14, 7]);
             b.fill(0, 5, 2, 3, 5, 4, 'smooth_stone');               // start pad
             b.fill(5, 5, 3, 7, 5, 3, 'stone_bricks');               // a jump of 1, then one block wide
             b.fill(12, 5, 3, 14, 5, 3, 'stone_bricks');             // across a gap of 4, too far to jump
@@ -380,8 +380,6 @@ export const courses = [
             b.fill(25, 6, 3, 27, 6, 3, 'stone_bricks');             // down 2
             b.fill(29, 7, 3, 31, 7, 3, 'stone_bricks');             // a jump of 1, up 1
             b.fill(32, 7, 2, 35, 7, 4, 'smooth_stone');             // goal pad
-            b.fill(0, 1, 1, 0, 5, 1, 'stone');                      // a way back up for one that falls
-            b.fill(0, 1, 0, 0, 5, 0, 'ladder[facing=north]');
         },
     },
 

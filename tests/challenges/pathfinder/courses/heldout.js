@@ -27,8 +27,8 @@ export const heldout = [
         size: [16, 8, 12], start: [1, 4, 2], goal: { reach: [12, 4, 10] }, kit: [], timeout: 120,
         build(b) {
             b.fill(0, 0, 0, 15, 0, 11, 'stone');
+            b.fill(0, 1, 0, 15, 1, 11, 'lava');
             b.fill(0, 1, 1, 2, 3, 3, 'stone');
-            b.fill(0, 1, 4, 0, 3, 4, 'ladder[facing=south]');
             b.fill(3, 3, 2, 12, 3, 2, 'cobblestone_wall');
             b.fill(12, 3, 3, 12, 3, 8, 'cobblestone_wall');
             b.fill(11, 3, 9, 13, 3, 10, 'stone');
@@ -65,7 +65,7 @@ export const heldout = [
             b.fill(0, 0, 0, 17, 0, 4, 'stone');
             b.fill(0, 1, 0, 4, 6, 4, 'stone');
             b.fill(13, 1, 0, 17, 6, 4, 'stone');
-            b.fill(5, 1, 2, 5, 6, 2, 'ladder[facing=east]');
+            b.fill(5, 1, 0, 12, 1, 4, 'lava');
         },
     },
     {

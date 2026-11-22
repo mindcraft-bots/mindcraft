@@ -140,7 +140,12 @@ For every run the runner, over RCON:
 An agent with no runs left is taken back to its well and its cell is emptied, so idle agents are plainly done.
 
 It sets these on the server while running: no mob spawning, fixed noon, clear weather, random ticks off, easy
-difficulty, immediate respawn.
+difficulty, immediate respawn, and inventory kept on death. An agent that dies comes back at the start of its
+course with its kit, so a death costs score and time, and the run goes on.
+
+Raised courses (parkour, thin, scraps_run) have lava over the floor under them (`lavaFloor` in `courses/index.js`).
+Without it, an agent that finds no way along a course walks along the floor to the spot under the goal, and its
+closest approach looks like progress. Do the same for any new course whose way is above a floor.
 
 Every course is sealed in a shell of barrier blocks built just outside its box, on all six sides. Barriers
 can't be broken in survival and are invisible, so a course looks the same and can be watched from anywhere.

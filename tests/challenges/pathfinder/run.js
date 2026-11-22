@@ -43,7 +43,7 @@ const CELLS_PER_ROW = 8;
 // set on the server for the run, so every run sees the same world. newer servers use the first name of each pair
 const GAMERULES = [
     ['spawn_mobs', 'doMobSpawning', false], ['advance_time', 'doDaylightCycle', false], ['advance_weather', 'doWeatherCycle', false],
-    ['random_tick_speed', 'randomTickSpeed', 0], ['immediate_respawn', 'doImmediateRespawn', true], ['keep_inventory', 'keepInventory', false],
+    ['random_tick_speed', 'randomTickSpeed', 0], ['immediate_respawn', 'doImmediateRespawn', true], ['keep_inventory', 'keepInventory', true],
     ['spawn_phantoms', 'doInsomnia', false], ['spawn_wandering_traders', 'doTraderSpawning', false], ['spawn_patrols', 'doPatrolSpawning', false],
 ];
 
