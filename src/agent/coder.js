@@ -2,10 +2,7 @@ import { writeFile, readFile, mkdirSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeCompartment, lockdown } from './library/lockdown.js';
-import { makeBotFacade } from './library/bot_facade.js';
-import * as skills from './library/skills.js';
-import * as world from './library/world.js';
-import { Vec3 } from 'vec3';
+import { makeSandbox } from './library/sandbox.js';
 import {ESLint, Linter} from "eslint";
 import { parseCommandBlock } from './commands/index.js';
 
@@ -171,7 +168,7 @@ export class Coder {
 
             try {
                 console.log('Executing code...');
-                await executionModule.main(makeBotFacade(this.agent.bot));
+                await executionModule.main();
 
                 const code_output = this.agent.actions.getBotOutputSummary();
                 const summary = "Agent wrote this code: \n```" + this._sanitizeCode(code) + "```\nCode Output:\n" + code_output;
@@ -179,6 +176,7 @@ export class Coder {
             } catch (e) {
                 if (this.agent.bot.interrupt_code)
                     return null;
+                e = executionModule.unwrap(e); // an error thrown by a skill comes out of the sandbox wrapped
                 
                 console.warn('Generated code threw error: ' + e.toString());
                 console.warn('trying again...');
@@ -277,17 +275,17 @@ export class Coder {
 
     // only call on code that passed linting, since code with syntax errors will throw
     _compileCode(src) {
-        // This is where we determine the environment the agent's code should be exposed to.
-        // It will only have access to these things, (in addition to basic javascript objects like Array, Object, etc.)
-        // Note that the code may be able to modify the exposed objects.
-        const compartment = makeCompartment({
-            skills,
-            log: skills.log,
-            world,
-            Vec3,
-        });
+        // The environment the agent's code is exposed to is decided in library/sandbox.js. It has only those
+        // things, in addition to basic javascript objects like Array, Object, etc.
+        // One sandbox for the life of the bot, so objects the code leaves on the bot are its own again next time.
+        if (this.sandbox_bot !== this.agent.bot) {
+            this.sandbox_bot = this.agent.bot;
+            this.sandbox = makeSandbox(this.agent.bot);
+        }
+        const sandbox = this.sandbox;
+        const compartment = makeCompartment(sandbox.endowments);
         const mainFn = compartment.evaluate(addInterruptChecks(src));
-        return { main: mainFn };
+        return { main: () => mainFn(sandbox.bot), unwrap: sandbox.unwrap };
     }
 
     _sanitizeCode(code) {

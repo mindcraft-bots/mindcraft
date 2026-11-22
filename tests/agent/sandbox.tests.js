@@ -1,8 +1,8 @@
-// Checks that the bot facade given to generated code (src/agent/library/bot_facade.js) can't be used to reach the
+// Checks that the bot given to generated code (src/agent/library/sandbox.js) can't be used to reach the
 // real bot or its protocol client. Runs on the skill test bot, which has the same plugins as an agent's bot.
 
 import assert from 'node:assert/strict';
-import { makeBotFacade } from '../../src/agent/library/bot_facade.js';
+import { makeBotFacade } from '../../src/agent/library/sandbox.js';
 import { findReachable } from './reach.js';
 
 const EMITTER_METHODS = ['on', 'once', 'addListener', 'prependListener', 'prependOnceListener', 'removeListener', 'off', 'removeAllListeners', 'setMaxListeners'];

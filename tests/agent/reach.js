@@ -32,7 +32,7 @@ function step(key) {
 
 /**
  * Walks everything reachable from root, breadth first, so the paths found are the shortest.
- * @param {object} root - where to start, like the bot facade.
+ * @param {object} root - where to start, like the bot given to generated code.
  * @param {Map<object, string>} targets - objects that must not be reachable, with a name for each.
  * @param {object} options - rootName for the paths, maxDepth, maxNodes, maxPaths (per target), and skip: objects not to enter.
  * @returns {{found: {target: string, path: string}[], visited: number, truncated: boolean}}
