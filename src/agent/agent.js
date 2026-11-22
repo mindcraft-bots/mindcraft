@@ -543,7 +543,8 @@ export class Agent {
     }
 
     isIdle() {
-        return !this.actions.executing;
+        // an action that is waiting for another to stop is about to run: the gap between the two is not idleness
+        return !this.actions.executing && !this.actions.waiting;
     }
     
 

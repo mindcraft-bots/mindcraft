@@ -77,6 +77,20 @@ export class Coder {
         mkdirSync('.' + this.fp, { recursive: true });
 
         this.prewarm_promise = this._prewarmEslint();
+        this.abandoned_answer = null; // a request for code that was interrupted and has not come back yet
+    }
+
+    /**
+     * Waits for a promise, but no longer than until the action is interrupted. An action that has not stopped 10
+     * seconds after an interrupt gets the agent killed, and the model can take much longer than that to write code.
+     * @returns what the promise resolved to, or null if the interrupt came first.
+     */
+    async _untilInterrupted(promise) {
+        const pending = Symbol('pending');
+        let result = pending;
+        while (result === pending && !this.agent.bot.interrupt_code)
+            result = await Promise.race([promise, new Promise(resolve => setTimeout(resolve, 200, pending))]);
+        return result === pending ? null : result;
     }
 
     async _prewarmEslint() {
@@ -104,9 +118,19 @@ export class Coder {
             if (this.agent.bot.interrupt_code)
                 return null;
             const messages_copy = JSON.parse(JSON.stringify(messages));
-            let res = await this.agent.prompter.promptCoding(messages_copy);
+            // the prompter answers only one request for code at a time, so one that was left behind is waited out
+            if (this.abandoned_answer)
+                await this._untilInterrupted(this.abandoned_answer);
             if (this.agent.bot.interrupt_code)
                 return null;
+            const answer = this.agent.prompter.promptCoding(messages_copy);
+            let res = await this._untilInterrupted(answer);
+            if (this.agent.bot.interrupt_code) {
+                // the answer still arrives, and nobody reads it
+                const left = answer.catch(() => {}).finally(() => { if (this.abandoned_answer === left) this.abandoned_answer = null; });
+                this.abandoned_answer = left;
+                return null;
+            }
             const command = parseCommandBlock(res);
             if (command) {
                 // a command block is not code. keep what was said before it and ask for code again

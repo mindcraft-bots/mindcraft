@@ -39,6 +39,8 @@ export class ActionManager {
         this.executing = false;
         this.currentActionLabel = '';
         this.currentActionFn = null;
+        this.starting = Promise.resolve(); // settles when the last action that asked to start has taken over
+        this.waiting = 0; // actions that asked to start and have not taken over yet
         this.timedout = false;
         this.resume_func = null;
         this.resume_name = '';
@@ -119,10 +121,22 @@ export class ActionManager {
 
             // await current action to finish (executing=false), with 10 seconds timeout
             // also tell agent.bot to stop various actions
-            if (this.executing) {
-                console.log(`action "${actionLabel}" trying to interrupt current action "${this.currentActionLabel}"`);
+            // actions take over in the order they asked to. stop() only looks every 300 ms, and without the line a
+            // mode that sees an idle agent in that gap gets in first, again and again, while the action still waits
+            const ahead = this.starting;
+            let started;
+            this.starting = new Promise(resolve => { started = resolve; });
+            this.waiting++;
+            try {
+                await ahead;
+                if (this.executing) {
+                    console.log(`action "${actionLabel}" trying to interrupt current action "${this.currentActionLabel}"`);
+                }
+                await this.stop();
+            } finally {
+                this.waiting--;
+                started();
             }
-            await this.stop();
 
             // clear bot logs and reset interrupt code
             this.agent.clearBotLogs();
@@ -141,6 +155,7 @@ export class ActionManager {
 
             // mark action as finished + cleanup
             this.executing = false;
+            this.agent.bot.modes?.unPauseAll(); // what the action paused was paused for the action
             this.currentActionLabel = '';
             this.currentActionFn = null;
             clearTimeout(TIMEOUT);
@@ -160,6 +175,7 @@ export class ActionManager {
             return { success: true, message: output, interrupted, timedout };
         } catch (err) {
             this.executing = false;
+            this.agent.bot.modes?.unPauseAll();
             this.currentActionLabel = '';
             this.currentActionFn = null;
             clearTimeout(TIMEOUT);
