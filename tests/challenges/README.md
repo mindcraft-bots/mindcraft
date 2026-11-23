@@ -39,7 +39,9 @@ courses it has. Results go to `results/<name>/`, with a folder for each suite in
 
 Suites set the difficulty and game rules they need, so each has its own server and they never share one at the
 same time: pathfinder on the Paper test server (25566, RCON 25576) and combat on the second one (25568, RCON
-25578). `--server combat=25566,25576` names another. Options: `--solutions` `--suites` `--repeats 3` `--bots`
+25578). `--server combat=25566,25576` names another. `--repeats` is for every suite but combat, which gets 10
+runs of each course since it has only three and counts for half the score: `--repeats-for combat=5` changes
+that, for any suite. Options: `--solutions` `--suites` `--repeats 3` `--repeats-for combat=10` `--bots`
 `--slot` `--name`, and `--report --name <folder>` to write the table again from runs that are already there.
 
 Options of `run.js`: `--suite pathfinder` `--solutions a,b` `--courses a,b` `--tags a,b` `--repeats 2` `--bots 40` `--agents 4` (per solution)

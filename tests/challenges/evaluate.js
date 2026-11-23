@@ -3,6 +3,10 @@
 //
 //   node tests/challenges/evaluate.js --solutions base,my_idea [--repeats 3] [--bots 40] [--name results_folder]
 //   node tests/challenges/evaluate.js --solutions my_idea --suites pathfinder
+//   node tests/challenges/evaluate.js --solutions my_idea --repeats 2 --repeats-for combat=5
+//
+// --repeats is for every suite but the ones --repeats-for names. Combat gets 10 unless told otherwise: it has
+// only three courses and counts for half the score, so 3 runs of each would leave it to luck.
 //   node tests/challenges/evaluate.js --name results_folder --report      # write the table again from finished runs
 //
 // The suites run one after another, each as an ordinary run.js run, with all the solutions side by side so they
@@ -30,6 +34,7 @@ const argv = yargs(hideBin(process.argv))
     .option('solutions', { type: 'string', default: 'base', describe: 'Solutions to score, by folder name in solutions/. "base" is the repository itself' })
     .option('suites', { type: 'string', describe: 'Which suites, in the order to run them. All of them by default' })
     .option('repeats', { type: 'number', default: 3, describe: 'Runs of each course per solution' })
+    .option('repeats-for', { type: 'array', string: true, default: ['combat=10'], describe: 'Runs of each course in one suite, as suite=number. A suite with few courses needs more runs for a steady score' })
     .option('bots', { type: 'number', describe: 'The most bots at once. Defaults to max_bots in config.json' })
     .option('server', { type: 'array', string: true, default: [], describe: 'A suite\'s server, as suite=port,rcon_port' })
     .option('host', { type: 'string', default: '127.0.0.1' })
@@ -45,6 +50,13 @@ for (const entry of argv.server) {
     SERVERS[suite] = (ports ?? '').split(',').map(Number);
     if (SERVERS[suite].length !== 2 || SERVERS[suite].some(Number.isNaN)) throw new Error(`--server ${entry}: write it as suite=port,rcon_port`);
 }
+const REPEATS = {};
+for (const entry of argv['repeats-for'].flatMap(e => e.split(','))) {
+    const [suite, count] = entry.split('=');
+    REPEATS[suite] = Number(count);
+    if (!Number.isInteger(REPEATS[suite]) || REPEATS[suite] < 1) throw new Error(`--repeats-for ${entry}: write it as suite=number`);
+}
+const repeatsOf = (suite) => REPEATS[suite] ?? argv.repeats;
 const list = (value) => value ? String(value).split(',').map(s => s.trim()).filter(Boolean) : [];
 const suites = list(argv.suites).length ? list(argv.suites) : suiteNames();
 const solutions = list(argv.solutions);
@@ -69,7 +81,7 @@ if (!argv.report) {
     const run_js = path.join(path.dirname(fileURLToPath(import.meta.url)), 'run.js');
     for (const suite of suites) {
         console.log(`\n===== ${suite} =====`);
-        const args = [run_js, '--suite', suite, '--solutions', solutions.join(','), '--repeats', String(argv.repeats), '--name', `${name}/${suite}`,
+        const args = [run_js, '--suite', suite, '--solutions', solutions.join(','), '--repeats', String(repeatsOf(suite)), '--name', `${name}/${suite}`,
             '--host', argv.host, '--port', String(SERVERS[suite][0]), '--rcon-port', String(SERVERS[suite][1]), '--rcon-password', argv['rcon-password'], '--slot', String(argv.slot)];
         if (argv.bots) args.push('--bots', String(argv.bots));
         const run = spawnSync(process.execPath, args, { stdio: 'inherit' });
@@ -126,10 +138,10 @@ const table = [line(header), '| ' + widths.map(w => '-'.repeat(w)).join(' | ') +
 const summary = [
     `# Evaluation ${name}`, '',
     `Score is the mean of the suite scores (${suites.join(', ')}), each suite counting the same. A suite's score is the mean score of its runs, 0 to 100.`,
-    `${argv.report ? 'Read from finished runs' : `${argv.repeats} runs of each course`}. Each suite's own summary, with every course and failed run, is in its folder here.`, '',
+    `${argv.report ? 'Read from finished runs' : `Runs of each course: ${suites.map(suite => `${suite} ${repeatsOf(suite)}`).join(', ')}`}. Each suite's own summary, with every course and failed run, is in its folder here.`, '',
     table, '',
 ].join('\n');
 mkdirSync(out_dir, { recursive: true });
 writeFileSync(path.join(out_dir, 'summary.md'), summary);
-writeFileSync(path.join(out_dir, 'combined.json'), JSON.stringify({ name, suites, repeats: argv.repeats, solutions: combined }, null, 1));
+writeFileSync(path.join(out_dir, 'combined.json'), JSON.stringify({ name, suites, repeats: Object.fromEntries(suites.map(suite => [suite, repeatsOf(suite)])), solutions: combined }, null, 1));
 console.log('\n' + table + `\n\nSaved to ${path.join(out_dir, 'summary.md')}`);
