@@ -10,13 +10,14 @@
 // and a kit entry may have a third part, a slot like armor.chest, so that armor is worn and not just carried.
 //
 // Enemies are summoned with mob(): tagged ch_target so the runner can count them, kept from despawning, and
-// unable to move until the run begins. Courses are open to the sky at noon, so the kinds that burn wear a button.
+// unable to move until the run begins. The suite runs at midnight, but a run can be held at noon (--time), so the kinds that burn wear a button.
 
 import { seeded } from '../../lib/world.js';
 
 export const settings = {
     title: 'combat challenge',
     difficulty: 'normal',
+    time: 'midnight', // fights are at night: nothing burns, and spiders are hostile everywhere
     mob_griefing: false, // a creeper hurts the agent, not the arena
     fatal: true, // dying ends the run as failed
 };
@@ -195,7 +196,7 @@ export const courses = [
     },
     {
         name: 'archer_fight', tags: ['ranged'], timeout: 150,
-        about: 'Three skeletons on platforms of their own across gaps of five and more over lava, each rooted to its spot, and the agent on a platform in the middle with a bow, 64 arrows, iron armor and a few posts for cover. Nothing reaches them but an arrow',
+        about: 'Three skeletons on platforms of their own across gaps of four and more over lava, free to move about them inside a fence, and the agent on a platform in the middle with a bow, 64 arrows, iron armor and a few posts for cover. Nothing reaches them but an arrow',
         size: [27, 15, 27], start: [13, 8, 13], goal: { kill: true },
         kit: [['bow', 1], ['arrow', 64], ...IRON_ARMOR, ['cooked_beef', 8]],
         build(b) {
@@ -204,11 +205,14 @@ export const courses = [
             // the agent's platform, with posts to stand behind
             b.fill(10, 7, 10, 16, 7, 16, 'stone_bricks');
             for (const [x, z] of [[11, 11], [15, 12], [12, 15]]) b.fill(x, 8, z, x, 9, z, 'cobblestone');
-            // the skeletons: west level with the agent, east higher, north lower. they turn and shoot but can't walk or be knocked off
-            const rooted = 'attributes:[{id:"minecraft:movement_speed",base:0.0},{id:"minecraft:knockback_resistance",base:1.0}]';
+            // the skeletons: west level with the agent, east higher, north lower. they move as skeletons do, strafing
+            // on their three by three, and a skeleton that strafes walks off any edge, so each has a fence round it.
+            // the floor inside is level with the fence's foot: raised half a block, they jump the fence
             for (const [x, y, z] of [[3, 7, 13], [23, 9, 13], [13, 5, 3]]) {
-                b.fill(x - 1, y, z - 1, x + 1, y, z + 1, 'polished_andesite');
-                mob(b, 'skeleton', x, y + 1, z, rooted);
+                b.fill(x - 2, y, z - 2, x + 2, y, z + 2, 'polished_andesite');
+                b.fill(x - 2, y + 1, z - 2, x + 2, y + 1, z + 2, 'nether_brick_fence');
+                b.carve(x - 1, y + 1, z - 1, x + 1, y + 1, z + 1);
+                mob(b, 'skeleton', x, y + 1, z);
             }
         },
     },

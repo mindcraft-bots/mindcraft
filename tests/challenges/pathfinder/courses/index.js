@@ -497,20 +497,6 @@ export const courses = [
         },
     },
     {
-        name: 'water_current', tags: ['water'], about: 'Cross a fast stream that carries the agent down three steps to a pool with stairs out',
-        size: [20, 10, 26], start: [3, 7, 4], goal: { reach: [16, 7, 4] }, kit: [], timeout: 150, settle: 8,
-        build(b) {
-            b.fill(0, 0, 0, 19, 6, 25, 'stone');
-            b.carve(8, 6, 1, 11, 6, 7);
-            b.carve(8, 5, 8, 11, 6, 14);
-            b.carve(8, 4, 15, 11, 6, 21);
-            b.carve(8, 3, 22, 11, 6, 24);
-            b.carve(7, 4, 23, 7, 6, 23); b.carve(6, 5, 23, 6, 6, 23); b.carve(5, 6, 23, 5, 6, 23);
-            b.fill(8, 6, 1, 11, 6, 1, 'water');
-            b.fill(0, 7, 0, 19, 9, 0, 'barrier'); b.fill(0, 7, 25, 19, 9, 25, 'barrier');
-        },
-    },
-    {
         name: 'water_dive', tags: ['water'], about: 'Dive 10 down a flooded shaft to a side pocket at the bottom',
         size: [9, 16, 9], start: [1, 12, 4], goal: { reach: [7, 2, 4] }, kit: [], timeout: 90,
         build(b) {
