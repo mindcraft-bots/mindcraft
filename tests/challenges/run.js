@@ -11,7 +11,7 @@ import path from 'path';
 import os from 'os';
 import { Rcon } from './lib/rcon.js';
 import { Cell, voxelize } from './lib/world.js';
-import { Solution, challenge_root } from './lib/solution.js';
+import { Solution, HumanSolution, challenge_root } from './lib/solution.js';
 import { runJob, setupScoreboard, park } from './lib/job.js';
 import { runMatch, matchesOf, agentsPerSolution } from './lib/match.js';
 import { loadSuite, getCourses } from './lib/suite.js';
@@ -20,7 +20,11 @@ import { summarize } from './lib/report.js';
 const list = (value) => value ? String(value).split(',').map(s => s.trim()).filter(Boolean) : [];
 const argv = yargs(hideBin(process.argv))
     .option('suite', { type: 'string', default: 'pathfinder', describe: 'Which set of courses: a folder here with courses in it, like pathfinder or combat' })
-    .option('solutions', { type: 'string', default: 'base', describe: 'Solutions to run, by folder name in solutions/. "base" is the repository itself' })
+    .option('solutions', { type: 'string', describe: 'Solutions to run, by folder name in solutions/. "base" is the repository itself, and the default unless --human is given' })
+    .option('human', { type: 'string', describe: 'A player on the server who runs the courses too, by name: reset, told the goal and measured like an agent. Their inventory is cleared' })
+    .option('difficulty', { type: 'string', choices: ['peaceful', 'easy', 'normal', 'hard'], describe: 'The game difficulty, instead of the one the suite asks for' })
+    .option('time', { type: 'string', describe: 'The time of day the run is held at, as for /time set: noon, midnight, 18000. Instead of the one the suite asks for' })
+    .option('night-vision', { type: 'boolean', default: true, describe: 'Everyone on the server sees in the dark while the run lasts, so courses can be watched at night and in caves. It lights nothing: mobs and agents are not affected' })
     .option('courses', { type: 'string', describe: 'Only these courses, by name' })
     .option('set', { type: 'string', default: 'main', choices: ['main', 'heldout', 'all'], describe: 'Which courses: the main ones, the held-out ones that solutions are not developed against, or both' })
     .option('tags', { type: 'string', describe: 'Only courses with one of these tags' })
@@ -49,7 +53,8 @@ const GAMERULES = [
     ['mob_griefing', 'mobGriefing', true], ['spawn_phantoms', 'doInsomnia', false], ['spawn_wandering_traders', 'doTraderSpawning', false], ['spawn_patrols', 'doPatrolSpawning', false],
 ];
 
-const solution_names = list(argv.solutions);
+// with a human and no solutions named, the human runs alone
+const solution_names = list(argv.solutions ?? (argv.human ? '' : 'base'));
 // the held-out courses are only loaded when asked for
 const suite = await loadSuite(argv.suite, argv.set);
 const courses = getCourses(list(argv.courses), list(argv.tags), suite.courses);
@@ -70,7 +75,7 @@ const max_bots = Math.max(1, Math.floor(argv.bots ?? config.max_bots));
 if (solution_names.length > max_bots)
     throw new Error(`${solution_names.length} solutions need at least one bot each, but the limit is ${max_bots}. Raise --bots or run fewer solutions.`);
 // each solution gets the same number of agents: an even share of the limit, and no more than it has runs for
-const fair_share = Math.floor(max_bots / solution_names.length);
+const fair_share = Math.floor(max_bots / Math.max(1, solution_names.length));
 const agents_each = Math.max(1, agents_per_match, Math.min(argv.agents ?? fair_share, fair_share, Math.max(1, solo_courses.length * argv.repeats)));
 if (agents_each > fair_share)
     throw new Error(`These courses need ${agents_each} agents of each solution, ${agents_each * solution_names.length} in all, but the limit is ${max_bots}. Raise --bots.`);
@@ -102,7 +107,12 @@ async function cleanup() {
         cell.rcon.close();
     }
 }
-process.on('SIGINT', async () => { console.log('\nStopping...'); await cleanup(); process.exit(1); });
+process.on('SIGINT', async () => {
+    console.log('\nStopping...');
+    await cleanup();
+    try { if (argv['night-vision']) await darkSight(false); } catch { /* stopped before the server was reached */ }
+    process.exit(1);
+});
 
 const admin = await newRcon().catch((err) => {
     console.error(`Could not reach RCON at ${argv.host}:${argv['rcon-port']} (${err.message}). Is the server running with RCON on?`);
@@ -113,18 +123,28 @@ for (const [name, old_name, value] of GAMERULES) {
     const reply = await admin.run(`gamerule ${name} ${set}`);
     if (/^(Unknown|Incorrect)/.test(reply)) await admin.run(`gamerule ${old_name} ${set}`);
 }
-await admin.run('time set noon');
+const difficulty = argv.difficulty ?? suite.settings.difficulty;
+const time_of_day = argv.time ?? suite.settings.time;
+await admin.run(`time set ${time_of_day}`);
 await admin.run('weather clear');
-await admin.run(`difficulty ${suite.settings.difficulty}`);
+await admin.run(`difficulty ${difficulty}`);
+// whoever is on the server when the run starts sees in the dark, given once for long enough and taken away when
+// the run ends. a person running the courses gets it again at each one, since a course starts by clearing effects
+const darkSight = (give) => admin.run(give ? 'effect give @a minecraft:night_vision 7200 0 true' : 'effect clear @a minecraft:night_vision').catch(() => {});
+if (argv['night-vision']) await darkSight(true);
 await setupScoreboard(admin);
 
 console.log(`Suite ${suite.name}: ${solo_courses.length} courses x ${argv.repeats} repeats x ${solution_names.length} solutions = ${solo_courses.length * argv.repeats * solution_names.length} runs` +
     (shared_courses.length ? `, and ${shared_courses.length} courses that agents run together` : ''));
-console.log(`${agents_each} agents per solution, ${agents_each * solution_names.length} bots in all (limit ${max_bots})`);
+console.log(`${agents_each} agents per solution, ${agents_each * solution_names.length} bots in all (limit ${max_bots})${argv.human ? `, and ${argv.human} as "human"` : ''}`);
+console.log(`Difficulty ${difficulty}, time ${time_of_day}`);
 console.log(`Results in ${out_dir}\n`);
 
 // start every solution's agents at once, each agent with a cell of its own
 solution_names.forEach((name, index) => solutions.push(new Solution(name, { index, slot: argv.slot, agents: agents_each, host: argv.host, port: argv.port, out_dir })));
+// a person takes the place of a solution's one agent: the same courses, the same measuring
+if (argv.human) solutions.push(new HumanSolution(argv.human, { rcon: await newRcon() }));
+const all_names = solutions.map(solution => solution.name);
 // A bot joins where it last logged off, which is a cell of an earlier run that is gone, so it falls. Until its
 // first course begins nothing can hurt it: each waiting bot is made immune again every second, since dying or
 // rejoining clears that. Its first course takes this off before anything is measured.
@@ -170,10 +190,11 @@ let workers_running = 0;
 
 const results = [];
 // solutions with enough agents in game for the shared courses take part in them
-const contenders = solutions.filter((_, i) => started[i].length >= Math.max(1, agents_per_match));
+const contenders = solutions.filter((solution, i) => !solution.human && started[i].length >= Math.max(1, agents_per_match));
 const match_queue = [];
 for (let repeat = 0; repeat < argv.repeats; repeat++) for (const course of shared_courses)
     for (const match of contenders.length ? matchesOf(course, contenders) : []) match_queue.push({ course, repeat, match });
+if (solutions.length === 0) throw new Error('Nothing to run: name solutions with --solutions, or a player with --human.');
 const total = solo_courses.length * argv.repeats * solutions.filter((_, i) => started[i].length).length + match_queue.reduce((sum, m) => sum + m.match.length, 0);
 const cell_of = new Map(); // agent name -> its cell
 let cell_index = 0;
@@ -192,7 +213,7 @@ for (const [i, solution] of solutions.entries()) {
             // each worker prepares its own cell, so all the cells are made ready at the same time
             await cell.prepare();
             workers_running++;
-            await park(cell.rcon, agent, cell).catch(() => {}); // out of the fall and into its well
+            await park(cell.rcon, agent, cell, solution.human).catch(() => {}); // out of the fall and into its well
             waiting.delete(agent);
             if (waiting.size === 0) clearInterval(guard);
             // an agent takes the course it has run least, so each goes through all of them and not one over and
@@ -204,7 +225,7 @@ for (const [i, solution] of solutions.entries()) {
                 times_run.set(course.name, (times_run.get(course.name) ?? 0) + 1);
                 let result;
                 try {
-                    result = await runJob({ course, repeat, solution, agent, cell, template: templates.get(course.name) });
+                    result = await runJob({ course, repeat, solution, agent, cell, template: templates.get(course.name), night_vision: argv['night-vision'] });
                 } catch (err) {
                     result = { solution: solution.name, course: course.name, repeat, agent, success: false, time: course.timeout, deaths: 0, damage: 0, still: 0, attempts: 0, griefed: 0, flooded: 0, progress: 0, score: 0, note: `runner error: ${err.message}`, trace: [] };
                     console.error(err);
@@ -217,11 +238,11 @@ for (const [i, solution] of solutions.entries()) {
                 const got = row.targets ? `  killed ${row.kills}/${row.targets}` : row.success ? '' : row.items_wanted ? `  got ${row.items}/${row.items_wanted}` : row.closest != null ? `  closest ${row.closest} of ${row.start_distance} blocks` : '';
                 console.log(`[${results.length}/${total}] ${solution.name.padEnd(12)} ${course.name.padEnd(16)} ${row.success ? 'ok  ' : 'FAIL'} ${String(row.time).padStart(6)}s  score ${String(row.score).padStart(5)}${got}` +
                     `${row.deaths ? `  deaths ${row.deaths}` : ''}${row.damage ? `  dmg ${row.damage}` : ''}${row.still >= 5 ? `  still ${row.still}s` : ''}${row.griefed ? `  griefed ${row.griefed}` : ''}${row.flooded ? `  flooded ${row.flooded}` : ''}${row.note ? `  (${row.note.substring(0, 110)})` : ''}`);
-                writeFileSync(path.join(out_dir, 'results.json'), JSON.stringify({ args: argv, suite: suite.name, courses: courses.map(c => c.name), results }, null, 1));
+                writeFileSync(path.join(out_dir, 'results.json'), JSON.stringify({ args: argv, suite: suite.name, difficulty, time: time_of_day, courses: courses.map(c => c.name), results }, null, 1));
             }
             // nothing left for this agent: take it out of its course and empty the cell, so it is plainly done
             workers_running--;
-            if (!stopping) { await park(cell.rcon, agent, cell).catch(() => {}); await cell.clear().catch(() => {}); }
+            if (!stopping) { await park(cell.rcon, agent, cell, solution.human).catch(() => {}); await cell.clear().catch(() => {}); }
         })());
     }
 }
@@ -253,7 +274,7 @@ if (match_queue.length && !stopping) {
                 results.push(row);
                 console.log(`[${results.length}/${total}] ${row.solution.padEnd(12)} ${course.name.padEnd(16)} ${row.success ? 'won ' : row.deaths ? 'died' : 'draw'} ${String(row.time).padStart(6)}s  score ${String(row.score).padStart(5)}  place ${row.place}/${row.of}  dealt ${row.dealt}  took ${row.damage}  (${row.match}${row.note ? ': ' + row.note.substring(0, 80) : ''})`);
             }
-            writeFileSync(path.join(out_dir, 'results.json'), JSON.stringify({ args: argv, suite: suite.name, courses: courses.map(c => c.name), results }, null, 1));
+            writeFileSync(path.join(out_dir, 'results.json'), JSON.stringify({ args: argv, suite: suite.name, difficulty, time: time_of_day, courses: courses.map(c => c.name), results }, null, 1));
         }
         workers_running--;
         if (!stopping) await cell.clear().catch(() => {});
@@ -270,9 +291,10 @@ const load_line = `Load with ${cell_index} agents: CPU mean ${mean(busy.map(s =>
     `least free memory ${Math.min(...busy.map(s => s.free_gb), 999)} GB, ${Math.round((Date.now() - run_began) / 1000)} s in all.`;
 writeFileSync(path.join(out_dir, 'load.json'), JSON.stringify({ agents: cell_index, line: load_line, samples: load }));
 await cleanup();
+if (argv['night-vision']) await darkSight(false);
 admin.close();
 
-const summary = summarize(results, courses, solution_names, suite.settings.title) + '\n' + load_line + '\n';
+const summary = summarize(results, courses, all_names, suite.settings.title) + `\nDifficulty ${difficulty}, time of day ${time_of_day}.\n` + load_line + '\n';
 writeFileSync(path.join(out_dir, 'summary.md'), summary);
 console.log('\n' + summary);
 console.log(`Saved to ${path.join(out_dir, 'summary.md')}`);

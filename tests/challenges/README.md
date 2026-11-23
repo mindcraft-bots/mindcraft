@@ -47,6 +47,47 @@ that, for any suite. Options: `--solutions` `--suites` `--repeats 3` `--repeats-
 Options of `run.js`: `--suite pathfinder` `--solutions a,b` `--courses a,b` `--tags a,b` `--repeats 2` `--bots 40` `--agents 4` (per solution)
 `--set main|heldout|all` `--port` `--rcon-port` `--rcon-password` `--at x,z` `--y 230` `--name results_folder` `--slot 0` `--goal x,y,z`.
 
+Also: `--difficulty peaceful|easy|normal|hard` and `--time noon|midnight|<ticks>` in place of what the suite
+asks for, `--human <player>` and `--no-night-vision` (all three below).
+
+## Difficulty, time of day and seeing in the dark
+
+A suite says what difficulty and time of day its runs are held at (`settings` in its `courses/index.js`):
+pathfinder on easy at noon, combat on normal at midnight. `--difficulty` and `--time` change either for one run,
+and `evaluate.js --difficulty` for every suite. Difficulty matters on pathfinder courses too: it decides how
+much a fall, a fire or a mob hurts, and whether hunger can kill. Scores from different difficulties are not for
+comparing, so every summary and `results.json` says which it was run at.
+
+Combat is at night, when nothing burns in the sun and spiders are hostile wherever they are. No lights are
+built into the courses: a light bright enough to see by would make the spiders in it peaceful, and a light block
+in the air is in the way of an agent that builds. In place of that, everyone on the server when a run starts is given
+night vision, once, and it is taken away when the run ends. A person running the courses gets it again at the
+start of each one, since a course begins by clearing effects. It changes what a person
+watching sees and nothing else: the light level that mobs go by stays as dark as it is, and agents do not see
+at all. `--no-night-vision` leaves it off.
+
+## Running the courses as a person
+
+```
+node tests/challenges/run.js --human Steve --courses doors,parkour --repeats 1
+node tests/challenges/run.js --human Steve --solutions base,my_idea     # beside agents, each in a cell of their own
+```
+
+`--human` puts a player who is on the server through the courses as a solution named `human`, with one agent:
+them. Everything a run measures comes from the server, so a person is reset, timed and scored exactly as an
+agent is, and their rows stand beside the agents' in the summary. That gives a course a mark to hold agents to.
+
+What differs is the command. An agent is given one and given it again when it ends; a person is shown the goal,
+as a title and in chat: the gold block to reach and where it is, what to collect, to kill every monster, or how
+long to stay alive. They see it while the course is built, again with "Go!" when the clock starts, "Done!" the
+moment the goal is seen to be reached, and their score in chat once it is counted. The modes a course switches on or off are an agent's and do nothing for a person.
+
+For each course the player is put in survival, their inventory is cleared and the course's kit given, and their
+spawn point is set to its start. Between courses they wait in the well beside the cell, able to breathe there.
+When the run ends they get back their game mode, the place they stood and their spawn point. **Not their
+inventory: run it as a player with nothing to lose.** With no `--solutions`, only the person runs. Courses that
+agents run together leave the person out.
+
 `--goal` is for finding where a course stops an agent: it sends the agent to that point inside the course (in
 the course's own coordinates) instead of the real goal. Try points just past each obstacle.
 
@@ -144,8 +185,9 @@ For every run the runner, over RCON:
 
 An agent with no runs left is taken back to its well and its cell is emptied, so idle agents are plainly done.
 
-It sets these on the server while running: no mob spawning, fixed noon, clear weather, random ticks off,
-immediate respawn, inventory kept on death, and the difficulty the suite asks for (easy unless it says otherwise).
+It sets these on the server while running: no mob spawning, a fixed time of day (noon unless the suite says
+otherwise), clear weather, random ticks off, immediate respawn, inventory kept on death, and the difficulty the
+suite asks for (easy unless it says otherwise).
 An agent that dies comes back at the start of its course with its kit, so a death costs score and time and the
 run goes on, except in a suite where dying ends the run (combat). These are the server's settings, so two suites
 that want different ones should not run on one server at the same time.

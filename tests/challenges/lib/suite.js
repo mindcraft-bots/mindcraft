@@ -3,6 +3,7 @@
 //
 // courses/index.js exports `courses`, and may export `settings` for the whole suite:
 //   difficulty    - 'easy' (the default), 'normal' or 'hard'
+//   time          - the time of day its runs are held at, as for /time set: 'noon' (the default), 'midnight', 18000
 //   mob_griefing  - false to stop creepers and the like from breaking blocks (default true)
 //   fatal         - true if dying ends a run as failed, instead of the agent starting again at the start
 //   title         - the heading of its results
@@ -25,7 +26,7 @@ export async function loadSuite(name, set = 'main') {
     const dir = path.join(challenge_root, name, 'courses');
     if (!existsSync(path.join(dir, 'index.js'))) throw new Error(`No suite "${name}". There are: ${suiteNames().join(', ')}`);
     const main = await import(pathToFileURL(path.join(dir, 'index.js')).href);
-    const settings = { difficulty: 'easy', mob_griefing: true, fatal: false, title: `${name} challenge`, ...(main.settings ?? {}) };
+    const settings = { difficulty: 'easy', time: 'noon', mob_griefing: true, fatal: false, title: `${name} challenge`, ...(main.settings ?? {}) };
     let heldout = [];
     if (set !== 'main' && existsSync(path.join(dir, 'heldout.js'))) heldout = (await import(pathToFileURL(path.join(dir, 'heldout.js')).href)).heldout;
     const courses = set === 'heldout' ? heldout : [...main.courses, ...heldout];

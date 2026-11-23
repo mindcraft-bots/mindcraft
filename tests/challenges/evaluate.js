@@ -31,7 +31,9 @@ import { challenge_root, readOrigin } from './lib/solution.js';
 import { suiteNames } from './lib/suite.js';
 
 const argv = yargs(hideBin(process.argv))
-    .option('solutions', { type: 'string', default: 'base', describe: 'Solutions to score, by folder name in solutions/. "base" is the repository itself' })
+    .option('solutions', { type: 'string', describe: 'Solutions to score, by folder name in solutions/. "base" is the repository itself, and the default unless --human is given' })
+    .option('human', { type: 'string', describe: 'As for run.js: a player on the server who runs the courses too. Give every suite the server they are on with --server' })
+    .option('difficulty', { type: 'string', choices: ['peaceful', 'easy', 'normal', 'hard'], describe: 'As for run.js: the game difficulty for every suite, instead of the one each asks for' })
     .option('suites', { type: 'string', describe: 'Which suites, in the order to run them. All of them by default' })
     .option('repeats', { type: 'number', default: 3, describe: 'Runs of each course per solution' })
     .option('repeats-for', { type: 'array', string: true, default: ['combat=10'], describe: 'Runs of each course in one suite, as suite=number. A suite with few courses needs more runs for a steady score' })
@@ -59,7 +61,7 @@ for (const entry of argv['repeats-for'].flatMap(e => e.split(','))) {
 const repeatsOf = (suite) => REPEATS[suite] ?? argv.repeats;
 const list = (value) => value ? String(value).split(',').map(s => s.trim()).filter(Boolean) : [];
 const suites = list(argv.suites).length ? list(argv.suites) : suiteNames();
-const solutions = list(argv.solutions);
+const solutions = list(argv.solutions ?? (argv.human ? '' : 'base'));
 const name = argv.name ?? 'eval-' + new Date().toISOString().replace(/[:T]/g, '-').substring(0, 19);
 const out_dir = path.join(challenge_root, 'results', name);
 if (argv.report && !argv.name) throw new Error('--report needs --name, the results folder to read');
@@ -81,7 +83,8 @@ if (!argv.report) {
     const run_js = path.join(path.dirname(fileURLToPath(import.meta.url)), 'run.js');
     for (const suite of suites) {
         console.log(`\n===== ${suite} =====`);
-        const args = [run_js, '--suite', suite, '--solutions', solutions.join(','), '--repeats', String(repeatsOf(suite)), '--name', `${name}/${suite}`,
+        const args = [run_js, '--suite', suite, ...(solutions.length ? ['--solutions', solutions.join(',')] : []), ...(argv.human ? ['--human', argv.human] : []),
+            ...(argv.difficulty ? ['--difficulty', argv.difficulty] : []), '--repeats', String(repeatsOf(suite)), '--name', `${name}/${suite}`,
             '--host', argv.host, '--port', String(SERVERS[suite][0]), '--rcon-port', String(SERVERS[suite][1]), '--rcon-password', argv['rcon-password'], '--slot', String(argv.slot)];
         if (argv.bots) args.push('--bots', String(argv.bots));
         const run = spawnSync(process.execPath, args, { stdio: 'inherit' });
@@ -114,7 +117,7 @@ const combined = order.map(solution => {
         };
     }
     const scores = suites.map(suite => per_suite[suite]?.score ?? null);
-    const origin = readOrigin(solution);
+    const origin = solution === 'human' ? null : readOrigin(solution);
     return {
         solution, suites: per_suite,
         // only a solution with results on every suite gets the one number, or it would not compare with the others

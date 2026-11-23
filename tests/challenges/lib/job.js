@@ -32,8 +32,9 @@ export async function score(rcon, agent, objective) {
 }
 
 async function itemCount(rcon, agent, item) {
-    const reply = await rcon.run(`clear ${agent} ${item} 0`);
-    const match = reply.match(/Found (\d+)/);
+    // a test, not `clear ... 0`: the server tells every operator what clear found, each time it is asked
+    const reply = await rcon.run(`execute if items entity ${agent} container.* ${item}`);
+    const match = reply.match(/count: (\d+)/i);
     return match ? Number(match[1]) : 0;
 }
 
@@ -74,12 +75,25 @@ export async function teleport(rcon, agent, where) {
     return false;
 }
 
+/** A course's goal in words, for a person running it: what an agent gets as a command. */
+function goalText(course, cell) {
+    const goal = course.goal;
+    if (goal.reach) return `Reach the gold block at ${cell.abs(goal.reach).join(' ')}`;
+    if (goal.item) return `Collect ${goal.count} ${goal.item}`;
+    if (goal.survive) return `Stay alive for ${goal.survive} seconds`;
+    if (goal.kill) return 'Kill every monster';
+    return 'No goal';
+}
+
 /** Takes an agent out of its course to the well beside it. The water there puts out any fire. */
-export async function park(rcon, agent, cell) {
+export async function park(rcon, agent, cell, human = false) {
     const [lx, ly, lz] = cell.lobby;
     // nothing can hurt it from here until the next run starts
     await rcon.run(`effect give ${agent} minecraft:resistance 60 255 true`);
     await rcon.run(`effect give ${agent} minecraft:fire_resistance 60 0 true`);
+    // a person is spared holding their breath in the well. an agent is not given this: it is cleared with the
+    // other effects before a run, but until then it would change what the agent does in the water
+    if (human) await rcon.run(`effect give ${agent} minecraft:water_breathing 60 0 true`);
     await teleport(rcon, agent, `${lx + 0.5} ${ly} ${lz + 0.5}`);
 }
 
@@ -89,6 +103,7 @@ export async function park(rcon, agent, cell) {
  */
 export async function runJob(job) {
     const { course, solution, agent, cell } = job;
+    const human = !!solution.human; // a player, who is told the goal and given no commands
     const rcon = cell.rcon;
     const goal = course.goal;
     const result = {
@@ -110,7 +125,9 @@ export async function runJob(job) {
 
     // set up: park the agent, rebuild the course, and reset the agent to a known state
     solution.command(agent, 'stop');
-    await park(rcon, agent, cell);
+    await park(rcon, agent, cell, human);
+    // a person reads the goal while the course is built
+    if (human) await solution.show(agent, course.name, goalText(course, cell), 8);
     const failures = await cell.build(course);
     if (failures.length) result.note = `build problems: ${failures.slice(0, 3).join(' | ')}`;
     const goal_block = goal.reach ? [goal.reach[0], goal.reach[1] - 1, goal.reach[2]] : null;
@@ -147,6 +164,8 @@ export async function runJob(job) {
         await reset();
     }
     await rcon.run(`effect clear ${agent}`);
+    // a person sees in the dark for the whole course, given once: see --night-vision in run.js
+    if (human && job.night_vision) await rcon.run(`effect give ${agent} minecraft:night_vision ${course.timeout + 120} 0 true`);
     await rcon.run(`scoreboard players set ${agent} pf_deaths 0`);
     await rcon.run(`scoreboard players set ${agent} pf_dmg 0`);
 
@@ -178,6 +197,7 @@ export async function runJob(job) {
     const began = Date.now();
     const issue = async () => {
         running = true;
+        if (human) return; // nothing to give, and so nothing to give again
         const command = await nextCommand();
         if (!command) { running = !!goal.survive; return; }
         result.attempts++;
@@ -196,6 +216,7 @@ export async function runJob(job) {
     }
     let died = false;
     let left = result.targets;
+    if (human) solution.show(agent, 'Go!', `${goalText(course, cell)} (${course.timeout} s)`, 3);
     await issue();
     let polls = 0;
     while (Date.now() - began < course.timeout * 1000) {
@@ -232,6 +253,8 @@ export async function runJob(job) {
     }
     // living to the end is the whole goal of a course that asks only that
     if (goal.survive && !died) { result.success = true; result.time = course.timeout; }
+    // a person is told the moment it is over. the score follows, once what the course lost has been counted
+    if (human) solution.show(agent, result.success ? 'Done!' : died ? 'You died' : 'Time is up', `${course.name}, ${round1(result.time)} s. Counting the score...`, 4);
 
     // measure at the moment the run ends, then make the agent safe, so nothing after counts: a fire still
     // burning, or a mob still chasing
@@ -304,6 +327,7 @@ export async function runJob(job) {
     }
     if (!result.success && last_report) result.note = (result.note + ' last: ' + last_report).trim();
     result.score = scoreRun(result, course);
+    if (human) await solution.say(agent, `${result.success ? 'Passed' : 'Failed'} ${course.name}: score ${result.score}, ${result.time} s${result.deaths ? `, ${result.deaths} deaths` : ''}${result.damage ? `, ${result.damage} damage` : ''}${result.note ? ` (${result.note.substring(0, 60)})` : ''}`, result.success ? 'green' : 'red');
     return result;
 }
 

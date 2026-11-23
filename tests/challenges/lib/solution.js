@@ -181,3 +181,88 @@ export class Solution {
         await sleep(500);
     }
 }
+
+const GAMEMODES = ['survival', 'creative', 'adventure', 'spectator'];
+
+/**
+ * A person on the server, in the place of a solution with one agent. The runner resets, measures and scores a
+ * player just as it does an agent, since all of that is done on the server. What a person can not be given is a
+ * command, so they are told the goal on screen instead, and nothing is given again.
+ */
+export class HumanSolution {
+    /**
+     * @param {string} player - the player's name.
+     * @param {object} options - rcon: a connection of its own, to tell the player things and see whether they are on.
+     */
+    constructor(player, options) {
+        this.name = 'human';
+        this.human = true;
+        this.agent_names = [player];
+        this.rcon = options.rcon;
+        this.exited = false;
+        this.online = false;
+        this.before = null; // what the player is given back when the run ends
+    }
+
+    async check() {
+        const reply = await this.rcon.run('list');
+        const names = (reply.split(':')[1] ?? '').split(',').map(name => name.trim());
+        this.online = names.includes(this.agent_names[0]);
+        return this.online;
+    }
+
+    async start() {
+        const player = this.agent_names[0];
+        for (let waited = 0; waited < 120 && !await this.check(); waited += 2) {
+            if (waited === 0) console.log(`Waiting for ${player} to join the server...`);
+            await sleep(2000);
+        }
+        if (!this.online) throw new Error(`${player} is not on the server`);
+        const numbers = (reply) => (reply.match(/-?\d+(\.\d+)?(?=[d,\]])/g) ?? []).map(Number);
+        this.before = {
+            mode: Number((await this.rcon.run(`data get entity ${player} playerGameType`)).match(/data: (\d)/)?.[1] ?? 0),
+            pos: numbers(await this.rcon.run(`data get entity ${player} Pos`)),
+            spawn: numbers(await this.rcon.run(`data get entity ${player} respawn.pos`)),
+        };
+        this.watch = setInterval(() => this.check().catch(() => {}), 3000);
+        console.log(`${player} runs the courses as "human". Their inventory is cleared for each course; game mode, place and spawn point are put back at the end.`);
+        await this.say(player, 'You are running the challenge courses. Your inventory is cleared for each one. Each course tells you its goal.');
+        return [player];
+    }
+
+    inGame() {
+        return this.online;
+    }
+
+    /** A person takes no commands: the modes and the goal command of a course are for agents. */
+    command() {
+        return Promise.resolve({});
+    }
+
+    say(player, text, color = 'yellow') {
+        return this.rcon.run(`tellraw ${player} ${JSON.stringify({ text: `[course] ${text}`, color })}`).catch(() => {});
+    }
+
+    /** Shows a title in the middle of the screen with a line under it, and says the same in chat. */
+    async show(player, title, line, seconds = 5) {
+        await this.rcon.run(`title ${player} times 5 ${seconds * 20} 10`).catch(() => {});
+        await this.rcon.run(`title ${player} subtitle ${JSON.stringify({ text: line })}`).catch(() => {});
+        await this.rcon.run(`title ${player} title ${JSON.stringify({ text: title, color: 'gold' })}`).catch(() => {});
+        await this.say(player, `${title}: ${line}`);
+    }
+
+    async stop() {
+        clearInterval(this.watch);
+        const player = this.agent_names[0];
+        if (this.before && await this.check().catch(() => false)) {
+            const { mode, pos, spawn } = this.before;
+            await this.rcon.run(`gamemode ${GAMEMODES[mode] ?? 'survival'} ${player}`).catch(() => {});
+            if (pos.length === 3) await this.rcon.run(`tp ${player} ${pos.join(' ')}`).catch(() => {});
+            if (spawn.length === 3) await this.rcon.run(`spawnpoint ${player} ${spawn.join(' ')}`).catch(() => {});
+            else console.log(`${player}'s spawn point could not be read before the run, so it is still the last course's start. Set it again with /spawnpoint.`);
+            await this.rcon.run(`effect clear ${player}`).catch(() => {});
+            await this.say(player, 'The run is over. You are back where you were.');
+        }
+        this.rcon.close();
+    }
+}
