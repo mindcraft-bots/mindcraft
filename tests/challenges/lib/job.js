@@ -273,8 +273,9 @@ export async function runJob(job) {
     for (const { box, block } of [...(course.protect ?? [])].reverse()) {
         const expected = countBlocks(job.template, box, block, goal_block);
         const from = cell.abs(box.slice(0, 3)), to = cell.abs(box.slice(3));
-        // counting by replacing them with air. the cell is rebuilt before its next run anyway
-        const reply = await rcon.run(`fill ${from.join(' ')} ${to.join(' ')} air replace ${block}`);
+        // counting by replacing them with air. the cell is rebuilt before its next run anyway.
+        // strict: no block updates, or the first half of a door to go takes the other with it before it is counted
+        const reply = await rcon.run(`fill ${from.join(' ')} ${to.join(' ')} air replace ${block} strict`);
         const left = Number(reply.match(/filled (\d+)/i)?.[1] ?? 0);
         result.griefed += Math.max(0, expected - left);
     }
