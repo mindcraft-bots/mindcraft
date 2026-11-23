@@ -1,9 +1,10 @@
 // Starts one copy of the agent framework with a few agents that have no language model, and talks to them
 // through that copy's own MindServer, the way the web page does.
 
-import { spawn, execSync } from 'child_process';
+import { spawn, execSync, execFileSync } from 'child_process';
+import { createHash } from 'crypto';
 import { io } from 'socket.io-client';
-import { mkdirSync, writeFileSync, openSync, closeSync, existsSync } from 'fs';
+import { mkdirSync, writeFileSync, openSync, closeSync, existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -15,6 +16,64 @@ export const solutions_dir = path.join(challenge_root, 'solutions');
 /** Where a solution's copy of the framework is. "base" is the repository itself. */
 export function solutionDir(name) {
     return name === 'base' ? repo_root : path.join(solutions_dir, name);
+}
+
+// What a solution is made of, and so what is compared and hashed: the agent code and its own navigation packages
+export const SOLUTION_ROOTS = ['src/agent', 'src/utils', 'node_modules/mineflayer-pathfinder', 'node_modules/mineflayer-collectblock', 'node_modules/mineflayer-pvp'];
+
+/** Every file of a solution under SOLUTION_ROOTS, as paths with forward slashes, sorted. */
+export function solutionFiles(dir) {
+    const files = [];
+    const walk = (rel) => {
+        for (const entry of readdirSync(path.join(dir, rel))) {
+            const child = rel + '/' + entry;
+            if (statSync(path.join(dir, child)).isDirectory()) walk(child);
+            else files.push(child);
+        }
+    };
+    for (const root of SOLUTION_ROOTS) if (existsSync(path.join(dir, root))) walk(root);
+    return files.sort();
+}
+
+/** A short hash of a solution's files, the same whatever the line endings. It changes when the solution does. */
+export function solutionHash(dir) {
+    const hash = createHash('sha256');
+    for (const file of solutionFiles(dir)) {
+        const bytes = readFileSync(path.join(dir, file));
+        hash.update(file + '\n');
+        // line endings only count in text, and a binary file has a NUL byte somewhere
+        hash.update(bytes.includes(0) ? bytes : bytes.toString('utf8').replace(/\r\n/g, '\n'));
+    }
+    return hash.digest('hex').substring(0, 12);
+}
+
+/** The repository's commit, and the files of a solution's kind that differ from it. */
+export function repoState() {
+    try {
+        const git = (...args) => execFileSync('git', args, { cwd: repo_root, encoding: 'utf8' }).trim();
+        const dirty = git('status', '--porcelain', '--', 'src/agent', 'src/utils', 'patches').split('\n').filter(Boolean).map(line => line.substring(3));
+        return { commit: git('rev-parse', 'HEAD'), dirty };
+    } catch {
+        return { commit: null, dirty: [] }; // not a git checkout
+    }
+}
+
+/**
+ * Where a solution came from: what fork.js wrote to its origin.json. A solution made before that file existed
+ * gets what its SOLUTION.md says, which is the commit at most.
+ * @returns {{ name, created, parent, parent_hash, repo_commit, repo_dirty, lineage: {name, repo_commit, created}[] } | null}
+ */
+export function readOrigin(name) {
+    if (name === 'base') return null;
+    const dir = solutionDir(name);
+    const file = path.join(dir, 'origin.json');
+    if (existsSync(file)) return JSON.parse(readFileSync(file, 'utf8'));
+    const notes = existsSync(path.join(dir, 'SOLUTION.md')) ? readFileSync(path.join(dir, 'SOLUTION.md'), 'utf8') : '';
+    const forked = notes.match(/Forked from (\S+) on (\d{4}-\d{2}-\d{2}), with the repository at commit ([0-9a-f]{7,40})/);
+    return {
+        name, created: forked?.[2] ?? null, parent: forked?.[1] ?? null, parent_hash: null,
+        repo_commit: forked?.[3] ?? notes.match(/\bcommit ([0-9a-f]{7,40})\b/)?.[1] ?? null, repo_dirty: [], lineage: [], recorded: false,
+    };
 }
 
 // The modes that matter for getting around stay on, as in survival play. The ones that send an idle agent

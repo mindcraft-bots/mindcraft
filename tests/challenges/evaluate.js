@@ -1,0 +1,135 @@
+// Scores solutions on every suite and gives each one number: the mean of its scores on the suites, each suite
+// counting the same however many courses it has.
+//
+//   node tests/challenges/evaluate.js --solutions base,my_idea [--repeats 3] [--bots 40] [--name results_folder]
+//   node tests/challenges/evaluate.js --solutions my_idea --suites pathfinder
+//   node tests/challenges/evaluate.js --name results_folder --report      # write the table again from finished runs
+//
+// The suites run one after another, each as an ordinary run.js run, with all the solutions side by side so they
+// share the server's load. Each suite has its own server, since suites set the difficulty and game rules they
+// need and would undo each other's on one server. The defaults are the two Paper test servers:
+//
+//   pathfinder   port 25566, RCON 25576        combat   port 25568, RCON 25578
+//
+// Another server for a suite: --server combat=25566,25576. The RCON password is --rcon-password for all of them.
+//
+// Results go to results/<name>/: summary.md and combined.json for the whole evaluation, and a folder for each
+// suite with what run.js writes.
+
+import { spawnSync } from 'child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import net from 'net';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import yargs from 'yargs';
+import { hideBin } from 'yargs/helpers';
+import { challenge_root, readOrigin } from './lib/solution.js';
+import { suiteNames } from './lib/suite.js';
+
+const argv = yargs(hideBin(process.argv))
+    .option('solutions', { type: 'string', default: 'base', describe: 'Solutions to score, by folder name in solutions/. "base" is the repository itself' })
+    .option('suites', { type: 'string', describe: 'Which suites, in the order to run them. All of them by default' })
+    .option('repeats', { type: 'number', default: 3, describe: 'Runs of each course per solution' })
+    .option('bots', { type: 'number', describe: 'The most bots at once. Defaults to max_bots in config.json' })
+    .option('server', { type: 'array', string: true, default: [], describe: 'A suite\'s server, as suite=port,rcon_port' })
+    .option('host', { type: 'string', default: '127.0.0.1' })
+    .option('rcon-password', { type: 'string', default: 'testpass' })
+    .option('slot', { type: 'number', default: 0, describe: 'As for run.js: its own slot for each evaluation that runs at the same time on the same servers' })
+    .option('name', { type: 'string', describe: 'Name for the results folder, instead of the time' })
+    .option('report', { type: 'boolean', default: false, describe: 'Run nothing: write the table again from the results in --name' })
+    .parse();
+
+const SERVERS = { pathfinder: [25566, 25576], combat: [25568, 25578] };
+for (const entry of argv.server) {
+    const [suite, ports] = entry.split('=');
+    SERVERS[suite] = (ports ?? '').split(',').map(Number);
+    if (SERVERS[suite].length !== 2 || SERVERS[suite].some(Number.isNaN)) throw new Error(`--server ${entry}: write it as suite=port,rcon_port`);
+}
+const list = (value) => value ? String(value).split(',').map(s => s.trim()).filter(Boolean) : [];
+const suites = list(argv.suites).length ? list(argv.suites) : suiteNames();
+const solutions = list(argv.solutions);
+const name = argv.name ?? 'eval-' + new Date().toISOString().replace(/[:T]/g, '-').substring(0, 19);
+const out_dir = path.join(challenge_root, 'results', name);
+if (argv.report && !argv.name) throw new Error('--report needs --name, the results folder to read');
+for (const suite of suites) if (!SERVERS[suite]) throw new Error(`No server is set for the suite "${suite}". Give one with --server ${suite}=port,rcon_port`);
+
+const listening = (port) => new Promise(resolve => {
+    const socket = net.connect({ host: argv.host, port, timeout: 2000 });
+    socket.on('connect', () => { socket.destroy(); resolve(true); });
+    for (const event of ['error', 'timeout']) socket.on(event, () => { socket.destroy(); resolve(false); });
+});
+
+if (!argv.report) {
+    // every server is checked before anything runs, so a long evaluation does not stop half way for a missing one
+    for (const suite of suites) {
+        for (const [what, port] of [['Minecraft', SERVERS[suite][0]], ['RCON', SERVERS[suite][1]]])
+            if (!await listening(port)) throw new Error(`The ${suite} suite's server is not answering on ${what} port ${port}. Start it, or name another with --server ${suite}=port,rcon_port`);
+    }
+    mkdirSync(out_dir, { recursive: true });
+    const run_js = path.join(path.dirname(fileURLToPath(import.meta.url)), 'run.js');
+    for (const suite of suites) {
+        console.log(`\n===== ${suite} =====`);
+        const args = [run_js, '--suite', suite, '--solutions', solutions.join(','), '--repeats', String(argv.repeats), '--name', `${name}/${suite}`,
+            '--host', argv.host, '--port', String(SERVERS[suite][0]), '--rcon-port', String(SERVERS[suite][1]), '--rcon-password', argv['rcon-password'], '--slot', String(argv.slot)];
+        if (argv.bots) args.push('--bots', String(argv.bots));
+        const run = spawnSync(process.execPath, args, { stdio: 'inherit' });
+        if (run.status !== 0) console.log(`The ${suite} run ended with code ${run.status}. Its results so far are still counted.`);
+    }
+}
+
+// ---- the table ----
+const mean = (values) => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+const fmt = (value, digits = 1) => value === null || value === undefined ? '-' : Number(value).toFixed(digits);
+const rows_of = {};      // suite -> its result rows
+const scored = [];       // the solutions that have results, in the order they were given or found
+for (const suite of suites) {
+    const file = path.join(out_dir, suite, 'results.json');
+    rows_of[suite] = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).results : [];
+    for (const row of rows_of[suite]) if (!scored.includes(row.solution)) scored.push(row.solution);
+}
+const order = [...solutions.filter(s => scored.includes(s)), ...scored.filter(s => !solutions.includes(s))];
+const exits = (suite, solution) => {
+    const log = path.join(out_dir, suite, 'logs', `${solution}.log`);
+    return existsSync(log) ? (readFileSync(log, 'utf8').match(/Agent process exited/g) ?? []).length : null;
+};
+const combined = order.map(solution => {
+    const per_suite = {};
+    for (const suite of suites) {
+        const rows = rows_of[suite].filter(row => row.solution === solution);
+        per_suite[suite] = rows.length === 0 ? null : {
+            runs: rows.length, successes: rows.filter(row => row.success).length, score: mean(rows.map(row => row.score)),
+            deaths: rows.reduce((sum, row) => sum + (row.deaths ?? 0), 0), agent_exits: exits(suite, solution),
+        };
+    }
+    const scores = suites.map(suite => per_suite[suite]?.score ?? null);
+    const origin = readOrigin(solution);
+    return {
+        solution, suites: per_suite,
+        // only a solution with results on every suite gets the one number, or it would not compare with the others
+        score: scores.includes(null) ? null : mean(scores),
+        parent: origin?.parent ?? null, repo_commit: origin?.repo_commit ?? null,
+    };
+});
+combined.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+
+const header = ['solution', 'score', ...suites.flatMap(suite => [`${suite} score`, `${suite} runs won`]), 'deaths', 'agent exits', 'forked from'];
+const body = combined.map(row => [
+    row.solution, fmt(row.score),
+    ...suites.flatMap(suite => { const s = row.suites[suite]; return s ? [fmt(s.score), `${s.successes}/${s.runs}`] : ['-', '-']; }),
+    suites.reduce((sum, suite) => sum + (row.suites[suite]?.deaths ?? 0), 0),
+    suites.reduce((sum, suite) => sum + (row.suites[suite]?.agent_exits ?? 0), 0),
+    row.parent ? `${row.parent}${row.repo_commit ? ` at ${row.repo_commit.substring(0, 7)}` : ''}` : '',
+]);
+const widths = header.map((h, i) => Math.max(h.length, ...body.map(row => String(row[i]).length)));
+const line = (row) => '| ' + row.map((cell, i) => String(cell).padEnd(widths[i])).join(' | ') + ' |';
+const table = [line(header), '| ' + widths.map(w => '-'.repeat(w)).join(' | ') + ' |', ...body.map(line)].join('\n');
+const summary = [
+    `# Evaluation ${name}`, '',
+    `Score is the mean of the suite scores (${suites.join(', ')}), each suite counting the same. A suite's score is the mean score of its runs, 0 to 100.`,
+    `${argv.report ? 'Read from finished runs' : `${argv.repeats} runs of each course`}. Each suite's own summary, with every course and failed run, is in its folder here.`, '',
+    table, '',
+].join('\n');
+mkdirSync(out_dir, { recursive: true });
+writeFileSync(path.join(out_dir, 'summary.md'), summary);
+writeFileSync(path.join(out_dir, 'combined.json'), JSON.stringify({ name, suites, repeats: argv.repeats, solutions: combined }, null, 1));
+console.log('\n' + table + `\n\nSaved to ${path.join(out_dir, 'summary.md')}`);

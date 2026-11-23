@@ -28,7 +28,19 @@ node tests/challenges/run.js --solutions base,my_idea         # compare them
 node tests/challenges/run.js --solutions my_idea --courses parkour,thin --repeats 3
 node tests/challenges/run.js --solutions base,my_idea --tags water,lava
 node tests/challenges/preview.js farm_house                   # print a course as text, no server needed
+node tests/challenges/evaluate.js --solutions base,my_idea    # every suite, and one score for each solution
 ```
+
+## One score over every suite
+
+`evaluate.js` runs each suite in turn as an ordinary `run.js` run, all the solutions side by side, and writes one
+table: a solution's score is the mean of its scores on the suites, each suite counting the same however many
+courses it has. Results go to `results/<name>/`, with a folder for each suite inside.
+
+Suites set the difficulty and game rules they need, so each has its own server and they never share one at the
+same time: pathfinder on the Paper test server (25566, RCON 25576) and combat on the second one (25568, RCON
+25578). `--server combat=25566,25576` names another. Options: `--solutions` `--suites` `--repeats 3` `--bots`
+`--slot` `--name`, and `--report --name <folder>` to write the table again from runs that are already there.
 
 Options of `run.js`: `--suite pathfinder` `--solutions a,b` `--courses a,b` `--tags a,b` `--repeats 2` `--bots 40` `--agents 4` (per solution)
 `--set main|heldout|all` `--port` `--rcon-port` `--rcon-password` `--at x,z` `--y 230` `--name results_folder` `--slot 0` `--goal x,y,z`.
@@ -83,7 +95,11 @@ A solution is a folder in `solutions/` here (not in git) holding a copy of the f
 - `SOLUTION.md` is where to write what the idea is and which files changed. It starts with the commit the repository was at.
 
 `base` is the repository itself and needs no fork. `fork.js <name> --from <other>` copies another solution, so
-the current best can be built on. Different solutions run side by side in the same world, each with its own
+the current best can be built on. Either way the fork records where it came from, in `origin.json` and at the
+top of `SOLUTION.md`: the commit the repository was at, and for a fork of a solution that solution, a hash of
+its files as they were copied, and the whole line of solutions and commits behind it. A copied solution keeps
+the code of the commit its line started from, so it does not pick up what the repository changed since.
+`diff.js <name> --against parent` shows what a solution changed from the one it was forked from. Different solutions run side by side in the same world, each with its own
 MindServer port, agents and cells.
 
 Rules for solutions:

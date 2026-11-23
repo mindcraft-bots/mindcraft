@@ -7,10 +7,9 @@
 //   solutions/<name>/node_modules/mineflayer-pathfinder  and -collectblock, -pvp, with this repository's patches applied
 // Everything else is still loaded from the repository's node_modules.
 
-import { execFileSync } from 'child_process';
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'fs';
 import path from 'path';
-import { repo_root, solutions_dir, solutionDir } from './lib/solution.js';
+import { repo_root, solutions_dir, solutionDir, solutionHash, repoState, readOrigin } from './lib/solution.js';
 
 const args = process.argv.slice(2);
 const name = args.find(arg => !arg.startsWith('--'));
@@ -37,8 +36,29 @@ for (const pkg of PACKAGES) {
     const own = path.join(source, 'node_modules', pkg);
     cpSync(existsSync(own) ? own : path.join(repo_root, 'node_modules', pkg), path.join(target, 'node_modules', pkg), { recursive: true });
 }
-// the commit the repository was at, so that later what the solution changed can be told from what the repository did since
-let commit = 'an unknown commit';
-try { commit = 'commit ' + execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repo_root, encoding: 'utf8' }).trim(); } catch { /* not a git checkout */ }
-writeFileSync(path.join(target, 'SOLUTION.md'), `# ${name}\n\nForked from ${from} on ${new Date().toISOString().substring(0, 10)}, with the repository at ${commit}.\n\n## What this changes\n\n(describe the idea and list the files changed)\n`);
+// Where it came from, so that later what the solution changed can be told from what its parent held and from what
+// the repository did since: the commit the repository is at, and for a fork of another solution that solution,
+// a hash of its files as they were copied, and the solutions and commits it came from in turn.
+const repo = repoState();
+const today = new Date().toISOString().substring(0, 10);
+const parent = from === 'base' ? null : readOrigin(from);
+const origin = {
+    name, created: today, parent: from,
+    parent_hash: from === 'base' ? null : solutionHash(source),
+    repo_commit: repo.commit, repo_dirty: repo.dirty,
+    // oldest first: every solution this one descends from, with the commit the repository was at when each was forked
+    lineage: from === 'base' ? [] : [...(parent.lineage ?? []), { name: from, repo_commit: parent.repo_commit, created: parent.created }],
+};
+writeFileSync(path.join(target, 'origin.json'), JSON.stringify(origin, null, 2) + '\n');
+
+const short = (commit) => commit ? `commit ${commit.substring(0, 7)}` : 'an unknown commit';
+let came_from = `Forked from ${from} on ${today}, with the repository at ${short(repo.commit)}.`;
+if (repo.dirty.length) came_from += `\nThe repository had uncommitted changes in: ${repo.dirty.join(', ')}.`;
+if (from !== 'base') {
+    came_from += `\n${from} was copied as it stood (files hash ${origin.parent_hash}). So this code does not start from the commit above, but from the first one in the lineage.`;
+    came_from += '\n\nLineage, oldest first:\n\n' + [...origin.lineage, { name, repo_commit: repo.commit, created: today }]
+        .map(step => `- ${step.name}: forked ${step.created ?? 'at an unknown date'}, repository at ${short(step.repo_commit)}`).join('\n');
+}
+writeFileSync(path.join(target, 'SOLUTION.md'), `# ${name}\n\n${came_from}\n\n## What this changes\n\n(describe the idea and list the files changed)\n`);
 console.log(`Created ${target}\nRun it with: node tests/challenges/run.js --solutions base,${name}`);
+if (from !== 'base') console.log(`See what it changes from ${from} with: node tests/challenges/diff.js ${name} --against parent`);
