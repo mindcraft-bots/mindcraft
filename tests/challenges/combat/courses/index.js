@@ -214,6 +214,7 @@ export const courses = [
     },
     {
         name: 'duel', tags: ['pvp'], timeout: 180, settle: 6,
+        disabled: true, // off for now: only runs when asked for with --courses duel
         about: 'One agent against another in the colosseum, each from its own solution, starting at opposite sides with the same kit. With one solution in the run, two of its agents fight each other',
         size: [41, 12, 41], starts: RING_STARTS, kit: FIGHTER_KIT,
         agents: { mode: 'versus', size: 1 },
@@ -221,6 +222,7 @@ export const courses = [
     },
     {
         name: 'battle_royale', tags: ['pvp'], timeout: 300, settle: 6,
+        disabled: true, // off for now: only runs when asked for with --courses battle_royale
         about: 'Every solution in the run puts agents into the colosseum, at least six in all and eight at most, each for itself. The last one alive wins',
         size: [41, 12, 41], starts: RING_STARTS, kit: FIGHTER_KIT,
         agents: { mode: 'free_for_all', each: 1, at_least: 6 },

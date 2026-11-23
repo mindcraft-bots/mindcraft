@@ -144,6 +144,10 @@ time limits, so heavy runs can differ a little. Use `--repeats` and compare mean
 
 ## Courses that agents run together
 
+These are switched off for now: `duel` and `battle_royale` in the combat suite carry `disabled: true`, so a run
+leaves them out unless they are asked for by name (`--courses duel,battle_royale`). Any course can be switched
+off the same way.
+
 A course with `agents` is run by several agents in one cell, from one solution or several (`lib/match.js`). The
 runner works out the matches from the solutions it was given: for `{ mode: 'versus' }` every two solutions against
 each other, for `{ mode: 'free_for_all' }` all of them in one. It starts as many agents of each solution as the

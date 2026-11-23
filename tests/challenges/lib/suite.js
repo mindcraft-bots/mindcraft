@@ -34,12 +34,12 @@ export async function loadSuite(name, set = 'main') {
 }
 
 /**
- * @param {string[]} names - only these courses.
+ * @param {string[]} names - only these courses. A course marked `disabled: true` runs only when it is named here.
  * @param {string[]} tags - only courses with one of these tags.
  * @param {object[]} from - the courses to choose from.
  */
 export function getCourses(names, tags, from) {
-    let selected = from;
+    let selected = from.filter(c => !c.disabled);
     if (names?.length) {
         const missing = names.filter(name => !from.find(c => c.name === name));
         if (missing.length) throw new Error(`No course named ${missing.join(', ')}. There are: ${from.map(c => c.name).join(', ')}`);

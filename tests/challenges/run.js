@@ -195,8 +195,13 @@ for (const [i, solution] of solutions.entries()) {
             await park(cell.rcon, agent, cell).catch(() => {}); // out of the fall and into its well
             waiting.delete(agent);
             if (waiting.size === 0) clearInterval(guard);
+            // an agent takes the course it has run least, so each goes through all of them and not one over and
+            // over. Taking just the next in line gives a quick course to whoever keeps finishing it first
+            const times_run = new Map();
             while (queue.length > 0 && !stopping) {
-                const { course, repeat } = queue.shift();
+                const least = Math.min(...queue.map(job => times_run.get(job.course.name) ?? 0));
+                const [{ course, repeat }] = queue.splice(queue.findIndex(job => (times_run.get(job.course.name) ?? 0) === least), 1);
+                times_run.set(course.name, (times_run.get(course.name) ?? 0) + 1);
                 let result;
                 try {
                     result = await runJob({ course, repeat, solution, agent, cell, template: templates.get(course.name) });
