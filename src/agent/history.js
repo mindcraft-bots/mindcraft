@@ -99,8 +99,7 @@ export class History {
                 self_prompting_state: this.agent.self_prompter.state,
                 self_prompt: this.agent.self_prompter.isStopped() ? null : this.agent.self_prompter.prompt,
                 taskStart: this.agent.task.taskStartTime,
-                last_sender: this.agent.last_sender,
-                saved_places: this.agent.memory_bank.getJson()
+                last_sender: this.agent.last_sender
             };
             writeFileSync(this.memory_fp, JSON.stringify(data, null, 2));
             console.log('Saved memory to:', this.memory_fp);
@@ -119,7 +118,6 @@ export class History {
             const data = JSON.parse(readFileSync(this.memory_fp, 'utf8'));
             this.memory = data.memory || '';
             this.turns = data.turns || [];
-            if (data.saved_places) this.agent.memory_bank.loadJson(data.saved_places);
             console.log('Loaded memory:', this.memory);
             return data;
         } catch (error) {

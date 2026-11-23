@@ -25,6 +25,14 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
     return wrappedAction;
 }
 
+/** Runs fn for each item of an items-and-counts param, one after another, until interrupted. */
+async function forEachItem(agent, items, fn) {
+    for (const [item_name, num] of Object.entries(items)) {
+        if (agent.bot.interrupt_code) break;
+        await fn(item_name, num);
+    }
+}
+
 export const actionsList = [
     {
         name: '!newAction',
@@ -66,6 +74,7 @@ export const actionsList = [
     },
     {
         name: '!stfu',
+        operatorOnly: true,
         description: 'Stop all chatting and self prompting, but continue current action.',
         perform: async function (agent) {
             agent.openChat('Shutting up.');
@@ -75,6 +84,7 @@ export const actionsList = [
     },
     {
         name: '!restart',
+        operatorOnly: true,
         description: 'Restart the agent process.',
         perform: async function (agent) {
             agent.cleanKill();
@@ -82,6 +92,7 @@ export const actionsList = [
     },
     {
         name: '!clearChat',
+        operatorOnly: true,
         description: 'Clear the chat history.',
         perform: async function (agent) {
             agent.history.clear();
@@ -93,7 +104,7 @@ export const actionsList = [
         description: 'Go to the given player.',
         params: {
             'player_name': {type: 'string', description: 'The name of the player to go to.'},
-            'closeness': {type: 'float', description: 'How close to get to the player.', domain: [0, Infinity]}
+            'closeness': {type: 'float', description: 'How close to get to the player.', domain: [0, Infinity], optional: true, default: 3}
         },
         perform: runAsAction(async (agent, player_name, closeness) => {
             await skills.goToPlayer(agent.bot, player_name, closeness);
@@ -104,7 +115,7 @@ export const actionsList = [
         description: 'Endlessly follow the given player.',
         params: {
             'player_name': {type: 'string', description: 'name of the player to follow.'},
-            'follow_dist': {type: 'float', description: 'The distance to follow from.', domain: [0, Infinity]}
+            'follow_dist': {type: 'float', description: 'The distance to follow from.', domain: [0, Infinity], optional: true, default: 4}
         },
         perform: runAsAction(async (agent, player_name, follow_dist) => {
             await skills.followPlayer(agent.bot, player_name, follow_dist);
@@ -117,7 +128,7 @@ export const actionsList = [
             'x': {type: 'float', description: 'The x coordinate.', domain: [-Infinity, Infinity]},
             'y': {type: 'float', description: 'The y coordinate.', domain: [-64, 320]},
             'z': {type: 'float', description: 'The z coordinate.', domain: [-Infinity, Infinity]},
-            'closeness': {type: 'float', description: 'How close to get to the location.', domain: [0, Infinity]}
+            'closeness': {type: 'float', description: 'How close to get to the location.', domain: [0, Infinity], optional: true, default: 2}
         },
         perform: runAsAction(async (agent, x, y, z, closeness) => {
             await skills.goToPosition(agent.bot, x, y, z, closeness);
@@ -128,7 +139,7 @@ export const actionsList = [
         description: 'Find and go to the nearest block of a given type in a given range.',
         params: {
             'type': { type: 'BlockName', description: 'The block type to go to.' },
-            'search_range': { type: 'float', description: 'The range to search for the block. Minimum 32.', domain: [10, 512] }
+            'search_range': { type: 'float', description: 'The range to search for the block. Minimum 32.', domain: [10, 512], optional: true, default: 64 }
         },
         perform: runAsAction(async (agent, block_type, range) => {
             if (range < 32) {
@@ -143,7 +154,7 @@ export const actionsList = [
         description: 'Find and go to the nearest entity of a given type in a given range.',
         params: {
             'type': { type: 'string', description: 'The type of entity to go to.' },
-            'search_range': { type: 'float', description: 'The range to search for the entity.', domain: [32, 512] }
+            'search_range': { type: 'float', description: 'The range to search for the entity.', domain: [32, 512], optional: true, default: 64 }
         },
         perform: runAsAction(async (agent, entity_type, range) => {
             await skills.goToNearestEntity(agent.bot, entity_type, 4, range);
@@ -158,39 +169,14 @@ export const actionsList = [
         })
     },
     {
-        name: '!rememberHere',
-        description: 'Save the current location with a given name.',
-        params: {'name': { type: 'string', description: 'The name to remember the location as.' }},
-        perform: async function (agent, name) {
-            const pos = agent.bot.entity.position;
-            agent.memory_bank.rememberPlace(name, pos.x, pos.y, pos.z);
-            agent.history.save();
-            return `Location saved as "${name}".`;
-        }
-    },
-    {
-        name: '!goToRememberedPlace',
-        description: 'Go to a saved location.',
-        params: {'name': { type: 'string', description: 'The name of the location to go to.' }},
-        perform: runAsAction(async (agent, name) => {
-            const pos = agent.memory_bank.recallPlace(name);
-            if (!pos) {
-            skills.log(agent.bot, `No location named "${name}" saved.`);
-            return;
-            }
-            await skills.goToPosition(agent.bot, pos[0], pos[1], pos[2], 1);
-        })
-    },
-    {
         name: '!givePlayer',
-        description: 'Give the specified item to the given player.',
-        params: { 
-            'player_name': { type: 'string', description: 'The name of the player to give the item to.' }, 
-            'item_name': { type: 'ItemName', description: 'The name of the item to give.' },
-            'num': { type: 'int', description: 'The number of items to give.', domain: [1, Number.MAX_SAFE_INTEGER] }
+        description: 'Give items to the given player.',
+        params: {
+            'player_name': { type: 'string', description: 'The name of the player to give the items to.' },
+            'items': { type: 'ItemCounts', description: 'The items to give and how many of each, like {"stone": 10, "stick": 2}.' }
         },
-        perform: runAsAction(async (agent, player_name, item_name, num) => {
-            await skills.giveToPlayer(agent.bot, item_name, player_name, num);
+        perform: runAsAction(async (agent, player_name, items) => {
+            await forEachItem(agent, items, (item_name, num) => skills.giveToPlayer(agent.bot, item_name, player_name, num));
         })
     },
     {
@@ -211,24 +197,22 @@ export const actionsList = [
     },
     {
         name: '!putInChest',
-        description: 'Put the given item in the nearest chest.',
+        description: 'Put items in the nearest chest.',
         params: {
-            'item_name': { type: 'ItemName', description: 'The name of the item to put in the chest.' },
-            'num': { type: 'int', description: 'The number of items to put in the chest.', domain: [1, Number.MAX_SAFE_INTEGER] }
+            'items': { type: 'ItemCounts', description: 'The items to put in the chest and how many of each, like {"cobblestone": 64, "coal": 12}.' }
         },
-        perform: runAsAction(async (agent, item_name, num) => {
-            await skills.putInChest(agent.bot, item_name, num);
+        perform: runAsAction(async (agent, items) => {
+            await forEachItem(agent, items, (item_name, num) => skills.putInChest(agent.bot, item_name, num));
         })
     },
     {
         name: '!takeFromChest',
-        description: 'Take the given items from the nearest chest.',
+        description: 'Take items from the nearest chest.',
         params: {
-            'item_name': { type: 'ItemName', description: 'The name of the item to take.' },
-            'num': { type: 'int', description: 'The number of items to take.', domain: [1, Number.MAX_SAFE_INTEGER] }
+            'items': { type: 'ItemCounts', description: 'The items to take and how many of each, like {"iron_ingot": 3, "bread": 5}.' }
         },
-        perform: runAsAction(async (agent, item_name, num) => {
-            await skills.takeFromChest(agent.bot, item_name, num);
+        perform: runAsAction(async (agent, items) => {
+            await forEachItem(agent, items, (item_name, num) => skills.takeFromChest(agent.bot, item_name, num));
         })
     },
     {
@@ -241,15 +225,14 @@ export const actionsList = [
     },
     {
         name: '!discard',
-        description: 'Discard the given item from the inventory.',
+        description: 'Discard items from the inventory.',
         params: {
-            'item_name': { type: 'ItemName', description: 'The name of the item to discard.' },
-            'num': { type: 'int', description: 'The number of items to discard.', domain: [1, Number.MAX_SAFE_INTEGER] }
+            'items': { type: 'ItemCounts', description: 'The items to discard and how many of each, like {"dirt": 64, "rotten_flesh": 3}.' }
         },
-        perform: runAsAction(async (agent, item_name, num) => {
+        perform: runAsAction(async (agent, items) => {
             const start_loc = agent.bot.entity.position;
             await skills.moveAway(agent.bot, 5);
-            await skills.discard(agent.bot, item_name, num);
+            await forEachItem(agent, items, (item_name, num) => skills.discard(agent.bot, item_name, num));
             await skills.goToPosition(agent.bot, start_loc.x, start_loc.y, start_loc.z, 0);
         })
     },
@@ -258,7 +241,7 @@ export const actionsList = [
         description: 'Collect the nearest blocks of a given type.',
         params: {
             'type': { type: 'BlockName', description: 'The block type to collect.' },
-            'num': { type: 'int', description: 'The number of blocks to collect.', domain: [1, Number.MAX_SAFE_INTEGER] }
+            'num': { type: 'int', description: 'The number of blocks to collect.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
         },
         perform: runAsAction(async (agent, type, num) => {
             await skills.collectBlock(agent.bot, type, num);
@@ -269,7 +252,7 @@ export const actionsList = [
         description: 'Craft the given recipe a given number of times.',
         params: {
             'recipe_name': { type: 'ItemName', description: 'The name of the output item to craft.' },
-            'num': { type: 'int', description: 'The number of times to craft the recipe. This is NOT the number of output items, as it may craft many more items depending on the recipe.', domain: [1, Number.MAX_SAFE_INTEGER] }
+            'num': { type: 'int', description: 'The number of times to craft the recipe. This is NOT the number of output items, as it may craft many more items depending on the recipe.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
         },
         perform: runAsAction(async (agent, recipe_name, num) => {
             await skills.craftRecipe(agent.bot, recipe_name, num);
@@ -280,7 +263,7 @@ export const actionsList = [
         description: 'Smelt the given item the given number of times.',
         params: {
             'item_name': { type: 'ItemName', description: 'The name of the input item to smelt.' },
-            'num': { type: 'int', description: 'The number of times to smelt the item.', domain: [1, Number.MAX_SAFE_INTEGER] }
+            'num': { type: 'int', description: 'The number of times to smelt the item.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
         },
         perform: runAsAction(async (agent, item_name, num) => {
             await skills.smeltItem(agent.bot, item_name, num);
@@ -409,7 +392,7 @@ export const actionsList = [
         params: {
             'id': { type: 'int', description: 'The id number of the villager that you want to trade with.' },
             'index': { type: 'int', description: 'The index of the trade you want executed (1-indexed).', domain: [1, Number.MAX_SAFE_INTEGER] },
-            'count': { type: 'int', description: 'How many times that trade should be executed.', domain: [1, Number.MAX_SAFE_INTEGER] },
+            'count': { type: 'int', description: 'How many times that trade should be executed.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 },
         },
         perform: runAsAction(async (agent, id, index, count) => {
             await skills.tradeWithVillager(agent.bot, id, index, count);
@@ -453,6 +436,7 @@ export const actionsList = [
             'direction': {
                 type: 'string',
                 description: 'How to look ("at": look at the player, "with": look in the same direction as the player)',
+                optional: true, default: 'at',
             }
         },
         perform: async function(agent, player_name, direction) {

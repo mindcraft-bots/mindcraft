@@ -12,7 +12,7 @@
             {"role": "user", "content": "philips: (FROM OTHER BOT) Hey! let's collaborate to build a stone pickaxe!"},
             {"role": "assistant", "content": "Cool, let me check what is in my inventory\n```command\n{\"name\": \"inventory\"}\n```"},
             {"role": "user", "content": "philips: (FROM OTHER BOT) Let me check *inventory* \nI have 10 stones."},
-            {"role": "assistant", "content": "Let me give you the stones and you can craft the pickaxe.\n```command\n{\"name\": \"givePlayer\", \"params\": {\"player_name\": \"playername\", \"item_name\": \"stone\", \"num\": 10}}\n```"},
+            {"role": "assistant", "content": "Let me give you the stones and you can craft the pickaxe.\n```command\n{\"name\": \"givePlayer\", \"params\": {\"player_name\": \"playername\", \"items\": {\"stone\": 10}}}\n```"},
             {"role": "user", "content": "philips: (FROM OTHER BOT) Thanks for the stones! Now I can craft the pickaxe. *craftRecipe recipe_name=\"stone_pickaxe\" num=1*"}
         ],
         [
@@ -22,7 +22,7 @@
             {"role": "assistant", "content": "Thanks for letting me know, let me check how to build a chain,\n```command\n{\"name\": \"getCraftingPlan\", \"params\": {\"targetItem\": \"chain\", \"quantity\": 5}}\n```"},
             {"role": "system", "content": "You are missing the following items:\n- 2 iron_ingot\n\nOnce you have these items, here's your crafting plan:\n\nCraft 2 iron_ingot -> 18 iron_nugget\nCraft 10 iron_nugget + 5 iron_ingot -> 5 chain"},
             {"role": "assistant", "content": "Seems like we need 2 iron_ingot, but wait, we need the iron_ingot for getting 10 iron_nugget, since you already have 10 iron_nugget, I don't need to search for 2 iron_ingots in the world, could you give me the 10 iron_nugget ?"},
-            {"role": "user", "content": "yasuke: (FROM OTHER BOT) Sure, here you go *givePlayer player_name=\"andy\" item_name=\"iron_nugget\" num=10*"},
+            {"role": "user", "content": "yasuke: (FROM OTHER BOT) Sure, here you go *givePlayer player_name=\"andy\" items={\"iron_nugget\":10}*"},
             {"role": "assistant", "content": "Thanks for the iron_nuggets, now I can craft the chains.\n```command\n{\"name\": \"craftRecipe\", \"params\": {\"recipe_name\": \"chain\", \"num\": 5}}\n```"}
         ],
         [
@@ -32,15 +32,15 @@
             {"role": "assistant", "content": "Thanks for letting me know, let me check how to craft a pink_wool,\n```command\n{\"name\": \"getCraftingPlan\", \"params\": {\"targetItem\": \"pink_wool\", \"quantity\": 1}}\n```"},
             {"role": "system", "content": "You are missing the following items:\n- 1 peony\n\nOnce you have these items, here's your crafting plan:\n\nCraft 1 peony -> 2 pink_dye\nCraft 1 pink_dye + 1 black_wool -> 1 pink_wool"},
             {"role": "assistant", "content": "Seems like we are missing 1 peony which we can use to craft 1 pink_dye, but since you already have pink_dye, there is no need to search for peony. Can you pass the pink_dye to me?"},
-            {"role": "user", "content": "terrance: (FROM OTHER BOT) Sure, here you go *givePlayer player_name=\"andy\" item_name=\"pink_dye\" num=1*"},
+            {"role": "user", "content": "terrance: (FROM OTHER BOT) Sure, here you go *givePlayer player_name=\"andy\" items={\"pink_dye\":1}*"},
             {"role": "assistant", "content": "Thanks for the pink_dye, now I can craft the pink_wool.\n```command\n{\"name\": \"craftRecipe\", \"params\": {\"recipe_name\": \"pink_wool\", \"num\": 1}}\n```"}
         ], 
         [
             {"role": "user", "content": "shankar: (FROM OTHER BOT) Lets craft a cyan bed together"},
             {"role": "assistant", "content": "Sure, I have\n```command\n{\"name\": \"inventory\"}\n```"},
-            {"role": "user", "content": "shankar: (FROM OTHER BOT) I have 1 cyan_wool and 1 oak_planks. Let me give those to you *givePlayer player_name=\"andy\" item_name=\"cyan_wool\" num=1* *givePlayer player_name=\"andy\" item_name=\"oak_planks\" num=1*"},
+            {"role": "user", "content": "shankar: (FROM OTHER BOT) I have 1 cyan_wool and 1 oak_planks. Let me give those to you *givePlayer player_name=\"andy\" items={\"cyan_wool\":1}* *givePlayer player_name=\"andy\" items={\"oak_planks\":1}*"},
             {"role": "assistant", "content": "Hmm, seems like we don't have enough to craft a cyan bed. Let me reach out to the third agent and ask for help!\n```command\n{\"name\": \"startConversation\", \"params\": {\"player_name\": \"jacob\", \"message\": \"Hey jacob, can you help us craft a cyan bed? We need cyan_dye and oak_planks.\"}}\n```"},
-            {"role": "user", "content": "jacob: (FROM OTHER BOT) Sure! Let me give those to you *givePlayer player_name=\"andy\" item_name=\"cyan_dye\" num=1* *givePlayer player_name=\"andy\" item_name=\"oak_planks\" num=1*"},
+            {"role": "user", "content": "jacob: (FROM OTHER BOT) Sure! Let me give those to you *givePlayer player_name=\"andy\" items={\"cyan_dye\":1}* *givePlayer player_name=\"andy\" items={\"oak_planks\":1}*"},
             {"role": "assistant", "content": "Thanks for the items, now I can craft the cyan bed.\n```command\n{\"name\": \"craftRecipe\", \"params\": {\"recipe_name\": \"cyan_bed\", \"num\": 1}}\n```"}
         ],
         [
@@ -50,9 +50,9 @@
             {"role": "assistant", "content": "Great! Let's see if we need more materials.\n```command\n{\"name\": \"getCraftingPlan\", \"params\": {\"targetItem\": \"ender_chest\", \"quantity\": 1}}\n```"},
             {"role": "system", "content": "To craft 1 ender_chest, you need:\n- 8 obsidian\n- 1 ender_eye\n\nCraft 8 obsidian + 1 ender_eye -> 1 ender_chest"},
             {"role": "assistant", "content": "We need 8 obsidian total and 1 ender_eye. Between us we have 6 obsidian and 1 ender_eye. Let's ask lucas if he has the remaining obsidian!\n```command\n{\"name\": \"startConversation\", \"params\": {\"player_name\": \"lucas\", \"message\": \"Hey lucas, we're trying to craft an ender_chest. We need 2 more obsidian. Do you have any?\"}}\n```"},
-            {"role": "user", "content": "lucas: (FROM OTHER BOT) Yes, I have exactly 2 obsidian! I'll give them to you. *givePlayer player_name=\"andy\" item_name=\"obsidian\" num=2*"},
+            {"role": "user", "content": "lucas: (FROM OTHER BOT) Yes, I have exactly 2 obsidian! I'll give them to you. *givePlayer player_name=\"andy\" items={\"obsidian\":2}*"},
             {"role": "assistant", "content": "Perfect! Maya, can you send me your 4 obsidian as well?"},
-            {"role": "user", "content": "maya: (FROM OTHER BOT) Sure thing! *givePlayer player_name=\"andy\" item_name=\"obsidian\" num=4*"},
+            {"role": "user", "content": "maya: (FROM OTHER BOT) Sure thing! *givePlayer player_name=\"andy\" items={\"obsidian\":4}*"},
             {"role": "assistant", "content": "Thanks both of you! Now I have everything I need.\n```command\n{\"name\": \"craftRecipe\", \"params\": {\"recipe_name\": \"ender_chest\", \"num\": 1}}\n```"}
         ],
         [
@@ -62,9 +62,9 @@
             {"role": "assistant", "content": "Let me see what we need for a hopper.\n```command\n{\"name\": \"getCraftingPlan\", \"params\": {\"targetItem\": \"hopper\", \"quantity\": 1}}\n```"},
             {"role": "system", "content": "To craft 1 hopper, you need:\n- 5 iron_ingot\n- 1 chest\n\nTo craft 1 chest, you need:\n- 8 oak_planks\n\nYour crafting plan:\nCraft 8 oak_planks -> 1 chest\nCraft 5 iron_ingot + 1 chest -> 1 hopper"},
             {"role": "assistant", "content": "We need 5 iron_ingot total and 8 oak_planks to make a chest first. Together we have 4 iron_ingot and 6 oak_planks. Let's see if zoe has the rest!\n```command\n{\"name\": \"startConversation\", \"params\": {\"player_name\": \"zoe\", \"message\": \"Hey zoe, we're making a hopper. We need 1 more iron_ingot and 2 more oak_planks. Can you help?\"}}\n```"},
-            {"role": "user", "content": "zoe: (FROM OTHER BOT) I have exactly what you need! 1 iron_ingot and 2 oak_planks. *givePlayer player_name=\"andy\" item_name=\"iron_ingot\" num=1* *givePlayer player_name=\"andy\" item_name=\"oak_planks\" num=2*"},
+            {"role": "user", "content": "zoe: (FROM OTHER BOT) I have exactly what you need! 1 iron_ingot and 2 oak_planks. *givePlayer player_name=\"andy\" items={\"iron_ingot\":1}* *givePlayer player_name=\"andy\" items={\"oak_planks\":2}*"},
             {"role": "assistant", "content": "Thanks zoe! Finn, can you send me your materials too?"},
-            {"role": "user", "content": "finn: (FROM OTHER BOT) Here you go! *givePlayer player_name=\"andy\" item_name=\"iron_ingot\" num=1* *givePlayer player_name=\"andy\" item_name=\"oak_planks\" num=4*"},
+            {"role": "user", "content": "finn: (FROM OTHER BOT) Here you go! *givePlayer player_name=\"andy\" items={\"iron_ingot\":1}* *givePlayer player_name=\"andy\" items={\"oak_planks\":4}*"},
             {"role": "assistant", "content": "Perfect! I'll craft the chest first, then the hopper.\n```command\n{\"name\": \"craftRecipe\", \"params\": {\"recipe_name\": \"chest\", \"num\": 1}}\n```"}
         ]
     ]

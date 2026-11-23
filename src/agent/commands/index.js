@@ -12,6 +12,9 @@ import { queryList } from './queries.js';
 //
 // Nothing else in a response runs, so a model can talk about commands freely. Players can still type the old
 // form in chat, !collectBlocks("oak_log", 10), with the arguments in the order the params are defined in.
+//
+// A command marked operatorOnly is for the people running the bot, like !restart. Players can type it and the
+// MindServer page can run it, but it is not in the docs given to the model and a model's block can not use it.
 
 const commandList = queryList.concat(actionsList);
 const commandMap = {};
@@ -105,7 +108,58 @@ const TYPE_NAMES = {
     'BlockOrItemName': 'string',
     'boolean': 'boolean',
     'string': 'string',
+    'ItemCounts': 'object of item name to count',
 };
+
+const fixItemName = (name) => name.endsWith('plank') || name.endsWith('seed') ? name + 's' : name; // "oak_plank", "wheat_seed"
+
+/**
+ * Checks an object of item names and counts, like {"oak_log": 5, "cobblestone": 32}. Text like
+ * "oak_log 5, cobblestone 32" is taken too, which is what a form field gives.
+ * @returns {{value: Object<string, number>} | {error: string}}
+ */
+function convertItemCounts(commandName, name, value) {
+    const wanted = `Param '${name}' of ${commandName} must be an object of item names and how many of each, like {"oak_log": 5, "cobblestone": 32}`;
+    let counts = value;
+    if (typeof counts === 'string') {
+        const text = counts.trim();
+        if (text.startsWith('{')) {
+            try { counts = JSON.parse(text); } catch (err) { return { error: `${wanted}, but was given ${JSON.stringify(value)}.` }; }
+        } else {
+            counts = {};
+            for (const part of text.split(',').map(part => part.trim()).filter(part => part !== '')) {
+                const match = part.match(/^["']?(\w+)["']?\s*[:=\s]\s*(-?[\d.]+)$/);
+                if (!match)
+                    return { error: `${wanted}, but was given ${JSON.stringify(value)}.` };
+                counts[match[1]] = (counts[match[1]] ?? 0) + Number(match[2]);
+            }
+        }
+    }
+    if (counts === null || typeof counts !== 'object' || Array.isArray(counts))
+        return { error: `${wanted}, but was given ${JSON.stringify(value)}.` };
+    const checked = {};
+    for (let [item, count] of Object.entries(counts)) {
+        const given = count;
+        item = fixItemName(item.trim());
+        if (getItemId(item) == null)
+            return { error: `Invalid item type: ${item}.` };
+        if (typeof count === 'string' && count.trim() !== '')
+            count = Number(count.trim());
+        if (typeof count !== 'number' || !Number.isInteger(count) || count < 1)
+            return { error: `The count of ${item} in param '${name}' of ${commandName} must be a whole number of 1 or more, but was given ${JSON.stringify(given)}.` };
+        checked[item] = (checked[item] ?? 0) + count;
+    }
+    if (Object.keys(checked).length === 0)
+        return { error: `${wanted}, but it was empty.` };
+    return { value: checked };
+}
+
+function describeType(param) {
+    let text = TYPE_NAMES[param.type] ?? param.type;
+    if (param.optional)
+        text += param.default !== undefined ? `, optional, default ${JSON.stringify(param.default)}` : ', optional';
+    return text;
+}
 
 /**
  * Checks one argument and converts it to the param's type. Numbers and booleans may come as strings, from players.
@@ -147,8 +201,7 @@ function convertArg(command, name, param, value) {
                 return { error: `Param '${name}' of ${commandName} must be a string, but was given ${JSON.stringify(value)}.` };
             if (param.type === 'string')
                 return { value: arg };
-            if (arg.endsWith('plank') || arg.endsWith('seed'))
-                arg += 's'; // common mistakes like "oak_plank" or "wheat_seed"
+            arg = fixItemName(arg);
             if (param.type === 'BlockName' && getBlockId(arg) == null)
                 return { error: `Invalid block type: ${arg}.` };
             if (param.type === 'ItemName' && getItemId(arg) == null)
@@ -157,6 +210,8 @@ function convertArg(command, name, param, value) {
                 return { error: `Invalid block or item type: ${arg}.` };
             return { value: arg };
         }
+        case 'ItemCounts':
+            return convertItemCounts(commandName, name, value);
         default:
             throw new Error(`Command '${command.name}' parameter '${name}' has an unknown type: ${param.type}`);
     }
@@ -167,7 +222,7 @@ function describeParams(command) {
     if (params.length === 0)
         return `${withoutBang(command.name)} takes no params.`;
     return `The params of ${withoutBang(command.name)} are: ` +
-        params.map(([name, param]) => `${name} (${TYPE_NAMES[param.type] ?? param.type}${param.optional ? ', optional' : ''})`).join(', ') + '.';
+        params.map(([name, param]) => `${name} (${describeType(param)})`).join(', ') + '.';
 }
 
 /**
@@ -250,7 +305,11 @@ export function parseCommandBlock(message) {
         const params = json.params ?? json.parameters ?? json.args ?? json.arguments;
         if (!labeled && (typeof name !== 'string' || !commandExists(name.trim())))
             continue;
-        found = { ...position, ...buildCommand(name, params) };
+        // only models write these blocks, and some commands are for the people running the bot
+        if (typeof name === 'string' && getCommand(name.trim())?.operatorOnly)
+            found = { ...position, error: `${withoutBang(name.trim())} can only be used by a player, not by you.` };
+        else
+            found = { ...position, ...buildCommand(name, params) };
     }
     return found;
 }
@@ -301,20 +360,35 @@ export function parseLegacyCommand(message) {
     const command = getCommand(match[1]);
     if (!command)
         return { error: `${match[1]} is not a command.` };
-    const args = match[2] ? match[2].match(legacyArgRegex) : [];
-    const defined = commandParams(command);
-    const required = defined.filter(([, param]) => !param.optional).length;
-    if (args.length < required || args.length > defined.length) {
-        const wanted = required === defined.length ? `${defined.length}` : `${required} to ${defined.length}`;
-        return { error: `Command ${command.name} was given ${args.length} args, but requires ${wanted} args. ${describeParams(command)}` };
-    }
-    const params = {};
-    args.forEach((arg, i) => {
+    const args = (match[2] ? match[2].match(legacyArgRegex) : []).map(arg => {
         arg = arg.trim();
         if ((arg.startsWith('"') && arg.endsWith('"')) || (arg.startsWith("'") && arg.endsWith("'")))
             arg = arg.substring(1, arg.length - 1);
-        params[defined[i][0]] = arg;
+        return arg;
     });
+    const defined = commandParams(command);
+    const params = {};
+    // a last param of items and counts takes the rest of the arguments, as pairs: "oak_log", 5, "cobblestone", 32
+    const last = defined[defined.length - 1];
+    if (last && last[1].type === 'ItemCounts') {
+        const pairs = args.splice(defined.length - 1);
+        if (args.length < defined.length - 1 || pairs.length < 2 || pairs.length % 2 !== 0)
+            return { error: `Command ${command.name} takes ${defined.slice(0, -1).map(([name]) => name + ', ').join('')}then an item name and a count, any number of times. Like ${command.name}(${defined.slice(0, -1).map(([name]) => `"${name}", `).join('')}"oak_log", 5, "cobblestone", 32)` };
+        const counts = {};
+        for (let i = 0; i < pairs.length; i += 2) {
+            const count = Number(pairs[i + 1]);
+            if (Number.isNaN(count) || pairs[i + 1] === '')
+                return { error: `Command ${command.name} was given ${JSON.stringify(pairs[i + 1])} as the count of ${pairs[i]}.` };
+            counts[pairs[i]] = (counts[pairs[i]] ?? 0) + count;
+        }
+        params[last[0]] = counts;
+    }
+    const required = defined.filter(([, param]) => !param.optional).length;
+    if (!(last && last[0] in params) && (args.length < required || args.length > defined.length)) {
+        const wanted = required === defined.length ? `${defined.length}` : `${required} to ${defined.length}`;
+        return { error: `Command ${command.name} was given ${args.length} args, but requires ${wanted} args. ${describeParams(command)}` };
+    }
+    args.forEach((arg, i) => { params[defined[i][0]] = arg; });
     return buildCommand(command.name, params);
 }
 
@@ -359,11 +433,11 @@ export function getCommandDocs(agent) {
     let docs = `\n*COMMAND DOCS\nYou can use the following commands to perform actions and get information about the world.\n` +
         `To use a command, end your response with a code block labeled "command" that holds a JSON object with the command's name and params, like this:\n` +
         commandBlock('collectBlocks', { type: 'oak_log', num: 10 }) + '\n' +
-        `Leave out "params" for a command without any. Use one command per response, at the very end of it: anything after it is ignored. ` +
+        `Leave out "params" for a command without any, and leave out an optional param to get its default. Use one command per response, at the very end of it: anything after it is ignored. ` +
         `Only these blocks run commands. Writing a command's name in your message does nothing, so you can mention commands freely, ` +
         `but don't say you are doing something without the block. Never write the old form with an exclamation mark.\n`;
     for (let command of commandList) {
-        if (agent.blocked_actions?.map(withBang).includes(command.name)) {
+        if (command.operatorOnly || agent.blocked_actions?.map(withBang).includes(command.name)) {
             continue;
         }
         docs += withoutBang(command.name) + ': ' + command.description + '\n';
@@ -371,7 +445,7 @@ export function getCommandDocs(agent) {
         if (params.length > 0) {
             docs += 'Params:\n';
             for (const [name, param] of params) {
-                docs += `${name}: (${TYPE_NAMES[param.type] ?? param.type}${param.optional ? ', optional' : ''}) ${param.description}\n`;
+                docs += `${name}: (${describeType(param)}) ${param.description}\n`;
             }
         }
     }

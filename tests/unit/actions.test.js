@@ -59,7 +59,6 @@ function makeAgent() {
     agent.prompter = { getInitModes: () => null, skill_libary: { getAllSkillDocs: async () => [] } };
     agent.task = { data: null };
     agent.npc = { init() {} };
-    agent.memory_bank = { rememberPlace() {} };
     agent.shut_up = true;
     agent.actions = new ActionManager(agent);
     agent.self_prompter = new SelfPrompter(agent);

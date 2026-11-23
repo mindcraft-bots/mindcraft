@@ -174,13 +174,6 @@
         ],
 
         [
-            {"role": "user", "content": "brug: Remember that your base is here."},
-            {"role": "assistant", "content": "Sure, I'll save this location as my base.\n```command\n{\"name\": \"rememberHere\", \"params\": {\"name\": \"base\"}}\n```"},
-            {"role": "user", "content": "brug: Go to your base."},
-            {"role": "assistant", "content": "On my way!\n```command\n{\"name\": \"goToRememberedPlace\", \"params\": {\"name\": \"base\"}}\n```"}
-        ],
-
-        [
             {"role": "user", "content": "user43: Set a goal to survive on your own forever."},
             {"role": "assistant", "content": "Sure, let me set a goal.\n```command\n{\"name\": \"goal\", \"params\": {\"selfPrompt\": \"Survive the game forever. Check your surroundings, collect resources, upgrade tools, make sure you have food, build/find a home, get sleep at night, and collect food.\"}}\n```"}
         ],

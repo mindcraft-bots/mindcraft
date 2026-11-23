@@ -135,13 +135,16 @@ export function initBot(username) {
     };
     bot.once('login', matchServerHitbox);
     bot.once('spawn', matchServerHitbox);
-    bot.once('login', () => {
-        mc_version = bot.version;
-        mcdata = minecraftData(mc_version);
-        Item = prismarine_items(mc_version);
-    });
+    bot.once('login', () => useVersion(bot.version));
 
     return bot;
+}
+
+/** Loads the game data of a Minecraft version. Done when a bot logs in, and by tests that have no bot. */
+export function useVersion(version) {
+    mc_version = version;
+    mcdata = minecraftData(mc_version);
+    Item = prismarine_items(mc_version);
 }
 
 export function isHuntable(mob) {

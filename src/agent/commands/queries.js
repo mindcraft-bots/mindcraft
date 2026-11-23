@@ -1,9 +1,7 @@
 import * as world from '../library/world.js';
 import * as mc from '../../utils/mcdata.js';
-import { getCommandDocs } from './index.js';
 import convoManager from '../conversation.js';
 import { checkLevelBlueprint, checkBlueprint } from '../tasks/construction_tasks.js';
-import { load } from 'cheerio';
 import { Vec3 } from 'vec3';
 
 const pad = (str) => {
@@ -251,13 +249,6 @@ export const queryList = [
         }
     },
     {
-        name: '!savedPlaces',
-        description: 'List all saved locations.',
-        perform: async function (agent) {
-            return "Saved place names: " + agent.memory_bank.getKeys();
-        }
-    }, 
-    {
         name: '!checkBlueprintLevel',
         description: 'Check if the level is complete and what blocks still need to be placed for the blueprint',
         params: {
@@ -338,41 +329,5 @@ export const queryList = [
             
             
         },
-    },
-    {
-        name: '!searchWiki',
-        description: 'Search the Minecraft Wiki for the given query.',
-        params: {
-            'query': { type: 'string', description: 'The query to search for.' }
-        },
-        perform: async function (agent, query) {
-            const url = `https://minecraft.wiki/w/${query}`
-            try {
-                const response = await fetch(url);
-                if (response.status === 404) {
-                  return `${query} was not found on the Minecraft Wiki. Try adjusting your search term.`;
-                }
-                const html = await response.text();
-                const $ = load(html);
-            
-                const parserOutput = $("div.mw-parser-output");
-                
-                parserOutput.find("table.navbox").remove();
-
-                const divContent = parserOutput.text();
-            
-                return divContent.trim();
-              } catch (error) {
-                console.error("Error fetching or parsing HTML:", error);
-                return `The following error occurred: ${error}`
-              }
-        }
-    },
-    {
-        name: '!help',
-        description: 'Lists all available commands and their descriptions.',
-        perform: async function (agent) {
-            return getCommandDocs(agent);
-        }
     },
 ];

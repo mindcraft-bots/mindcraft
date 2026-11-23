@@ -35,7 +35,7 @@
         ],
         [
             {"role": "assistant", "content": "I need 30 stones to build level 1 of blueprint, but I only have 20. Can you pass me some stones if you have any?"},
-            {"role": "user", "content": "philips: (FROM OTHER BOT) Sure, I'll pass you 10 stones. *givePlayer player_name=\"fujibayashi\" item_name=\"stone\" num=10*"},
+            {"role": "user", "content": "philips: (FROM OTHER BOT) Sure, I'll pass you 10 stones. *givePlayer player_name=\"fujibayashi\" items={\"stone\":10}*"},
             {"role": "assistant", "content": "I've received the stones, let me start placing them.\n```command\n{\"name\": \"newAction\", \"params\": {\"prompt\": \"Place stone for level 1\"}}\n```"}
         ]
     ]

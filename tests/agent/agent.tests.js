@@ -239,22 +239,6 @@ export const tests = [
         }
     },
     {
-        name: 'still knows its saved places after a restart',
-        run: async ({ agent, readLog }) => {
-            agent.command('!rememberHere("camp")');
-            await agent.expectOutput(/Location saved as "camp"/);
-            // a process that exits in its first 10 seconds is not restarted
-            await sleep(Math.max(0, 12000 - (Date.now() - agent.process_started)));
-            agent.command('!restart');
-            await waitFor(() => /Restarting agent/.test(readLog()), 20000, 'the agent to restart');
-            await waitFor(() => readLog().split('Restarting agent').pop().includes(`${agent.name} spawned.`), 60000, 'the agent to rejoin');
-            await sleep(2000);
-            agent.outputs.length = 0;
-            agent.command('!savedPlaces');
-            assert.match(await agent.expectOutput(/Saved place names/), /camp/);
-        }
-    },
-    {
         name: 'collects blocks and crafts in survival',
         gamemode: 'survival',
         run: async ({ agent, fill }) => {
@@ -294,6 +278,33 @@ export const tests = [
             await expectBlock(4, 0, 3, 'cobblestone');
             await agent.untilIdle();
             assert.equal(agent.inventory.cobblestone, 2);
+        }
+    },
+    {
+        name: 'puts several items in a chest with one command, and takes some back',
+        gamemode: 'survival',
+        rules: () => [
+            { match: 'store your things', respond: 'Storing them.\n' + use('putInChest', { items: { cobblestone: 10, coal: 3 } }) },
+            { match: /put 10 cobblestone in the chest[\s\S]*put 3 coal in the chest/, respond: 'Both are stored.' },
+        ],
+        run: async ({ agent, command, fill }) => {
+            await fill(4, 0, 2, 4, 0, 2, 'chest');
+            await command(`/give ${agent.name} cobblestone 12`);
+            await command(`/give ${agent.name} coal 3`);
+            agent.say('store your things');
+            const said = await agent.expectOutput(/Storing them/);
+            assert.equal(said, 'Storing them. *putInChest items={"cobblestone":10,"coal":3}*');
+            await agent.expectOutput(/Both are stored/, 30000);
+            await agent.untilIdle();
+            assert.equal(agent.inventory.cobblestone, 2);
+            assert.equal(agent.inventory.coal, undefined);
+            agent.outputs.length = 0;
+            // the old syntax, as a player types it: pairs of item and count
+            agent.command('!takeFromChest("coal", 2, "cobblestone", 4)');
+            await agent.expectOutput(/took 2 coal from the chest[\s\S]*took 4 cobblestone from the chest/, 30000);
+            await agent.untilIdle();
+            assert.equal(agent.inventory.cobblestone, 6);
+            assert.equal(agent.inventory.coal, 2);
         }
     },
     {

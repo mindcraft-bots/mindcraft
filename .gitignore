@@ -7,6 +7,8 @@ scratch.js
 bots/**/action-code/**
 bots/**/
 keys.json
+claude.md
+human_goals.md
 services/viaproxy/jars/**
 services/viaproxy/logs/**
 services/viaproxy/plugins/**

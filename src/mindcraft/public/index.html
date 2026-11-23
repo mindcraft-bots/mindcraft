@@ -929,7 +929,7 @@
                 if (p.type === 'float') attrs.push('step="any"');
                 if (p.domain && type === 'number') attrs.push(`min="${p.domain[0]}"`, `max="${p.domain[1]}"`);
                 if (type !== 'checkbox' && !p.optional) attrs.push('required');
-                if (type !== 'checkbox') attrs.push(`placeholder="${esc(p.optional ? `optional${p.default !== undefined ? `, ${p.default}` : ''}` : p.type)}"`);
+                if (type !== 'checkbox') attrs.push(`placeholder="${esc(p.optional ? `optional${p.default !== undefined ? `, ${p.default}` : ''}` : p.type === 'ItemCounts' ? 'oak_log 5, cobblestone 32' : p.type)}"`);
                 const input = type === 'checkbox'
                     ? `<span class="switch"><input type="checkbox" ${attrs.join(' ')} ${p.default === true ? 'checked' : ''}><span></span></span>`
                     : `<input type="${type}" ${attrs.join(' ')}>`;
