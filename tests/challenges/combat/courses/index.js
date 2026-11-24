@@ -256,7 +256,7 @@ export const courses = [
         },
     },
     {
-        name: 'monster_fight_hard', tags: ['melee', 'ranged'], timeout: 420, settle: 2,
+        name: 'monster_fight_hard', tags: ['melee', 'ranged'], timeout: 300, settle: 2,
         about: 'Fifteen monsters on nine platforms seven blocks up, three by three, joined by walkways two wide with no rail. The agent starts on the middle one with a sword, a bow and 64 arrows, a shield, iron armor, food and 32 dirt. On the others, each fenced but for where a walkway meets it: six skeletons, four zombies, two husks, two spiders and a creeper. A fall is six blocks onto stone, and the ways back up are two ladders and a stair to the middle platform, or the dirt',
         size: [39, 14, 39], start: [19, 8, 19], goal: { kill: true },
         kit: [['iron_sword', 1], ['bow', 1], ['arrow', 64], ...IRON_ARMOR, ['shield', 1, 'weapon.offhand'], ['cooked_beef', 16], ['dirt', 32]],

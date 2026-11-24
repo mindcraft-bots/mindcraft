@@ -226,7 +226,7 @@ for (const [i, solution] of solutions.entries()) {
             // each worker prepares its own cell, so all the cells are made ready at the same time
             await cell.prepare();
             workers_running++;
-            await park(cell.rcon, agent, cell, solution.human).catch(() => {}); // out of the fall and into its well
+            await park(cell.rcon, agent, cell).catch(() => {}); // out of the fall and into its well
             waiting.delete(agent);
             if (waiting.size === 0) clearInterval(guard);
             // an agent takes the course it has run least, so each goes through all of them and not one over and
@@ -255,7 +255,7 @@ for (const [i, solution] of solutions.entries()) {
             }
             // nothing left for this agent: take it out of its course and empty the cell, so it is plainly done
             workers_running--;
-            if (!stopping) { await park(cell.rcon, agent, cell, solution.human).catch(() => {}); await cell.clear().catch(() => {}); }
+            if (!stopping) { await park(cell.rcon, agent, cell).catch(() => {}); await cell.clear().catch(() => {}); }
         })());
     }
 }

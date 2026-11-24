@@ -86,14 +86,15 @@ function goalText(course, cell) {
 }
 
 /** Takes an agent out of its course to the well beside it. The water there puts out any fire. */
-export async function park(rcon, agent, cell, human = false) {
+export async function park(rcon, agent, cell) {
     const [lx, ly, lz] = cell.lobby;
     // nothing can hurt it from here until the next run starts
     await rcon.run(`effect give ${agent} minecraft:resistance 60 255 true`);
     await rcon.run(`effect give ${agent} minecraft:fire_resistance 60 0 true`);
-    // a person is spared holding their breath in the well. an agent is not given this: it is cleared with the
-    // other effects before a run, but until then it would change what the agent does in the water
-    if (human) await rcon.run(`effect give ${agent} minecraft:water_breathing 60 0 true`);
+    // nobody holds their breath in the well. An agent whose air runs down there sets off for the nearest air,
+    // which is the corner of the course, and may still be on its way when its run starts. This is cleared with
+    // the other effects before a run
+    await rcon.run(`effect give ${agent} minecraft:water_breathing 60 0 true`);
     await teleport(rcon, agent, `${lx + 0.5} ${ly} ${lz + 0.5}`);
 }
 
@@ -125,7 +126,7 @@ export async function runJob(job) {
 
     // set up: park the agent, rebuild the course, and reset the agent to a known state
     solution.command(agent, 'stop');
-    await park(rcon, agent, cell, human);
+    await park(rcon, agent, cell);
     // a person reads the goal while the course is built
     if (human) await solution.show(agent, course.name, goalText(course, cell), 8);
     const failures = await cell.build(course);

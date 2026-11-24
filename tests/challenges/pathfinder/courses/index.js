@@ -920,7 +920,7 @@ export const courses = [
         },
     },
     {
-        name: 'mine_flooded', tags: ['collect', 'water', 'lava', 'mine', 'cave'], timeout: 360, settle: 20,
+        name: 'mine_flooded', tags: ['collect', 'water', 'lava', 'mine', 'cave'], timeout: 300, settle: 20,
         about: 'Mine all twelve iron ore in a cave that water is already running through: there are only twelve, and each has a face showing. A cascade comes down a hall nine wide, over ten ledges each a block lower than the last, in one sheet from a row of springs along its top, with lava pouring out of the ceiling half way down. Its bottom ledge opens into a room where a spring falls from the roof and lava runs down a wall, and from that room a tunnel one wide, full of water, runs to a dead end. Seven of the ore are in the cascade: three in the faces of its steps behind the falling water, two as a vein up a side wall, one low in the other wall and one in the ceiling. Three are in the room, by the lava, high in the wall between the lava and the spring, and under the water on the floor, and two in the tunnel, half way along and at its end. What is mined drops into moving water',
         size: [36, 23, 26], start: [10, 8, 19], kit: [['iron_pickaxe', 1], ['cobblestone', 32]],
         goal: { item: 'raw_iron', count: 12, command: { name: 'collectBlocks', params: { type: 'iron_ore', num: 12 } } },
