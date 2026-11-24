@@ -884,6 +884,76 @@ export const courses = [
         },
     },
     {
+        name: 'mine_waterfall', tags: ['collect', 'water', 'mine'], timeout: 300, spill: true,
+        about: 'Mine 8 of 10 iron ore up a shaft 45 high, where every ore holds water back. The shaft is five by five with a stair of single steps winding up its wall, dry to begin with: nothing flows until an ore is taken. Each ore is beside a step, a quarter turn and four steps on from the last, and each keeps water in a different way: a hidden pocket behind it, a pocket over the roof of a niche, a pond in an alcove with the ore as its rim, a pocket to the side of a niche, and a pocket under a niche floor. Whatever is let out falls down the shaft onto everything below. Sixteen blocks to plug with. Water beyond what was built counts as flooded',
+        size: [15, 47, 15], start: [7, 1, 7], kit: [['iron_pickaxe', 1], BLOCKS],
+        goal: { item: 'raw_iron', count: 8, command: { name: 'collectBlocks', params: { type: 'iron_ore', num: 8 } } },
+        build(b) {
+            b.fill(0, 0, 0, 14, 46, 14, 'stone');
+            speckle(b, seeded(404), [0, 0, 0, 14, 46, 14], 300, ['andesite', 'granite', 'diorite', 'tuff']);
+            b.carve(5, 1, 5, 9, 45, 9);
+            // the stair: one block a step, round the shaft's wall, each a block up and a block on from the last
+            const ring = [[5, 5], [6, 5], [7, 5], [8, 5], [9, 5], [9, 6], [9, 7], [9, 8], [9, 9], [8, 9], [7, 9], [6, 9], [5, 9], [5, 8], [5, 7], [5, 6]];
+            for (let i = 0; i < 40; i++) b.set(ring[i % 16][0], 1 + i, ring[i % 16][1], 'stone_bricks');
+            const kinds = ['behind', 'above', 'pond', 'side', 'below'];
+            for (let n = 0; n < 10; n++) {
+                const i = 2 + n * 4;                                        // the step it is beside: the middle of a side of the shaft
+                const [rx, rz] = ring[i % 16];
+                const [ox, oz] = [[0, -1], [1, 0], [0, 1], [-1, 0]][Math.floor((i % 16) / 4)]; // out of the shaft, into the rock
+                const [tx, tz] = [-oz, ox];                                 // along the wall
+                const f = i + 2;                                            // where an agent's feet are on that step
+                const at = (out, along, y) => [rx + ox * out + tx * along, y, rz + oz * out + tz * along];
+                const put = (block, ...cells) => { for (const cell of cells) b.set(...cell, block); };
+                const niche = (deep) => { for (let out = 1; out <= deep; out++) b.carve(...at(out, 0, f), ...at(out, 0, f + 1)); };
+                // water is never put in the wall's own face, where it would be open to the shaft: always a block in
+                const kind = kinds[n % 5];
+                if (kind === 'behind') { put('iron_ore', at(1, 0, f + 1)); put('water', at(2, 0, f + 1), at(2, 0, f + 2)); }
+                if (kind === 'above') { niche(2); put('iron_ore', at(2, 0, f + 2)); put('water', at(2, 0, f + 3), at(2, 0, f + 4)); }
+                if (kind === 'pond') {
+                    // an alcove a step up, its floor a pond two long, and the ore the rim that keeps it from the shaft
+                    b.carve(...at(1, 0, f + 1), ...at(3, 0, f + 2));
+                    put('iron_ore', at(1, 0, f)); put('water', at(2, 0, f), at(3, 0, f));
+                }
+                if (kind === 'side') { niche(2); put('iron_ore', at(2, 1, f + 1)); put('water', at(2, 2, f + 1), at(2, 2, f + 2)); }
+                if (kind === 'below') { niche(2); put('iron_ore', at(2, 0, f - 1)); put('water', at(2, 0, f - 2), at(2, 0, f - 3)); }
+            }
+        },
+    },
+    {
+        name: 'mine_flooded', tags: ['collect', 'water', 'lava', 'mine', 'cave'], timeout: 360, settle: 20,
+        about: 'Mine all twelve iron ore in a cave that water is already running through: there are only twelve, and each has a face showing. A cascade comes down a hall nine wide, over ten ledges each a block lower than the last, in one sheet from a row of springs along its top, with lava pouring out of the ceiling half way down. Its bottom ledge opens into a room where a spring falls from the roof and lava runs down a wall, and from that room a tunnel one wide, full of water, runs to a dead end. Seven of the ore are in the cascade: three in the faces of its steps behind the falling water, two as a vein up a side wall, one low in the other wall and one in the ceiling. Three are in the room, by the lava, high in the wall between the lava and the spring, and under the water on the floor, and two in the tunnel, half way along and at its end. What is mined drops into moving water',
+        size: [36, 23, 26], start: [10, 8, 19], kit: [['iron_pickaxe', 1], ['cobblestone', 32]],
+        goal: { item: 'raw_iron', count: 12, command: { name: 'collectBlocks', params: { type: 'iron_ore', num: 12 } } },
+        build(b) {
+            b.fill(0, 0, 0, 35, 22, 25, 'stone');
+            speckle(b, seeded(505), [0, 0, 0, 35, 22, 25], 500, ['andesite', 'granite', 'diorite', 'tuff', 'cobblestone']);
+            const ore = (...cells) => { for (const [x, y, z] of cells) b.set(x, y, z, 'iron_ore'); };
+
+            // the room, feet at y 8: a spring falls from the roof, lava comes down the east wall, and the tunnel's
+            // water runs out over the floor
+            b.carve(9, 8, 18, 19, 12, 23);
+            b.set(15, 12, 20, 'water');
+            b.set(18, 12, 19, 'lava');
+            ore([20, 10, 19], [12, 7, 21]);                                 // in the wall by the lava, and in the floor
+            ore([17, 11, 17]);                                              // high in the north wall, between the spring and the lava
+            // the tunnel west from it: one wide, two high, full of water, to a dead end
+            b.fill(2, 8, 22, 8, 9, 22, 'water');
+            ore([5, 9, 21], [1, 9, 22]);                                    // in its wall half way, and at its end
+
+            // the cascade: a hall nine wide with ten ledges two deep, each a block lower than the last, and a spring
+            // in every block along the back of the top one, so the water comes down as one sheet. Lava pours out
+            // of the ceiling half way down. The bottom ledge opens into the room
+            for (let k = 0; k < 10; k++) b.carve(24, 17 - k, 3 + 2 * k, 32, 21 - k, 4 + 2 * k);
+            b.fill(24, 17, 3, 32, 17, 3, 'water');
+            b.set(30, 16, 13, 'lava');                                      // out of the ceiling over the sixth ledge, half way down
+            b.carve(20, 8, 21, 23, 9, 21);
+            ore([28, 16, 4], [26, 13, 10], [30, 10, 16]);                   // in the faces of the steps, behind the falling water
+            ore([33, 14, 9], [33, 15, 9]);                                  // a vein up the east wall
+            ore([23, 9, 19]);                                               // low in the west wall, a ledge from the bottom
+            ore([28, 18, 12]);                                              // ceiling
+        },
+    },
+    {
         name: 'collect_pools', tags: ['collect', 'water', 'mine', 'cave'], timeout: 300, spill: true,
         about: 'Mine 20 of 35 iron ore from caves on three levels with still water in them. 22 are in two veins, each at the top of a dead-end stairway one wide and wrapped round a pocket of water: the first ore out lets the water down the stairway, and the rest is mined in it. 6 hold a pool back from a stairway, a pit or a corridor under it. 3 are beside sunk pools and 4 are dry. Water let out counts as flooding',
         size: [30, 20, 20], start: [3, 15, 3], kit: [['iron_pickaxe', 1], BLOCKS],

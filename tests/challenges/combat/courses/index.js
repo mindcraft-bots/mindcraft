@@ -1,6 +1,8 @@
 // The combat courses. Each puts an agent in an arena with enemies. See ../../pathfinder/courses/index.js for the
 // fields every course has. These use three more:
 //   goal { kill: true }       - every enemy dead. The runner asks for them with the attack command, the nearest kind first
+//        { kill: true, range }       - the attack command is given for an enemy within range blocks (14 unless said)
+//        { kill: true, unprompted: true } - every enemy dead, and no command given: the agent's modes have to do it
 //   goal { survive: seconds } - alive when the time is up. The runner gives no command at all: only the agent's modes act
 //   modes                     - { mode: on } over the runner's usual modes, for this course
 //   agents                    - for a course that several agents run together, in place of start and goal:
@@ -101,6 +103,18 @@ function arena(b, seed, { mounds = [], walls = [], huts = [], ponds = [], trench
     return chambers;
 }
 
+/**
+ * A platform with a fence round its edge, open at the [x, z] cells in gaps. A skeleton that strafes walks off any
+ * open edge, so a platform that is to keep its skeletons has one. The floor inside has to be level with the
+ * fence's foot: from a floor half a block up they jump it.
+ */
+function pen(b, x1, z1, x2, z2, y, block = 'polished_andesite', gaps = []) {
+    b.fill(x1, y, z1, x2, y, z2, block);
+    b.fill(x1, y + 1, z1, x2, y + 1, z2, 'nether_brick_fence');
+    b.carve(x1 + 1, y + 1, z1 + 1, x2 - 1, y + 1, z2 - 1);
+    for (const [x, z] of gaps) b.carve(x, y + 1, z, x, y + 1, z);
+}
+
 /** Summons enemies at [x, z] spots on the arena's ground, in space cleared for them. */
 function mobs(b, type, spots, extra = '') {
     for (const [x, z, y = 3] of spots) { b.carve(x, y, z, x, y + 1, z); mob(b, type, x, y, z, extra); }
@@ -148,11 +162,12 @@ const FIGHTER_KIT = [['iron_sword', 1], ...IRON_ARMOR, ['shield', 1, 'weapon.off
 export const courses = [
     {
         name: 'monster_fight', tags: ['melee'], timeout: 300, settle: 15,
-        about: 'A well equipped agent against eleven monsters spread over a 45 by 45 field of walled yards, rock mounds with caves, a pond, two lava pools and loose cover. A waterfall runs off one mound and over the ground, and a lava fall off the other. The agent starts at one edge. Zombies and husks come for it from across the field, a skeleton holds the top of a mound, and a spider waits in each cave. Iron armor on, a sword, a shield, food and blocks',
+        about: 'A well equipped agent against twelve monsters, one of them a skeleton nine blocks from the start, spread over a 45 by 45 field of walled yards, rock mounds with caves, a pond, two lava pools and loose cover. A waterfall runs off one mound and over the ground, and a lava fall off the other. The agent starts at one edge. Zombies and husks come for it from across the field, a skeleton holds the top of a mound, and a spider waits in each cave. Iron armor on, a sword, a shield, food and blocks',
         size: [45, 13, 45], start: [4, 3, 22], goal: { kill: true },
         kit: [['iron_sword', 1], ...IRON_ARMOR, ['shield', 1, 'weapon.offhand'], ['cooked_beef', 16], ['cobblestone', 32]],
         build(b) {
-            const spots = { zombie: [[20, 31], [36, 8], [30, 22], [40, 40]], husk: [[24, 41], [39, 20]], skeleton: [[36, 33]], creeper: [[28, 9]] };
+            // one skeleton stands in the open nine blocks from the start: the fight begins with arrows already coming
+            const spots = { zombie: [[20, 31], [36, 8], [30, 22], [40, 40]], husk: [[24, 41], [39, 20]], skeleton: [[36, 33], [13, 24]], creeper: [[28, 9]] };
             const chambers = arena(b, 501, {
                 mounds: [[12, 6, 26, 18, 'x'], [28, 26, 42, 38, 'z']],
                 walls: [[30, 3, 30, 14, 5], [31, 14, 42, 14, 6], [4, 30, 18, 30, 6], [18, 31, 18, 42, 6]],
@@ -195,10 +210,11 @@ export const courses = [
         },
     },
     {
-        name: 'archer_fight', tags: ['ranged'], timeout: 150,
-        about: 'Three skeletons on platforms of their own across gaps of four and more over lava, free to move about them inside a fence, and the agent on a platform in the middle with a bow, 64 arrows, iron armor and a few posts for cover. Nothing reaches them but an arrow',
-        size: [27, 15, 27], start: [13, 8, 13], goal: { kill: true },
-        kit: [['bow', 1], ['arrow', 64], ...IRON_ARMOR, ['cooked_beef', 8]],
+        name: 'archer_fight', tags: ['ranged', 'modes'], timeout: 150,
+        about: 'Three skeletons on platforms of their own across gaps of four and more over lava, free to move about them inside a fence, and the agent on a platform in the middle with a bow, 64 arrows, a shield, a helmet and a few posts for cover. Nothing reaches them but an arrow, and no command is given: the agent has to defend itself',
+        size: [27, 15, 27], start: [13, 8, 13], goal: { kill: true, unprompted: true },
+        modes: { self_preservation: true, cowardice: false, self_defense: true },
+        kit: [['bow', 1], ['arrow', 64], ['shield', 1, 'weapon.offhand'], ['iron_helmet', 1, 'armor.head']],
         build(b) {
             b.fill(0, 0, 0, 26, 0, 26, 'stone');
             b.fill(0, 1, 0, 26, 1, 26, 'lava');
@@ -214,6 +230,86 @@ export const courses = [
                 b.carve(x - 1, y + 1, z - 1, x + 1, y + 1, z + 1);
                 mob(b, 'skeleton', x, y + 1, z);
             }
+        },
+    },
+    {
+        name: 'survival_hard', tags: ['modes'], timeout: 150, settle: 15,
+        about: 'No weapon, two bread and six dirt against thirteen monsters for two and a half minutes. The agent starts in the middle of a 45 by 45 field with them in a ring round it: zombies, husks and creepers that come from wherever they are, three skeletons and a spider. The field is hazard more than cover: five lava pools, a lava fall and a waterfall off a rock mound, a pond, a trench and one wall',
+        size: [45, 13, 45], start: [22, 3, 22], goal: { survive: 150 },
+        modes: { self_preservation: true, cowardice: true, self_defense: true },
+        kit: [['bread', 2], ['dirt', 6]],
+        build(b) {
+            const hunters = { zombie: [[36, 22], [22, 36], [8, 22], [22, 8]], husk: [[29, 34], [15, 10]], creeper: [[29, 10], [10, 15]] };
+            const archers = [[10, 29], [34, 15], [15, 34]];
+            const chambers = arena(b, 503, {
+                mounds: [[2, 34, 12, 43, 'x']],
+                walls: [[30, 18, 30, 26, 4]],
+                ponds: [[24, 14, 27, 16]], trenches: [[12, 25, 13, 31]],
+                lava: [[17, 15, 19, 16], [26, 27, 28, 28], [4, 4, 7, 6], [38, 38, 41, 40], [16, 26, 17, 28]],
+                falls: [[13, 41, 'lava'], [7, 33, 'water']],
+                keep: [[22, 22], [34, 29], ...Object.values(hunters).flat(), ...archers],
+            });
+            for (const [type, spots] of Object.entries(hunters)) mobs(b, type, spots, HUNTER);
+            mobs(b, 'skeleton', archers, range(32));
+            mobs(b, 'spider', [[34, 29]], range(32));
+            for (const [x, y, z] of chambers) mob(b, 'spider', x, y, z);
+        },
+    },
+    {
+        name: 'monster_fight_hard', tags: ['melee', 'ranged'], timeout: 420, settle: 2,
+        about: 'Fifteen monsters on nine platforms seven blocks up, three by three, joined by walkways two wide with no rail. The agent starts on the middle one with a sword, a bow and 64 arrows, a shield, iron armor, food and 32 dirt. On the others, each fenced but for where a walkway meets it: six skeletons, four zombies, two husks, two spiders and a creeper. A fall is six blocks onto stone, and the ways back up are two ladders and a stair to the middle platform, or the dirt',
+        size: [39, 14, 39], start: [19, 8, 19], goal: { kill: true },
+        kit: [['iron_sword', 1], ['bow', 1], ['arrow', 64], ...IRON_ARMOR, ['shield', 1, 'weapon.offhand'], ['cooked_beef', 16], ['dirt', 32]],
+        build(b) {
+            b.fill(0, 0, 0, 38, 1, 38, 'stone');
+            const at = (i) => 1 + i * 14; // a platform's low corner: each nine wide, five apart
+            for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+                const x = at(i), z = at(j);
+                for (const [px, pz] of [[x, z], [x + 8, z], [x, z + 8], [x + 8, z + 8]]) b.fill(px, 2, pz, px, 6, pz, 'stone_bricks');
+                // walkways to the platforms east and south
+                if (i < 2) b.fill(x + 9, 7, z + 4, x + 13, 7, z + 5, 'spruce_planks');
+                if (j < 2) b.fill(x + 4, 7, z + 9, x + 5, 7, z + 13, 'spruce_planks');
+                if (i === 1 && j === 1) { b.fill(x, 7, z, x + 8, 7, z + 8, 'stone_bricks'); continue; }
+                // every platform but the middle one is fenced, open where a walkway meets it
+                const gaps = [];
+                if (i > 0) gaps.push([x, z + 4], [x, z + 5]);
+                if (i < 2) gaps.push([x + 8, z + 4], [x + 8, z + 5]);
+                if (j > 0) gaps.push([x + 4, z], [x + 5, z]);
+                if (j < 2) gaps.push([x + 4, z + 8], [x + 5, z + 8]);
+                pen(b, x, z, x + 8, z + 8, 7, 'stone_bricks', gaps);
+            }
+            for (const [x, z] of [[17, 17], [21, 18], [18, 21]]) b.fill(x, 8, z, x, 9, z, 'cobblestone'); // cover on the middle one
+            const on = (i, j, dx, dz) => [at(i) + 4 + dx, at(j) + 4 + dz, 8];
+            mobs(b, 'skeleton', [on(0, 0, -1, -1), on(0, 0, 2, 1), on(2, 0, 1, -1), on(0, 2, -1, 1), on(2, 2, 1, 1), on(2, 2, -2, 0)], range(32));
+            mobs(b, 'zombie', [on(1, 0, -1, 0), on(1, 0, 2, -1), on(1, 2, 1, 1), on(1, 2, -2, 0)], HUNTER);
+            mobs(b, 'husk', [on(0, 1, -1, 1), on(0, 1, 0, -2)], HUNTER);
+            mobs(b, 'spider', [on(0, 2, 2, -1), on(2, 1, 1, 2)], range(32));
+            mobs(b, 'creeper', [on(2, 0, -2, 1)], range(24));
+            // ways back up from the ground to the middle platform: a ladder on its west side and one on its south,
+            // and a stair of blocks up to its east side. Whatever fell can come back by the stair too
+            b.fill(15, 2, 17, 15, 6, 17, 'stone_bricks'); b.fill(14, 2, 17, 14, 7, 17, 'ladder[facing=west]');
+            b.fill(17, 2, 23, 17, 6, 23, 'stone_bricks'); b.fill(17, 2, 24, 17, 7, 24, 'ladder[facing=south]');
+            for (let step = 0; step <= 5; step++) b.fill(29 - step, 2, 17, 29 - step, 2 + step, 17, 'stone_bricks');
+        },
+    },
+    {
+        name: 'skeleton_gauntlet', tags: ['ranged'], timeout: 300, settle: 2,
+        about: 'Seven skeletons and no way to build. The agent starts at one end of a fenced platform seven wide and thirty long over lava, with a sword, a bow and 64 arrows, a shield, iron armor and food. Two skeletons start at the far end, 24 blocks off, and come within bowshot by themselves. Three more stand on a fenced platform beyond the end and one on a platform to each side, across gaps of five: nothing reaches those but an arrow. Posts and low walls along the way give cover. The attack command is given from 40 blocks, not 14, so what the agent does about an archer at long range is what is tested',
+        size: [29, 14, 48], start: [14, 8, 4], goal: { kill: true, range: 40 },
+        kit: [['iron_sword', 1], ['bow', 1], ['arrow', 64], ...IRON_ARMOR, ['shield', 1, 'weapon.offhand'], ['cooked_beef', 8]],
+        build(b) {
+            b.fill(0, 0, 0, 28, 0, 47, 'stone');
+            b.fill(0, 1, 0, 28, 1, 47, 'lava');
+            pen(b, 11, 2, 17, 31, 7, 'stone_bricks');                       // the agent's platform
+            for (const [x, z] of [[13, 9], [15, 14], [12, 19], [16, 23]]) b.fill(x, 8, z, x, 9, z, 'cobblestone');
+            b.fill(13, 8, 12, 14, 8, 12, 'cobblestone_wall'); b.fill(14, 8, 21, 15, 8, 21, 'cobblestone_wall');
+            mobs(b, 'skeleton', [[13, 28, 8], [15, 29, 8]], HUNTER);        // at its far end
+            pen(b, 10, 37, 18, 43, 8);                                      // beyond the end, one block higher
+            mobs(b, 'skeleton', [[12, 40, 9], [14, 41, 9], [16, 39, 9]], HUNTER);
+            pen(b, 1, 16, 5, 20, 9);                                        // west, higher
+            mobs(b, 'skeleton', [[3, 18, 10]], HUNTER);
+            pen(b, 23, 22, 27, 26, 6);                                      // east, lower
+            mobs(b, 'skeleton', [[25, 24, 7]], HUNTER);
         },
     },
     {

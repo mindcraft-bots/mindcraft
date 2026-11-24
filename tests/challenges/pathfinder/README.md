@@ -53,7 +53,7 @@ clutter (rubble, plants, furniture, cobwebs, ores in the rock), the same every r
 | entities | crowd, monsters |
 | falling blocks, caves | gravel_tunnel, cave, cave_dead_ends |
 | collecting | collect_logs, collect_ore, collect_obsidian (beside lava and water), collect_sand, collect_dam, collect_dam_bare (water let out counts as flooding), collect_seabed (ore under water, shallow to deep), collect_pools (ore round still water on three levels of cave, most of it in veins at the top of dead-end stairways that flood as they are mined: all water let out counts as flooding) |
-| long sessions | mine_session (20 ore from a large block of mixed rock with caves, water and lava, up to 12 minutes) |
+| long sessions | mine_session, mine_waterfall (ore up a dry shaft, each one holding water back: behind it, over it, beside it, under it, or as the rim of a pond), mine_flooded (all twelve ore in a cave that water already runs through: a cascade down ten ledges with lava out of its ceiling, a room with a spring and a lava fall, and a flooded tunnel to a dead end) (20 ore from a large block of mixed rock with caves, water and lava, up to 12 minutes) |
 | mixed | farm_house, mine, ruins, gauntlet |
 
 Raised courses (parkour, thin, scraps_run) have lava over the floor under them (`lavaFloor` in `courses/index.js`).

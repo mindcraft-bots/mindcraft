@@ -177,12 +177,13 @@ export async function runJob(job) {
     if (goal.kill) result.targets = await targetsLeft(rcon, cell, course.size);
     const nextCommand = async () => {
         if (goal.command) return goal.command;
-        if (goal.survive) return null;
+        if (goal.survive || goal.unprompted) return null;
         if (goal.kill) {
             // the attack command only looks close by. an enemy further off is walked toward first, as a model would do
             const target = await nearestTarget(rcon, agent, target_types);
             if (!target) return null;
-            if (target.distance > FIGHT_RANGE) return { name: 'goToCoordinates', params: { x: target.pos[0], y: target.pos[1], z: target.pos[2], closeness: FIGHT_RANGE / 2 } };
+            const fight_range = goal.range ?? FIGHT_RANGE;
+            if (target.distance > fight_range) return { name: 'goToCoordinates', params: { x: target.pos[0], y: target.pos[1], z: target.pos[2], closeness: fight_range / 2 } };
             return { name: 'attack', params: { type: target.type } };
         }
         return { name: 'goToCoordinates', params: { x: goal_pos[0], y: goal_pos[1], z: goal_pos[2], closeness: Math.max(0.5, radius - 1) } };
@@ -199,7 +200,7 @@ export async function runJob(job) {
         running = true;
         if (human) return; // nothing to give, and so nothing to give again
         const command = await nextCommand();
-        if (!command) { running = !!goal.survive; return; }
+        if (!command) { running = !!goal.survive || !!goal.unprompted; return; }
         result.attempts++;
         solution.command(agent, command.name, command.params).then((res) => {
             const report = String(res.error ?? res.result ?? '');
