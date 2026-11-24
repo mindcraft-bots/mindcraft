@@ -94,7 +94,8 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 export class Solution {
     /**
      * @param {string} name - a folder in solutions/, or "base".
-     * @param {object} options - index and slot (to keep ports and names apart), agents (how many), host, port, out_dir.
+     * @param {object} options - index and slot (to keep ports and names apart), agents (how many), host, port, out_dir,
+     *   and modes when the agents are to have other ones than MODES.
      */
     constructor(name, options) {
         this.name = name;
@@ -124,7 +125,7 @@ export class Solution {
         mkdirSync(path.join(out_dir, 'logs'), { recursive: true });
         const profiles = this.agent_names.map(name => {
             const file = path.join(profile_dir, `${name}.json`);
-            writeFileSync(file, JSON.stringify({ name, model: { api: 'mock', params: { rules: [] } }, cooldown: 0, modes: MODES }, null, 2));
+            writeFileSync(file, JSON.stringify({ name, model: { api: 'mock', params: { rules: [] } }, cooldown: 0, modes: this.options.modes ?? MODES }, null, 2));
             return file;
         });
         const settings = {
