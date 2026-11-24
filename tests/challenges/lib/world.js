@@ -92,7 +92,8 @@ export class Cell {
             this.built_size = this.reach;
             await this.clear();
         }
-        await this.rcon.run(`fill ${ax} ${ay} ${az} ${ax + 2} ${ay + 2} ${az + 2} barrier`);
+        // closed on top as well, one block over the head: an agent could jump or build its way out of an open well
+        await this.rcon.run(`fill ${ax} ${ay} ${az} ${ax + 2} ${ay + 3} ${az + 2} barrier`);
         await this.rcon.run(`setblock ${ax + 1} ${ay + 2} ${az + 1} air`);
         await this.rcon.run(`setblock ${ax + 1} ${ay + 1} ${az + 1} water`); // puts out an agent that arrives burning
     }
@@ -100,7 +101,7 @@ export class Cell {
     async release() {
         await this.clear();
         const [ax, ay, az] = this.abs(this.well);
-        await this.rcon.run(`fill ${ax} ${ay} ${az} ${ax + 2} ${ay + 2} ${az + 2} air`);
+        await this.rcon.run(`fill ${ax} ${ay} ${az} ${ax + 2} ${ay + 3} ${az + 2} air`);
     }
 
     /** Lets the cell's chunks go. Done after every cell is released: packed cells share chunks. */

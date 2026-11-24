@@ -226,7 +226,13 @@ export async function runJob(job) {
         polls++;
         const elapsed = (Date.now() - began) / 1000;
         const pos = await position(rcon, agent);
-        if (pos) {
+        if (pos && distance(pos, start_pos) > 150) {
+            // it died and came back to life at the world's own spawn: the game does not use a spawn point that
+            // has water or a block in it, which a course's start may have by then. Back to the start with it
+            await teleport(rcon, agent, `${start_pos.join(' ')} -90 0`);
+            if (!result.note.includes('respawned outside')) result.note = (result.note + ' respawned outside the course, brought back').trim();
+        }
+        else if (pos) {
             last_pos = pos;
             result.trace.push([round1(elapsed), ...pos.map(round1)]);
             if (goal_pos) {
