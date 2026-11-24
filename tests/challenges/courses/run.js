@@ -1,6 +1,6 @@
 // Runs solutions through a suite of challenge courses on a Minecraft server and scores them. No model or API key needed.
 //
-//   node tests/challenges/run.js [--suite pathfinder|combat] --solutions base,mine [--courses a,b] [--tags water,lava] [--repeats 3] [--agents 4]
+//   node tests/challenges/courses/run.js [--suite pathfinder|combat] --solutions base,mine [--courses a,b] [--tags water,lava] [--repeats 3] [--agents 4]
 //
 // See README.md here for the whole workflow.
 
@@ -8,14 +8,15 @@ import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import os from 'os';
-import { Rcon } from './lib/rcon.js';
-import { Cell, voxelize } from './lib/world.js';
-import { Solution, HumanSolution, challenge_root } from './lib/solution.js';
-import { runJob, setupScoreboard, park } from './lib/job.js';
-import { runMatch, matchesOf, agentsPerSolution } from './lib/match.js';
-import { loadSuite, getCourses } from './lib/suite.js';
-import { summarize } from './lib/report.js';
+import { Rcon } from '../lib/rcon.js';
+import { Cell, voxelize } from '../lib/cell.js';
+import { Solution, HumanSolution, challenge_root } from '../lib/solution.js';
+import { runJob, setupScoreboard, park } from '../lib/job.js';
+import { runMatch, matchesOf, agentsPerSolution } from '../lib/match.js';
+import { loadSuite, getCourses } from '../lib/suite.js';
+import { summarize } from '../lib/report.js';
 
 const list = (value) => value ? String(value).split(',').map(s => s.trim()).filter(Boolean) : [];
 const argv = yargs(hideBin(process.argv))
@@ -59,6 +60,36 @@ const solution_names = list(argv.solutions ?? (argv.human ? '' : 'base'));
 // the held-out courses are only loaded when asked for
 const suite = await loadSuite(argv.suite, argv.set);
 const courses = getCourses(list(argv.courses), list(argv.tags), suite.courses);
+// A course may ask for a difficulty and a time of day of its own. The server has one of each at a time, so
+// courses that want different ones are held in runs of their own, one after another: this run starts them
+const wants = (course) => `${argv.difficulty ?? course.difficulty ?? suite.settings.difficulty} ${argv.time ?? course.time ?? suite.settings.time}`;
+const groups = new Map();
+for (const course of courses) groups.set(wants(course), [...(groups.get(wants(course)) ?? []), course.name]);
+if (groups.size > 1) {
+    const { spawnSync } = await import('child_process');
+    const base_name = argv.name ?? new Date().toISOString().replace(/[:T]/g, '-').substring(0, 19);
+    // what was asked for, without the options this sets for each group
+    const mine = ['--courses', '--tags', '--name', '--difficulty', '--time'];
+    const passed = [];
+    const given = process.argv.slice(2);
+    for (let i = 0; i < given.length; i++) {
+        if (mine.includes(given[i])) { i++; continue; }
+        if (mine.some(option => given[i].startsWith(option + '='))) continue;
+        passed.push(given[i]);
+    }
+    console.log(`These courses ask for ${groups.size} different difficulties or times of day, so they are held in ${groups.size} runs.`);
+    let failed = 0;
+    for (const [key, names] of groups) {
+        const [group_difficulty, group_time] = key.split(' ');
+        const name = `${base_name}_${group_difficulty}_${group_time}`;
+        console.log(`\n=== ${group_difficulty}, ${group_time}: ${names.join(', ')} (results/${name}) ===`);
+        const done = spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...passed, '--courses', names.join(','), '--difficulty', group_difficulty, '--time', group_time, '--name', name], { stdio: 'inherit' });
+        if (done.status !== 0) failed++;
+        await new Promise(resolve => setTimeout(resolve, 15000)); // the agents' ports are let go
+    }
+    process.exit(failed ? 1 : 0);
+}
+const [wanted_difficulty, wanted_time] = [...groups.keys()][0]?.split(' ') ?? [suite.settings.difficulty, suite.settings.time];
 // courses one agent runs alone, and courses several run together (see lib/match.js)
 const solo_courses = courses.filter(course => !course.agents);
 const shared_courses = courses.filter(course => course.agents);
@@ -136,8 +167,8 @@ for (const [name, old_name, value] of GAMERULES) {
     const reply = await admin.run(`gamerule ${name} ${set}`);
     if (/^(Unknown|Incorrect)/.test(reply)) await admin.run(`gamerule ${old_name} ${set}`);
 }
-const difficulty = argv.difficulty ?? suite.settings.difficulty;
-const time_of_day = argv.time ?? suite.settings.time;
+const difficulty = wanted_difficulty;
+const time_of_day = wanted_time;
 await admin.run(`time set ${time_of_day}`);
 await admin.run('weather clear');
 await admin.run(`difficulty ${difficulty}`);
@@ -147,6 +178,7 @@ const darkSight = (give) => admin.run(give ? 'effect give @a minecraft:night_vis
 if (argv['night-vision']) await darkSight(true);
 await setupScoreboard(admin);
 
+if (!suite.settings.evaluated) console.log(`The ${suite.name} suite is for isolating and fixing problems. Its courses are no part of any evaluation.`);
 console.log(`Suite ${suite.name}: ${solo_courses.length} courses x ${argv.repeats} repeats x ${solution_names.length} solutions = ${solo_courses.length * argv.repeats * solution_names.length} runs` +
     (shared_courses.length ? `, and ${shared_courses.length} courses that agents run together` : ''));
 console.log(`${agents_each} agents per solution, ${agents_each * solution_names.length} bots in all (limit ${max_bots})${argv.human ? `, and ${argv.human} as "human"` : ''}`);

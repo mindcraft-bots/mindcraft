@@ -60,5 +60,5 @@ if (from !== 'base') {
         .map(step => `- ${step.name}: forked ${step.created ?? 'at an unknown date'}, repository at ${short(step.repo_commit)}`).join('\n');
 }
 writeFileSync(path.join(target, 'SOLUTION.md'), `# ${name}\n\n${came_from}\n\n## What this changes\n\n(describe the idea and list the files changed)\n`);
-console.log(`Created ${target}\nRun it with: node tests/challenges/run.js --solutions base,${name}`);
+console.log(`Created ${target}\nRun it with: node tests/challenges/courses/run.js --solutions base,${name}`);
 if (from !== 'base') console.log(`See what it changes from ${from} with: node tests/challenges/diff.js ${name} --against parent`);

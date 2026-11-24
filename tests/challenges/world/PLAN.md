@@ -160,9 +160,17 @@ reports. `evaluate.js` can take its score in beside the others once the scoring 
 - **Settled 2026-11-24, the spot**: x -19, z -93 on the first seed (a forest, with water, trees and cave
   systems near; the human's pick). **Start area**: 128 by 128 blocks centred on it, so x -83 to 45 and z -157
   to -29. Bots may leave it.
-- Obsidian: it is rare as a natural block near the surface. Do obsidian bots get a water bucket to make it
-  from lava, or must they find it?
-- A longer time limit for diamonds and obsidian, or 10 minutes for all.
-- How many bots per target in a standard run, and which difficulty is the standard.
+- **Settled 2026-11-24, the standard run**: 40 bots in the 128-block area (7 each on logs, sand, coal and iron,
+  6 each on diamonds and obsidian), 10 minutes, hard, time `split`. A 256-block area was tried with 30 bots and
+  dropped: it loaded the server more (32 ms a tick against 22) and moved every start.
+- **Settled, obsidian**: no bucket. The human put water sources by the lava below the spot, so there is
+  obsidian in the template at about y -24. No solution reaches it yet.
+- **Settled, the wait**: 5 seconds after a round that brings nothing, always. A wait that grew to 60 seconds
+  was tried first and only hid behaviour.
+- A longer time limit for diamonds and obsidian, or 10 minutes for all. Diamonds turned out reachable in 10.
+- More monsters on the surface: there are hundreds in the loaded world, nearly all in caves. A whole run at
+  midnight (`--time midnight`) or a longer night half would bring more above ground.
+- A second seed, saved and kept unseen.
+- A score.
 - Whether bots of one run should hear each other. With the mock driver they do not talk, so it does not
   matter until a real model drives them.

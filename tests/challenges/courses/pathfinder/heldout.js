@@ -4,7 +4,7 @@
 //
 // They use the same fields and helpers as the main courses, see index.js.
 
-import { seeded } from '../../lib/world.js';
+import { seeded } from '../../lib/cell.js';
 import { room, PICK, AXE, SHOVEL, BLOCKS, FLOOR_JUNK, GROUND_PLANTS, clutter, carveCave, cavePath, messUpCave, CAVE_SIZE, CAVE_START } from './index.js';
 
 export const heldout = [

@@ -1,4 +1,4 @@
-// The combat courses. Each puts an agent in an arena with enemies. See ../../pathfinder/courses/index.js for the
+// The combat courses. Each puts an agent in an arena with enemies. See ../../courses/pathfinder/index.js for the
 // fields every course has. These use three more:
 //   goal { kill: true }       - every enemy dead. The runner asks for them with the attack command, the nearest kind first
 //        { kill: true, range }       - the attack command is given for an enemy within range blocks (14 unless said)
@@ -14,7 +14,8 @@
 // Enemies are summoned with mob(): tagged ch_target so the runner can count them, kept from despawning, and
 // unable to move until the run begins. The suite runs at midnight, but a run can be held at noon (--time), so the kinds that burn wear a button.
 
-import { seeded } from '../../lib/world.js';
+import { seeded } from '../../lib/cell.js';
+import { IRON_ARMOR, mob, mobs, pen, range, HUNTER, LURKER } from '../../lib/parts.js';
 
 export const settings = {
     title: 'combat challenge',
@@ -23,25 +24,6 @@ export const settings = {
     mob_griefing: true, // a creeper breaks what it blows up, a shelter included
     fatal: true, // dying ends the run as failed
 };
-
-const BURNS = ['zombie', 'skeleton', 'stray', 'drowned', 'bogged', 'zombie_villager'];
-const HELD = { skeleton: 'bow', stray: 'bow', bogged: 'bow', drowned: 'trident', vindicator: 'iron_axe', pillager: 'crossbow', wither_skeleton: 'stone_sword' };
-const IRON_ARMOR = [['iron_helmet', 1, 'armor.head'], ['iron_chestplate', 1, 'armor.chest'], ['iron_leggings', 1, 'armor.legs'], ['iron_boots', 1, 'armor.feet']];
-
-/** Summons an enemy the runner counts. extra is more NBT, like 'attributes:[...]'. */
-function mob(b, type, x, y, z, extra = '') {
-    const parts = ['Tags:["ch_target"]', 'PersistenceRequired:1b', 'NoAI:1b'];
-    // a summon with NBT gets none of the gear a natural spawn has, so what a kind fights with is given here
-    const gear = { ...(HELD[type] ? { mainhand: HELD[type] } : {}), ...(BURNS.includes(type) ? { head: 'stone_button' } : {}) };
-    const slots = Object.entries(gear).map(([slot, item]) => `${slot}:{id:"minecraft:${item}",count:1}`);
-    if (slots.length) parts.push(`equipment:{${slots.join(',')}}`);
-    if (extra) parts.push(extra);
-    b.summon(type, x, y, z, `{${parts.join(',')}}`);
-}
-
-/** follow_range for an enemy: far for one that comes from across the arena, near for one that waits to be found. */
-const range = (blocks) => `attributes:[{id:"minecraft:follow_range",base:${blocks}.0}]`;
-const HUNTER = range(64), LURKER = range(14);
 
 /**
  * The ground of the two big arenas, 45 by 45 with agents standing at y 3, and what breaks it up:
@@ -101,23 +83,6 @@ function arena(b, seed, { mounds = [], walls = [], huts = [], ponds = [], trench
     // last, so nothing is put where they come down
     for (const [x, z, fluid] of falls) { b.carve(x, 3, z, x, 7, z); b.set(x, 7, z, fluid); }
     return chambers;
-}
-
-/**
- * A platform with a fence round its edge, open at the [x, z] cells in gaps. A skeleton that strafes walks off any
- * open edge, so a platform that is to keep its skeletons has one. The floor inside has to be level with the
- * fence's foot: from a floor half a block up they jump it.
- */
-function pen(b, x1, z1, x2, z2, y, block = 'polished_andesite', gaps = []) {
-    b.fill(x1, y, z1, x2, y, z2, block);
-    b.fill(x1, y + 1, z1, x2, y + 1, z2, 'nether_brick_fence');
-    b.carve(x1 + 1, y + 1, z1 + 1, x2 - 1, y + 1, z2 - 1);
-    for (const [x, z] of gaps) b.carve(x, y + 1, z, x, y + 1, z);
-}
-
-/** Summons enemies at [x, z] spots on the arena's ground, in space cleared for them. */
-function mobs(b, type, spots, extra = '') {
-    for (const [x, z, y = 3] of spots) { b.carve(x, y, z, x, y + 1, z); mob(b, type, x, y, z, extra); }
 }
 
 /**

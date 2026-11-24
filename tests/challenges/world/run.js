@@ -16,10 +16,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { Solution, challenge_root, solutionHash, solutionDir } from '../lib/solution.js';
 import { setupScoreboard } from '../lib/job.js';
-import { WorldServer } from './lib/server.js';
-import { TARGETS, target, kitFor, startPoint } from './lib/targets.js';
-import { placeBot, runBot, deathCauses } from './lib/driver.js';
-import { summarize } from './lib/report.js';
+import { WorldServer } from '../lib/world_server.js';
+import { TARGETS, target, kitFor, startPoint } from '../lib/world_targets.js';
+import { placeBot, runBot, deathCauses } from '../lib/world_driver.js';
+import { summarize } from '../lib/world_report.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -274,7 +274,7 @@ writeFileSync(path.join(out_dir, 'results.json'), JSON.stringify({
     args: { world, seed: world_info.seed, bots: Object.fromEntries(wanted), minutes: argv.minutes, difficulty: argv.difficulty, time: argv.time, reset: argv.reset, repeats, parallel },
     runs, results: slim,
 }, null, 1));
-const summary = summarize(rows, solution_names, target_names, `World run: ${world}`) +
+const summary = summarize(rows, solution_names, target_names, `World run: ${world}`, { world_info, minutes: argv.minutes }) +
     `\nWorld "${world}", seed ${world_info.seed}. ${argv.minutes} minutes, difficulty ${argv.difficulty}, time ${argv.time}.` +
     `${repeats > 1 ? ` ${repeats} runs of each solution, their bots counted together.` : ''}${parallel > 1 ? ` ${parallel} worlds at once.` : ''}\n` +
     (argv.reset ? '' : 'The world was NOT put back before the run (--no-reset): not a measurement.\n') +

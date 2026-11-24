@@ -15,6 +15,17 @@ node tests/challenges/world/run.js --solutions my_idea --repeats 4 --parallel 4
 node tests/challenges/world/run.js --solutions my_idea --minutes 5 --time midnight --difficulty normal
 ```
 
+**The standard run**, for results that can be set beside each other: 40 bots in the `forest` world, 10 minutes,
+hard, time `split`, each solution alone in the world:
+
+```
+node tests/challenges/world/run.js --solutions base,my_idea --bots logs=7,sand=7,coal=7,iron=7,diamonds=6,obsidian=6
+```
+
+About 13 minutes a solution. Close Minecraft and other servers first: 40 bots fill this machine's processor,
+and a run on a busy machine collects less. One run is one sample: the same code run twice differs by a few
+deaths and a good deal per bot, so use `--repeats 2` or more before calling one solution better than another.
+
 - `--repeats N`: runs of each solution. The bots of every run are the same ones: same starts, same kits. Their
   results are counted together, and how far two runs of the same code land apart is the noise.
 - `--parallel N`: how many worlds run at once. See "Several worlds at once".
@@ -86,7 +97,25 @@ All of it comes from the Minecraft server, not from the agent.
   travelled, lowest depth, requests that paid, searches, agent process restarts.
 - The load on the machine and the server during the run.
 
-There is no single score yet. See `PLAN.md`.
+## The score
+
+Each target gets a score from 0 to 100, from that target's bots alone, and the solution's score is their mean,
+weighted by each target's `weight` in `targets.json` (logs and sand 1, coal and iron 2, diamonds and obsidian 3).
+
+- **Collecting, up to 60 points**: `per bot / (per bot + par)`. Nothing collected is 0, par is half, and more
+  always counts for more, by less and less. Par is what a decent run collects per bot in 10 minutes. It is
+  fixed for each world in `worlds.json` (`par`), so a run is scored by itself, with no reference run beside it.
+- **Staying alive, up to 40 points**: `1 / (1 + deaths per bot)`. No deaths is all of it, one death a bot half.
+
+The parts are added, so a target nobody collects still tells apart those who died for it and those who did
+not, and a bot that hides and never dies gets at most 40.
+
+**The range beside a score** holds nine in ten of the scores got by drawing the run's bots again, target by
+target. It shows how much the score hangs on single bots. Where two solutions' ranges overlap, the run does not
+tell them apart: run more (`--repeats`). The same code run twice in 20-bot worlds scored 51 and 47.
+
+`node tests/challenges/world/report.js <run>` scores a finished run again from its stored results, with the
+par and weights as they are now. Only runs of the same world, start area, length and bots compare.
 
 ## Adding a target
 

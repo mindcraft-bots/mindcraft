@@ -15,7 +15,7 @@ import { hideBin } from 'yargs/helpers';
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { WorldServer, pregenerate } from './lib/server.js';
+import { WorldServer, pregenerate } from '../lib/world_server.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const worlds_file = path.join(here, 'worlds.json');

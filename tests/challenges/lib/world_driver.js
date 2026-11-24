@@ -7,7 +7,7 @@
 //
 // Everything measured comes from the Minecraft server, not from the agent.
 
-import { position, score, teleport } from '../../lib/job.js';
+import { position, score, teleport } from './job.js';
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const round1 = (value) => Math.round(value * 10) / 10;

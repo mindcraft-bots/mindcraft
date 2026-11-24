@@ -1,7 +1,7 @@
 // Runs one agent through one course and measures how it went. Everything measured comes from the Minecraft
 // server over RCON, not from the agent, so a solution can't change how it is scored.
 
-import { voxelize } from './world.js';
+import { voxelize } from './cell.js';
 import { MODES } from './solution.js';
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));

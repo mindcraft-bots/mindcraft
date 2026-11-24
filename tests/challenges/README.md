@@ -1,12 +1,13 @@
 # Challenges
 
 Suites of small courses that agents find hard, and a runner that scores copies of the agent framework on them.
-A suite is a folder here with courses in it:
+A suite is a folder in `courses/` with courses in it:
 
 | suite | what it tests | its README |
 | --- | --- | --- |
-| `pathfinder` | getting around in survival: towering, tunneling, jumping, doors, ladders, water, lava, collecting | [pathfinder/README.md](pathfinder/README.md) |
-| `combat` | fighting and staying alive: a melee fight, living through an attack on modes alone, a fight with a bow, and agents against each other | [combat/README.md](combat/README.md) |
+| `pathfinder` | getting around in survival: towering, tunneling, jumping, doors, ladders, water, lava, collecting | [courses/pathfinder/README.md](courses/pathfinder/README.md) |
+| `combat` | fighting and staying alive: a melee fight, living through an attack on modes alone, a fight with a bow, and agents against each other | [courses/combat/README.md](courses/combat/README.md) |
+| `lab` | whatever its courses were written for: each isolates one problem somebody was working on. **Never part of an evaluation** | [courses/lab/README.md](courses/lab/README.md) |
 
 No language model is involved. Agents run with the scripted mock model and the runner gives them commands directly,
 so runs are free, fast and many can run at once. What is tested is everything under the command: the pathfinder,
@@ -15,20 +16,51 @@ the skills in `src/agent/library/skills.js` and the modes in `src/agent/modes.js
 Everything here but the courses is shared: the runner, the tools, and the solutions. Any solution can be run on
 any suite.
 
+Beside the course suites there is the **world suite**, which has no courses: it puts bots in a real survival
+world and counts what they collect and how often they die. The courses isolate one behaviour each and say why
+a bot failed; the world shows how it does when everything happens at once, and is much harder to fit a solution
+to. It has its own runner and its own server. See [world/README.md](world/README.md).
+
+```
+node tests/challenges/world/run.js --solutions base,my_idea --bots logs=7,sand=7,coal=7,iron=7,diamonds=6,obsidian=6
+```
+
+`evaluate.js` does not run the world suite. It has a score of its own.
+
+## Where things are
+
+```
+tests/challenges/
+  courses/        the course suites and what runs them
+    run.js  evaluate.js  preview.js
+    pathfinder/   index.js, heldout.js
+    combat/       index.js
+    lab/          saved/ and experimental/, a file to a course. Never evaluated
+  world/          the world suite: run.js, template.js, report.js, targets.json, worlds.json
+  lib/            every module, for all of the above. The only lib folder
+  fork.js diff.js making a solution, and seeing what it changed
+  solutions/      copies of the agent framework that candidates are developed in (not in git)
+  results/        what runs produce (not in git)
+```
+
+In `lib/`, the files that begin with `world_` belong to the world suite, `solution.js` and `rcon.js` are used
+by everything, and the rest belong to the courses: `suite.js` loads them, `cell.js` builds them, `job.js` and
+`match.js` run an agent through them, `report.js` sums up, and `parts.js` is what courses are built from.
+
 ## Quick start
 
 A Paper server must be running with RCON on. The defaults are the Paper test server: port 25566, RCON 25576,
 password `testpass`. From the repository root:
 
 ```
-node tests/challenges/run.js                                  # the repository's own code, all pathfinder courses
-node tests/challenges/run.js --suite combat --solutions base,my_idea
+node tests/challenges/courses/run.js                                  # the repository's own code, all pathfinder courses
+node tests/challenges/courses/run.js --suite combat --solutions base,my_idea
 node tests/challenges/fork.js my_idea                         # copy the framework to solutions/my_idea
-node tests/challenges/run.js --solutions base,my_idea         # compare them
-node tests/challenges/run.js --solutions my_idea --courses parkour,thin --repeats 3
-node tests/challenges/run.js --solutions base,my_idea --tags water,lava
-node tests/challenges/preview.js farm_house                   # print a course as text, no server needed
-node tests/challenges/evaluate.js --solutions base,my_idea    # every suite, and one score for each solution
+node tests/challenges/courses/run.js --solutions base,my_idea         # compare them
+node tests/challenges/courses/run.js --solutions my_idea --courses parkour,thin --repeats 3
+node tests/challenges/courses/run.js --solutions base,my_idea --tags water,lava
+node tests/challenges/courses/preview.js farm_house                   # print a course as text, no server needed
+node tests/challenges/courses/evaluate.js --solutions base,my_idea    # every suite, and one score for each solution
 ```
 
 ## One score over every suite
@@ -58,7 +90,7 @@ summary says so.
 
 ## Difficulty, time of day and seeing in the dark
 
-A suite says what difficulty and time of day its runs are held at (`settings` in its `courses/index.js`):
+A suite says what difficulty and time of day its runs are held at (`settings` in its `index.js`):
 pathfinder on easy at noon, combat on normal at midnight. `--difficulty` and `--time` change either for one run,
 and `evaluate.js --difficulty` for every suite. Difficulty matters on pathfinder courses too: it decides how
 much a fall, a fire or a mob hurts, and whether hunger can kill. Scores from different difficulties are not for
@@ -75,8 +107,8 @@ at all. `--no-night-vision` leaves it off.
 ## Running the courses as a person
 
 ```
-node tests/challenges/run.js --human Steve --courses doors,parkour --repeats 1
-node tests/challenges/run.js --human Steve --solutions base,my_idea     # beside agents, each in a cell of their own
+node tests/challenges/courses/run.js --human Steve --courses doors,parkour --repeats 1
+node tests/challenges/courses/run.js --human Steve --solutions base,my_idea     # beside agents, each in a cell of their own
 ```
 
 `--human` puts a player who is on the server through the courses as a solution named `human`, with one agent:
@@ -202,7 +234,7 @@ Every course is sealed in a shell of barrier blocks built just outside its box, 
 can't be broken in survival and are invisible, so a course looks the same and can be watched from anywhere.
 An agent can't leave its course, fall out of it, or get round an obstacle by going outside. Inside the box a course decides what can be dug: where a course wants to
 force a route it uses barrier blocks itself, for walls, ceilings and where it matters the floor too (see `gauntlet`,
-and the `room` helper in `courses/index.js`). Use them freely for that when writing courses, and never bedrock or
+and the `room` helper in `lib/parts.js`). Use them freely for that when writing courses, and never bedrock or
 a visible wall that is only there to hold the agent in.
 
 Things that make results noisy: 16 agents pathfinding at once share the CPU, and the pathfinder's search has
@@ -226,8 +258,13 @@ where one side works together toward a goal, with nobody against it, needs a new
 
 ## Adding a suite
 
-Make a folder here with `courses/index.js` exporting `courses`, and optionally `courses/heldout.js` exporting
-`heldout`. `courses/index.js` may also export `settings` for the whole suite (difficulty, whether dying ends a
-run, a title): see `lib/suite.js`. The fields of a course are described at the top of
-`pathfinder/courses/index.js`, and the ones fights add at the top of `combat/courses/index.js`. A new kind of goal
+To add a course while working on a problem, do not add a suite: write it in the lab
+([courses/lab/README.md](courses/lab/README.md)).
+
+Make a folder in `courses/` with an `index.js` exporting `courses`, and optionally a `heldout.js` exporting
+`heldout`. `index.js` may also export `settings` for the whole suite (difficulty, whether dying ends a
+run, a title): see `lib/suite.js`. A course can also be a file of its own in the suite, with the course as its
+default export and the file's name as its name; a suite of only such files keeps its settings in `suite.js`
+in its folder. What courses share for building (kits, rooms, clutter, enemies) is in `lib/parts.js`. The fields of a course are described at the top of
+`courses/pathfinder/index.js`, and the ones fights add at the top of `courses/combat/index.js`. A new kind of goal
 needs three things in `lib/job.js`: when it is reached, what command pursues it, and how it is scored.

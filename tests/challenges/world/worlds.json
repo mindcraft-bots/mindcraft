@@ -7,6 +7,14 @@
         ],
         "area": 128,
         "generated_radius": 384,
-        "saved": "2026-11-24"
+        "saved": "2026-11-24",
+        "par": {
+            "logs": 90,
+            "sand": 30,
+            "coal": 75,
+            "iron": 40,
+            "diamonds": 25,
+            "obsidian": 10
+        }
     }
 }

@@ -1,15 +1,15 @@
 // Prints a course layer by layer as text, to check its design without a server.
 //
-//   node tests/challenges/preview.js <course> [from_y] [to_y]
+//   node tests/challenges/courses/preview.js <course> [from_y] [to_y]
 //
 // S is the start, G the goal, both at the height of the agent's feet. Other blocks show by their first letter,
 // with ~ for water, ! for lava and # for stone.
 
-import { voxelize } from './lib/world.js';
-import { loadSuite, suiteNames } from './lib/suite.js';
+import { voxelize } from '../lib/cell.js';
+import { loadSuite, suiteNames } from '../lib/suite.js';
 
 const [name, from_y, to_y] = process.argv.slice(2);
-if (!name) { console.error('usage: node tests/challenges/preview.js <course> [from_y] [to_y]'); process.exit(1); }
+if (!name) { console.error('usage: node tests/challenges/courses/preview.js <course> [from_y] [to_y]'); process.exit(1); }
 // the course is looked for in every suite, held-out courses too
 const all = [];
 for (const suite of suiteNames()) all.push(...(await loadSuite(suite, 'all')).courses);

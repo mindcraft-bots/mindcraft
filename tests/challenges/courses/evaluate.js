@@ -1,13 +1,13 @@
 // Scores solutions on every suite and gives each one number: the mean of its scores on the suites, each suite
 // counting the same however many courses it has.
 //
-//   node tests/challenges/evaluate.js --solutions base,my_idea [--repeats 3] [--bots 40] [--name results_folder]
-//   node tests/challenges/evaluate.js --solutions my_idea --suites pathfinder
-//   node tests/challenges/evaluate.js --solutions my_idea --repeats 2 --repeats-for combat=5
+//   node tests/challenges/courses/evaluate.js --solutions base,my_idea [--repeats 3] [--bots 40] [--name results_folder]
+//   node tests/challenges/courses/evaluate.js --solutions my_idea --suites pathfinder
+//   node tests/challenges/courses/evaluate.js --solutions my_idea --repeats 2 --repeats-for combat=5
 //
 // --repeats is for every suite but the ones --repeats-for names. Combat gets 10 unless told otherwise: it has
 // only three courses and counts for half the score, so 3 runs of each would leave it to luck.
-//   node tests/challenges/evaluate.js --name results_folder --report      # write the table again from finished runs
+//   node tests/challenges/courses/evaluate.js --name results_folder --report      # write the table again from finished runs
 //
 // The suites run one after another, each as an ordinary run.js run, with all the solutions side by side so they
 // share the server's load. Each suite has its own server, since suites set the difficulty and game rules they
@@ -27,8 +27,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
-import { challenge_root, readOrigin } from './lib/solution.js';
-import { suiteNames } from './lib/suite.js';
+import { challenge_root, readOrigin } from '../lib/solution.js';
+import { suiteNames, loadSuite } from '../lib/suite.js';
 
 const argv = yargs(hideBin(process.argv))
     .option('solutions', { type: 'string', describe: 'Solutions to score, by folder name in solutions/. "base" is the repository itself, and the default unless --human is given' })
@@ -60,7 +60,13 @@ for (const entry of argv['repeats-for'].flatMap(e => e.split(','))) {
 }
 const repeatsOf = (suite) => REPEATS[suite] ?? argv.repeats;
 const list = (value) => value ? String(value).split(',').map(s => s.trim()).filter(Boolean) : [];
-const suites = list(argv.suites).length ? list(argv.suites) : suiteNames();
+// a suite that says it is not evaluated (the lab) is never scored, named or not: its courses are written by the
+// same agents whose solutions are scored here
+const evaluated = [];
+for (const suite of suiteNames()) if ((await loadSuite(suite)).settings.evaluated) evaluated.push(suite);
+const barred = list(argv.suites).filter(suite => suiteNames().includes(suite) && !evaluated.includes(suite));
+if (barred.length) throw new Error(`${barred.join(', ')} is no part of the evaluation and can not be scored here. Run it with run.js --suite ${barred[0]}.`);
+const suites = list(argv.suites).length ? list(argv.suites) : evaluated;
 const solutions = list(argv.solutions ?? (argv.human ? '' : 'base'));
 const name = argv.name ?? 'eval-' + new Date().toISOString().replace(/[:T]/g, '-').substring(0, 19);
 const out_dir = path.join(challenge_root, 'results', name);

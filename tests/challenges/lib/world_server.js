@@ -5,8 +5,8 @@ import { spawn } from 'child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync } from 'fs';
 import net from 'net';
 import path from 'path';
-import { Rcon } from '../../lib/rcon.js';
-import { repo_root } from '../../lib/solution.js';
+import { Rcon } from './rcon.js';
+import { repo_root } from './solution.js';
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 

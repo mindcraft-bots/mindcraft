@@ -4,7 +4,7 @@
 //   name, tags        - tags group courses, like "water" or "mixed"
 //   about             - one line on what it tests
 //   size [x, y, z]    - the box it is built in. Everything it builds must be inside, in local coordinates from 0
-//   build(b)          - builds it with a Builder (lib/world.js). The box is empty air before
+//   build(b)          - builds it with a Builder (lib/cell.js). The box is empty air before
 //   start [x, y, z]   - the block the agent's feet start in
 //   goal              - { reach: [x, y, z], radius } to get within radius of a block (default 2),
 //                       or { item, count, command: { name, params } } to end up holding items
@@ -22,62 +22,11 @@
 //
 // y=0 is usually solid ground, so agents stand at y=1. Keep fluids from reaching the edge of the box.
 
-import { seeded } from '../../lib/world.js';
+import { seeded } from '../../lib/cell.js';
 
-export const PICK = ['stone_pickaxe', 1];
-export const AXE = ['stone_axe', 1];
-export const SHOVEL = ['stone_shovel', 1];
-
-/**
- * Lava over the whole floor under a raised course. Without it an agent that finds no way along the course walks
- * along the floor to the spot under the goal, which looks like progress. With it a fall is a death, and the agent
- * starts again from the start. Random ticks are off in a run, so the lava sets nothing on fire.
- */
-function lavaFloor(b, [sx, , sz]) {
-    b.fill(0, 0, 0, sx - 1, 0, sz - 1, 'stone');
-    b.fill(0, 1, 0, sx - 1, 1, sz - 1, 'lava');
-}
-
-/**
- * A sealed room from 0,0,0 to the corner given: walls and ceiling of barrier blocks, which can't be broken and
- * can't be seen, and a floor to stand on. With floor null the floor is barrier too, for rooms an agent must not dig under.
- */
-export function room(b, x2, y2, z2, floor = 'stone') {
-    b.fill(0, 0, 0, x2, y2, z2, 'barrier', 'hollow');
-    if (floor) b.fill(0, 0, 0, x2, 0, z2, floor);
-}
-
-export const BLOCKS = ['cobblestone', 16];
-export const FLOOR_JUNK = ['cobblestone', 'mossy_cobblestone', 'stone_slab', 'andesite', 'gravel', 'oak_log', 'cobblestone_wall', 'oak_fence',
-    'hay_block', 'barrel', 'composter', 'white_carpet', 'oak_pressure_plate', 'cobweb', 'oak_leaves[persistent=true]', 'coarse_dirt'];
-export const GROUND_PLANTS = ['short_grass', 'dandelion', 'poppy', 'fern', 'oak_sapling', 'sweet_berry_bush[age=1]'];
-const ROCK_MIX = ['gravel', 'dirt', 'andesite', 'granite', 'coal_ore', 'iron_ore', 'cobblestone', 'tuff'];
-
-/** Scatters loose blocks on a floor, where there is air. keep lists [x, z] spots to leave clear around. */
-export function clutter(b, rng, [x1, z1, x2, z2], y, count, junk = FLOOR_JUNK, keep = []) {
-    for (let i = 0; i < count; i++) {
-        const x = rng.int(x1, x2), z = rng.int(z1, z2);
-        if (keep.some(([kx, kz]) => Math.abs(kx - x) <= 1 && Math.abs(kz - z) <= 1)) continue;
-        b.fill(x, y, z, x, y, z, rng.pick(junk), 'replace air');
-    }
-}
-
-/** Swaps single blocks inside solid rock for other materials, so digging meets gravel, dirt and ores. */
-export function speckle(b, rng, [x1, y1, z1, x2, y2, z2], count, mix = ROCK_MIX, replace = 'stone') {
-    for (let i = 0; i < count; i++) {
-        const x = rng.int(x1, x2), y = rng.int(y1, y2), z = rng.int(z1, z2);
-        b.fill(x, y, z, Math.min(x2, x + rng.int(0, 1)), y, Math.min(z2, z + rng.int(0, 1)), rng.pick(mix), `replace ${replace}`);
-    }
-}
-
-/** Bumps and mounds on flat ground, one or two blocks high. */
-export function rough(b, rng, [x1, z1, x2, z2], y, count, block = 'dirt', keep = []) {
-    for (let i = 0; i < count; i++) {
-        const x = rng.int(x1, x2), z = rng.int(z1, z2);
-        if (keep.some(([kx, kz]) => Math.abs(kx - x) <= 2 && Math.abs(kz - z) <= 2)) continue;
-        b.fill(x, y, z, Math.min(x2, x + rng.int(0, 2)), y + (rng() < 0.3 ? 1 : 0), Math.min(z2, z + rng.int(0, 1)), block, 'replace air');
-    }
-}
+import { PICK, AXE, SHOVEL, BLOCKS, FLOOR_JUNK, GROUND_PLANTS, lavaFloor, room, clutter, speckle, rough } from '../../lib/parts.js';
+// the held-out courses take these from here
+export { PICK, AXE, SHOVEL, BLOCKS, FLOOR_JUNK, GROUND_PLANTS, room, clutter };
 
 /** A cave carved as a chain of overlapping boxes from one end of solid stone to the other. Returns where it ends. */
 export function carveCave(b, seed, size, from, steps = 16) {

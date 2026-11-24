@@ -4,7 +4,7 @@ Courses that put an agent in an arena with enemies. How to run it, and how solut
 [../README.md](../README.md):
 
 ```
-node tests/challenges/run.js --suite combat --solutions base,my_idea --repeats 4
+node tests/challenges/courses/run.js --suite combat --solutions base,my_idea --repeats 4
 ```
 
 Mobs can't be seeded, so one run says little. Use more repeats than the pathfinder suite needs.
@@ -34,13 +34,14 @@ time). See `scoreFight` in `../lib/job.js`.
 
 ## How the suite runs
 
-- Normal difficulty, and creepers hurt the agent but not the arena.
+- Normal difficulty. Creepers break blocks, as in play: a shelter of dirt is blown open. (Until 2026-11-24 they
+  did not, and results on `survival_hard` and `monster_fight_hard` from before then are not comparable.)
 - Arenas are open to the sky at noon so they can be watched. The kinds of monster that burn wear a button on their heads.
 - Spiders are only hostile in the dark, so they are put in the chambers of the caves, which are deep enough to be
   dark at noon. One that follows an agent out loses interest after a few seconds in daylight.
 - An enemy summoned with `HUNTER` sees the agent from anywhere in the arena, one with `LURKER` from 14 blocks.
 - Enemies are summoned unable to move and let go the moment the run begins. The runner counts them by their tag
-  (`ch_target`), so use `mob()` in `courses/index.js` for every enemy. It also gives each kind what it fights with:
+  (`ch_target`), so use `mob()` from `lib/parts.js` for every enemy. It also gives each kind what it fights with:
   a mob summoned with data of its own gets none of its usual gear, so a skeleton would have no bow.
 - A kit entry with a slot, like `['iron_helmet', 1, 'armor.head']`, is worn.
 

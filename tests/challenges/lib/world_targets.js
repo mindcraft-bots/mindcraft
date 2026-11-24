@@ -13,7 +13,7 @@ import { fileURLToPath } from 'url';
 //   item    - what is counted in the inventory at the end, as an item or an item tag
 //   weight  - how much harder it is than the easiest, for the report. 1 if left out
 //   tools   - [tool, [materials to draw from], chance of having it]. A pickaxe comes as two or three
-const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'targets.json');
+const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'world', 'targets.json');
 export const TARGETS = JSON.parse(readFileSync(file, 'utf8'));
 
 /**

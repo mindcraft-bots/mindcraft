@@ -3,7 +3,7 @@
 // Minecraft server, and the runner stands in for the model: an agent with nothing to do is sent at its nearest
 // living opponent, walked toward it while it is far and told to attack it once it is near.
 //
-// A course is run this way when it has `agents` (see the header of combat/courses/index.js). What a match needs
+// A course is run this way when it has `agents` (see the header of courses/combat/index.js). What a match needs
 // from the runner is a list of entrants, each { solution, agent, side }: agents with the same side are allies.
 
 import { MODES } from './solution.js';

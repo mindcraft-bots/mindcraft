@@ -1,6 +1,9 @@
 // Turns the rows of world runs into a summary: for each target how much each solution's bots collected and how
 // often they died, what they died of, and every bot on a line of its own.
 
+import { scoreSolution } from './world_score.js';
+import { target as targetInfo } from './world_targets.js';
+
 const mean = (values) => values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0;
 const median = (values) => {
     if (!values.length) return 0;
@@ -26,8 +29,16 @@ export function plainCause(cause, agent) {
  * @param {string[]} solution_names
  * @param {string[]} target_names
  */
-export function summarize(rows, solution_names, target_names, title = 'World run') {
+export function summarize(rows, solution_names, target_names, title = 'World run', scoring = null) {
     const of = (solution, target) => rows.filter(r => r.solution === solution && (!target || r.target === target));
+    // the score, when the world has a par for its targets: see score.js
+    const scores = scoring ? solution_names.map(solution => scoreSolution(of(solution), target_names, scoring.world_info, scoring.minutes)) : [];
+    const whole = (value) => value === null || value === undefined ? '-' : fmt(value, 0);
+    const score_rows = scores.map((s, i) => [
+        solution_names[i], s.score === null ? '-' : fmt(s.score), s.score === null ? '-' : `${fmt(s.low)} to ${fmt(s.high)}`,
+        ...target_names.map(name => whole(s.targets[name])),
+    ]);
+    const scored = scores.some(s => s.score !== null);
     const by_target = [];
     for (const target of target_names) for (const solution of solution_names) {
         const bots = of(solution, target);
@@ -82,6 +93,12 @@ export function summarize(rows, solution_names, target_names, title = 'World run
         'Each bot starts on the surface with a kit and one thing to collect, and is asked for it again and again until the time is up. There is no number to reach.',
         'Collected is what a bot holds of its target at the end. Deaths do not end a run: the bot comes back at its start with its things.',
         'Idle is seconds the driver waited after rounds that brought nothing. Still is seconds without moving a block. Lowest is the lowest y any bot reached.', '',
+        ...(scored ? [
+            '## Score', '',
+            'A target scores 0 to 100: up to 60 for what its bots collected against the world\'s par (half of it at par), up to 40 for staying alive (half of it at one death a bot).',
+            `The score is the mean over targets, weighted ${target_names.map(name => `${name} ${targetInfo(name).weight}`).join(', ')}. The range holds nine in ten of the scores got by drawing the run's bots again: where two solutions' ranges overlap, this run does not tell them apart.`, '',
+            table(['solution', 'score', 'range', ...target_names], score_rows), '',
+        ] : []),
         '## Result: total collected and total deaths, by target', '',
         'Collected is never added across targets: a log and a diamond are not the same thing.', '',
         table(['target', several_runs ? 'bots (all runs)' : 'bots', ...solution_names.flatMap(name => [`${name} collected`, `${name} deaths`])], totals), '',

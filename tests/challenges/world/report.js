@@ -8,8 +8,9 @@ import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
 import { readFileSync, writeFileSync } from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { challenge_root } from '../lib/solution.js';
-import { summarize } from './lib/report.js';
+import { summarize } from '../lib/world_report.js';
 
 const argv = yargs(hideBin(process.argv))
     .command('$0 <run>', 'Summarize a finished world run again')
@@ -23,7 +24,9 @@ const { args, runs, results } = JSON.parse(readFileSync(path.join(dir, 'results.
 const all = [...new Set(results.map(r => r.solution))];
 const solution_names = argv.solutions ? argv.solutions.split(',').map(s => s.trim()).filter(name => all.includes(name)) : all;
 const rows = results.filter(r => solution_names.includes(r.solution));
-const summary = summarize(rows, solution_names, Object.keys(args.bots), `World run: ${args.world}`) +
+// scored with the world's par as it is now, so a change of par or of the weights scores an old run again
+const worlds = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'worlds.json'), 'utf8'));
+const summary = summarize(rows, solution_names, Object.keys(args.bots), `World run: ${args.world}`, { world_info: worlds[args.world], minutes: args.minutes }) +
     `\nWorld "${args.world}", seed ${args.seed}. ${args.minutes} minutes, difficulty ${args.difficulty}, time ${args.time}.` +
     `${args.repeats > 1 ? ` ${args.repeats} runs of each solution, their bots counted together.` : ''}${args.parallel > 1 ? ` ${args.parallel} worlds at once.` : ''}\n` +
     (args.reset === false ? 'The world was NOT put back before the run (--no-reset): not a measurement.\n' : '') +

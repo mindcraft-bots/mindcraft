@@ -22,20 +22,20 @@
         "collect": ["iron_ore"],
         "search": ["iron_ore", "deepslate_iron_ore"],
         "item": "minecraft:raw_iron",
-        "weight": 3,
+        "weight": 2,
         "tools": [["pickaxe", ["stone", "iron"], 1]]
     },
     "diamonds": {
         "collect": ["diamond_ore"],
         "search": ["deepslate_diamond_ore", "diamond_ore"],
         "item": "minecraft:diamond",
-        "weight": 8,
+        "weight": 3,
         "tools": [["pickaxe", ["iron", "diamond"], 1]]
     },
     "obsidian": {
         "collect": ["obsidian"],
         "item": "minecraft:obsidian",
-        "weight": 8,
+        "weight": 3,
         "tools": [["pickaxe", ["diamond"], 1]]
     }
 }

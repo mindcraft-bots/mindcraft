@@ -19,7 +19,7 @@ The score per run (0 to 100) follows that order. See `scoreRun` in `../lib/job.j
 
 ## Held-out courses
 
-`courses/heldout.js` has a second, smaller set of courses that solutions are **not** developed against. They
+`heldout.js` has a second, smaller set of courses that solutions are **not** developed against. They
 check that a gain on the main courses is a real improvement and not a fit to those particular courses.
 
 - Working on a solution: don't read that file, don't run those courses, don't look at their results.
@@ -29,7 +29,7 @@ A solution that gains on the main courses and loses on the held-out ones has bee
 
 ## Courses
 
-All in `courses/index.js`, each a few lines against a `Builder` (`../lib/world.js`). The header of that file
+All in `index.js`, each a few lines against a `Builder` (`../../lib/cell.js`). The header of that file
 describes the fields. `preview.js` prints one. To add a course, append to the list, keep everything inside
 `size`, leave two blocks of air above the highest place an agent stands (the shell's roof sits right on top
 of the box), and check it with `preview.js` and a run.
@@ -56,7 +56,7 @@ clutter (rubble, plants, furniture, cobwebs, ores in the rock), the same every r
 | long sessions | mine_session, mine_waterfall (ore up a dry shaft, each one holding water back: behind it, over it, beside it, under it, or as the rim of a pond), mine_flooded (all twelve ore in a cave that water already runs through: a cascade down ten ledges with lava out of its ceiling, a room with a spring and a lava fall, and a flooded tunnel to a dead end) (20 ore from a large block of mixed rock with caves, water and lava, up to 12 minutes) |
 | mixed | farm_house, mine, ruins, gauntlet |
 
-Raised courses (parkour, thin, scraps_run) have lava over the floor under them (`lavaFloor` in `courses/index.js`).
+Raised courses (parkour, thin, scraps_run) have lava over the floor under them (`lavaFloor` in `lib/parts.js`).
 Without it, an agent that finds no way along a course walks along the floor to the spot under the goal, and its
 closest approach looks like progress. Do the same for any new course whose way is above a floor.
 
