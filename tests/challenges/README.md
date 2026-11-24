@@ -50,6 +50,12 @@ Options of `run.js`: `--suite pathfinder` `--solutions a,b` `--courses a,b` `--t
 Also: `--difficulty peaceful|easy|normal|hard` and `--time noon|midnight|<ticks>` in place of what the suite
 asks for, `--human <player>` and `--no-night-vision` (all three below).
 
+`--spacing 8` is for show: it packs the cells so that many courses can be seen at once, each cell as wide as the
+biggest course of the run with that many blocks between (0 has them touch, but for the unseen shell of
+barriers each course has), and the waiting wells are over the courses. Without it there are 128 blocks from one cell to the
+next. Agents then find blocks and monsters in each other's courses, so such a run measures nothing, and its
+summary says so.
+
 ## Difficulty, time of day and seeing in the dark
 
 A suite says what difficulty and time of day its runs are held at (`settings` in its `courses/index.js`):

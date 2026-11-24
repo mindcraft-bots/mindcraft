@@ -38,6 +38,7 @@ const argv = yargs(hideBin(process.argv))
     .option('at', { type: 'string', default: '4000,4000', describe: 'x,z of the first cell. Cells are built in the air from here' })
     .option('y', { type: 'number', default: 230, describe: 'Height the cells are built at. Keep them more than 64 blocks above the ground' })
     .option('slot', { type: 'number', default: 0, describe: 'Give each run.js that runs at the same time its own slot (0, 1, 2, ...), so their cells, ports and agent names stay apart' })
+    .option('spacing', { type: 'number', describe: 'For show only: pack the cells with this many blocks between the biggest courses (0 has them touch), in place of 128 from one cell to the next. Agents then see and reach into each other\'s courses, so the scores mean nothing' })
     .option('goal', { type: 'string', describe: 'For debugging one course: go to this x,y,z inside it (in the course own coordinates) instead of its goal' })
     .option('name', { type: 'string', describe: 'Name for the results folder, instead of the time' })
     .parse();
@@ -88,6 +89,17 @@ const templates = new Map(courses.map(course => [course.name, voxelize(course)])
 for (const [name, template] of templates) {
     if (template.problems.length) throw new Error(`Course ${name}: ${template.problems.join('; ')}`);
 }
+// --spacing packs the cells: each is as wide as the biggest course of the run and the unseen shell around it, with
+// that many blocks between. Nothing of a packed cell is outside its own shell: its waiting well is over the course
+const pitch = [CELL_PITCH, CELL_PITCH];
+let cell_options = {};
+if (argv.spacing !== undefined) {
+    if (!(argv.spacing >= 0)) throw new Error('--spacing cannot be less than 0.');
+    const biggest = [0, 1, 2].map(axis => Math.max(...courses.map(course => course.size[axis])));
+    for (const [i, axis] of [[0, 0], [1, 2]]) pitch[i] = biggest[axis] + 2 + Math.floor(argv.spacing);
+    cell_options = { reach: [biggest[0], 60, biggest[2]], well: [0, biggest[1] + 8, 0], margin: 1 };
+    console.log(`Cells packed ${pitch[0]} by ${pitch[1]} blocks apart: this run is for show, its scores are not to be compared.`);
+}
 const stamp = argv.name ?? new Date().toISOString().replace(/[:T]/g, '-').substring(0, 19) + (argv.slot ? `-slot${argv.slot}` : '');
 const out_dir = path.join(challenge_root, 'results', stamp);
 mkdirSync(path.join(out_dir, 'traces'), { recursive: true });
@@ -102,8 +114,9 @@ async function cleanup() {
     if (stopping) return;
     stopping = true;
     await Promise.all(solutions.map(solution => solution.stop()));
+    for (const cell of cells) await cell.release().catch(() => {});
     for (const cell of cells) {
-        await cell.release().catch(() => {});
+        await cell.unload().catch(() => {});
         cell.rcon.close();
     }
 }
@@ -205,8 +218,8 @@ for (const [i, solution] of solutions.entries()) {
     for (let repeat = 0; repeat < argv.repeats; repeat++) for (const course of solo_courses) queue.push({ course, repeat });
     for (const agent of started[i]) {
         const n = cell_index++;
-        const origin = [base_x + (n % CELLS_PER_ROW) * CELL_PITCH, argv.y, base_z + (argv.slot * 8 + Math.floor(n / CELLS_PER_ROW)) * CELL_PITCH];
-        const cell = new Cell(await newRcon(), origin);
+        const origin = [base_x + (n % CELLS_PER_ROW) * pitch[0], argv.y, base_z + (argv.slot * 8 + Math.floor(n / CELLS_PER_ROW)) * pitch[1]];
+        const cell = new Cell(await newRcon(), origin, cell_options);
         cells.push(cell);
         cell_of.set(agent, cell);
         workers.push((async () => {
@@ -294,7 +307,7 @@ await cleanup();
 if (argv['night-vision']) await darkSight(false);
 admin.close();
 
-const summary = summarize(results, courses, all_names, suite.settings.title) + `\nDifficulty ${difficulty}, time of day ${time_of_day}.\n` + load_line + '\n';
+const summary = summarize(results, courses, all_names, suite.settings.title) + `\nDifficulty ${difficulty}, time of day ${time_of_day}.\n` + (argv.spacing !== undefined ? `Cells packed with --spacing ${argv.spacing}: for show, not a measurement.\n` : '') + load_line + '\n';
 writeFileSync(path.join(out_dir, 'summary.md'), summary);
 console.log('\n' + summary);
 console.log(`Saved to ${path.join(out_dir, 'summary.md')}`);

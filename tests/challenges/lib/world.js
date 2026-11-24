@@ -61,9 +61,12 @@ function splitBox(from, to) {
 
 /** One place in the world where a course is built and an agent runs it. */
 export class Cell {
-    constructor(rcon, origin) {
+    constructor(rcon, origin, { reach = [56, 60, 56], well = [-4, 0, -4], margin = 2 } = {}) {
         this.rcon = rcon;
         this.origin = origin; // world position of the course's local 0,0,0
+        this.reach = reach; // the most a course built here takes up: what is cleared after a run that was cut short
+        this.well = well; // corner of the waiting well's cube. Packed cells have it over the course, not beside it
+        this.margin = margin; // how far past the course box its entities are looked for when it is cleared
         this.built_size = null;
     }
 
@@ -73,20 +76,20 @@ export class Cell {
 
     /** Where an agent waits while its cell is rebuilt: a one block well of water in a barrier cube beside the course box. */
     get lobby() {
-        return this.abs([-3, 1, -3]);
+        return this.abs([this.well[0] + 1, this.well[1] + 1, this.well[2] + 1]);
     }
 
     async prepare() {
         const [x1, , z1] = this.abs([-6, 0, -6]);
         const [x2, , z2] = this.abs([57, 0, 57]);
         await this.rcon.run(`forceload add ${x1} ${z1} ${x2} ${z2}`);
-        const [ax, ay, az] = this.abs([-4, 0, -4]);
+        const [ax, ay, az] = this.abs(this.well);
         // a run that ends properly takes its waiting well away again (see release), so a well that is still here
         // marks a run that was cut short, and whatever it left has to be cleared. That is slow, about 400,000
         // blocks, so it is only done then: a cell that was left clean is empty air already
         const dirty = await this.rcon.run(`execute if block ${ax} ${ay} ${az} barrier`);
         if (!/failed/i.test(dirty)) {
-            this.built_size = [56, 60, 56];
+            this.built_size = this.reach;
             await this.clear();
         }
         await this.rcon.run(`fill ${ax} ${ay} ${az} ${ax + 2} ${ay + 2} ${az + 2} barrier`);
@@ -96,16 +99,20 @@ export class Cell {
 
     async release() {
         await this.clear();
-        const [ax, ay, az] = this.abs([-4, 0, -4]);
+        const [ax, ay, az] = this.abs(this.well);
         await this.rcon.run(`fill ${ax} ${ay} ${az} ${ax + 2} ${ay + 2} ${az + 2} air`);
+    }
+
+    /** Lets the cell's chunks go. Done after every cell is released: packed cells share chunks. */
+    async unload() {
         const [x1, , z1] = this.abs([-6, 0, -6]);
         const [x2, , z2] = this.abs([57, 0, 57]);
         await this.rcon.run(`forceload remove ${x1} ${z1} ${x2} ${z2}`);
     }
 
     async killEntities(size, type = '!player') {
-        const [x, y, z] = this.abs([-2, -4, -2]);
-        await this.rcon.run(`kill @e[type=${type},x=${x},y=${y},z=${z},dx=${size[0] + 4},dy=${size[1] + 12},dz=${size[2] + 4}]`);
+        const [x, y, z] = this.abs([-this.margin, -4, -this.margin]);
+        await this.rcon.run(`kill @e[type=${type},x=${x},y=${y},z=${z},dx=${size[0] + 2 * this.margin},dy=${size[1] + 12},dz=${size[2] + 2 * this.margin}]`);
     }
 
     /** Removes the course built here, and anything an agent added around it. */
