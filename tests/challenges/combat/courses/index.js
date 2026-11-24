@@ -20,7 +20,7 @@ export const settings = {
     title: 'combat challenge',
     difficulty: 'normal',
     time: 'midnight', // fights are at night: nothing burns, and spiders are hostile everywhere
-    mob_griefing: false, // a creeper hurts the agent, not the arena
+    mob_griefing: true, // a creeper breaks what it blows up, a shelter included
     fatal: true, // dying ends the run as failed
 };
 
