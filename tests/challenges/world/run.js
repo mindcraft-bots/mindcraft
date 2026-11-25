@@ -37,6 +37,7 @@ const argv = yargs(hideBin(process.argv))
     .option('reset', { type: 'boolean', default: true, describe: 'Put the world back as the template has it before each run. --no-reset is for trying things out: the result is not a measurement' })
     .option('max-bots', { type: 'number', describe: 'The most bots in one world, over max_bots in config.json. For finding out what the machine takes' })
     .option('server-dir', { type: 'string', describe: 'The server\'s folder. By default minecraft_servers/world beside this repository' })
+    .option('instance', { type: 'number', default: 0, describe: 'The first server to use: 0 is the server itself, 1 and up its copies. For several run.js at the same time: give each its own --instance and --slot, further apart than its --parallel' })
     .option('slot', { type: 'number', default: 0, describe: 'Give each run.js that runs at the same time its own slot, so their ports and agent names stay apart. They also need servers of their own (--server-dir)' })
     .option('name', { type: 'string', describe: 'Name for the results folder, instead of the time' })
     .strict()
@@ -255,7 +256,7 @@ async function runJob(job, server) {
 // each world at once is a server of its own: the first is the server itself, the others copies made here.
 // each takes the next job when it has finished one
 const queue = [...jobs];
-const servers = Array.from({ length: parallel }, (_, i) => new WorldServer(argv['server-dir'], i));
+const servers = Array.from({ length: parallel }, (_, i) => new WorldServer(argv['server-dir'], argv.instance + i));
 await Promise.all(servers.map(async (server) => {
     for (let job = queue.shift(); job; job = queue.shift()) {
         try {
