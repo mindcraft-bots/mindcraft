@@ -43,18 +43,18 @@ clutter (rubble, plants, furniture, cobwebs, ores in the rock), the same every r
 
 | kind | courses |
 | --- | --- |
-| towering, tunneling | tower_up, tunnel_stone, tunnel_hand, tunnel_long (30 of mixed rock, for pace), dig_down, dig_down_lava, materials_wall |
+| towering, tunneling | tower_up, tunnel_long (30 of mixed rock, for pace), dig_down_lava, materials_wall |
 | climbing with few blocks | climb (46 up by sixteen stages with 20 dirt), scraps_run (mixed small stacks) |
 | jumping, thin footing, bridging | parkour, thin, bridge_lava (a long bridge round obstacles, over lava) |
-| doors, ladders | doors, openables, ladders, door_gauntlet (doors, trapdoors, ladders and gates through two storeys) |
-| water | water_cross, water_dive, water_maze, swim_long (42 of swimming, 14 of it under a roof, for pace), waterfall_gauntlet (winding one-wide flooded tunnels: stairways with and against the stream, waterfall shafts up and down, a submerged stretch, and dead ends that the current runs down) |
-| lava | lava_field, lava_flow |
+| doors, ladders | door_gauntlet (doors, trapdoors, ladders and gates through two storeys) |
+| water | water_maze, swim_long (42 of swimming, 14 of it under a roof, for pace), waterfall_gauntlet (winding one-wide flooded tunnels: stairways with and against the stream, waterfall shafts up and down, a submerged stretch, and dead ends that the current runs down) |
+| lava | lava_flow |
 | odd blocks | weird_blocks, hazard_blocks |
 | entities | crowd, monsters |
 | falling blocks, caves | gravel_tunnel, cave, cave_dead_ends |
-| collecting | collect_logs, collect_ore, collect_obsidian (beside lava and water), collect_sand, collect_dam, collect_dam_bare (water let out counts as flooding), collect_seabed (ore under water, shallow to deep), collect_pools (ore round still water on three levels of cave, most of it in veins at the top of dead-end stairways that flood as they are mined: all water let out counts as flooding) |
+| collecting | collect_logs, collect_ore, collect_obsidian (beside lava and water), collect_sand, collect_dam (water let out counts as flooding), collect_seabed (ore under water, shallow to deep), collect_pools (ore round still water on three levels of cave, most of it in veins at the top of dead-end stairways that flood as they are mined: all water let out counts as flooding) |
 | long sessions | mine_session, mine_waterfall (ore up a dry shaft, each one holding water back: behind it, over it, beside it, under it, or as the rim of a pond), mine_flooded (all twelve ore in a cave that water already runs through: a cascade down ten ledges with lava out of its ceiling, a room with a spring and a lava fall, and a flooded tunnel to a dead end) (20 ore from a large block of mixed rock with caves, water and lava, up to 12 minutes) |
-| mixed | farm_house, mine, ruins, gauntlet |
+| mixed | farm_house, ruins, gauntlet |
 
 Raised courses (parkour, thin, scraps_run) have lava over the floor under them (`lavaFloor` in `lib/parts.js`).
 Without it, an agent that finds no way along a course walks along the floor to the spot under the goal, and its

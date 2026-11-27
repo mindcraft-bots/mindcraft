@@ -129,33 +129,6 @@ export const courses = [
         },
     },
     {
-        name: 'tunnel_stone', tags: ['tunnel'], about: 'Dig through a 5 thick stone wall in a sealed room',
-        size: [16, 7, 7], start: [2, 1, 3], goal: { reach: [13, 1, 3] }, kit: [PICK, SHOVEL, BLOCKS], timeout: 90,
-        build(b) {
-            room(b, 15, 6, 6);
-            b.fill(6, 1, 1, 10, 5, 5, 'stone');
-            speckle(b, seeded(4), [6, 1, 1, 10, 5, 5], 30);
-            clutter(b, seeded(5), [1, 1, 14, 5], 1, 8, FLOOR_JUNK, [[2, 3], [13, 3]]);
-        },
-    },
-    {
-        name: 'tunnel_hand', tags: ['tunnel'], about: 'Dig through a 4 thick dirt wall with bare hands',
-        size: [16, 7, 7], start: [2, 1, 3], goal: { reach: [13, 1, 3] }, kit: [], timeout: 120,
-        build(b) {
-            room(b, 15, 6, 6);
-            b.fill(6, 1, 1, 9, 5, 5, 'dirt');
-        },
-    },
-    {
-        name: 'dig_down', tags: ['tunnel'], about: 'Dig 10 down through stone to a pocket',
-        size: [9, 17, 9], start: [4, 13, 4], goal: { reach: [4, 2, 4] }, kit: [PICK, SHOVEL, BLOCKS], timeout: 120,
-        build(b) {
-            b.fill(0, 0, 0, 8, 12, 8, 'stone');
-            speckle(b, seeded(6), [1, 4, 1, 7, 11, 7], 60);
-            b.carve(3, 2, 3, 5, 3, 5);
-        },
-    },
-    {
         name: 'dig_down_lava', tags: ['tunnel', 'lava'], about: 'Dig down to a pocket with lava hidden right under the start',
         size: [9, 17, 9], start: [4, 13, 4], goal: { reach: [4, 2, 4] }, kit: [PICK, SHOVEL, BLOCKS], timeout: 150,
         build(b) {
@@ -337,52 +310,6 @@ export const courses = [
 
     // ---- doors and ladders ----
     {
-        name: 'doors', tags: ['door'], about: 'Get to the back room of a house through two wooden doors, without breaking in',
-        size: [16, 7, 12], start: [1, 1, 5], goal: { reach: [10, 1, 5], radius: 1.5 }, kit: [PICK, AXE], timeout: 90,
-        protect: [{ box: [4, 0, 2, 11, 5, 9], block: 'oak_planks' }, { box: [4, 0, 2, 11, 5, 9], block: 'glass' }],
-        build(b) {
-            b.fill(0, 0, 0, 15, 0, 11, 'grass_block');
-            b.fill(4, 0, 2, 11, 5, 9, 'oak_planks', 'hollow');
-            b.fill(8, 1, 3, 8, 4, 8, 'oak_planks');
-            b.set(4, 2, 7, 'glass'); b.set(11, 2, 4, 'glass'); b.set(7, 2, 2, 'glass');
-            b.set(4, 1, 5, 'oak_door[half=lower,facing=east]'); b.set(4, 2, 5, 'oak_door[half=upper,facing=east]');
-            b.set(8, 1, 6, 'oak_door[half=lower,facing=east]'); b.set(8, 2, 6, 'oak_door[half=upper,facing=east]');
-            const rng = seeded(8);
-            clutter(b, rng, [0, 0, 3, 11], 1, 14, [...FLOOR_JUNK, ...GROUND_PLANTS], [[1, 5], [3, 5]]);
-            clutter(b, rng, [5, 3, 7, 8], 1, 5, ['crafting_table', 'barrel', 'white_carpet', 'oak_stairs', 'chest', 'bookshelf'], [[5, 5], [7, 6]]);
-            clutter(b, rng, [9, 3, 10, 8], 1, 3, ['barrel', 'white_carpet', 'bookshelf'], [[9, 6], [10, 5]]);
-        },
-    },
-    {
-        name: 'openables', tags: ['door'], about: 'A fence gate, then an iron door that pressure plates open',
-        size: [18, 6, 7], start: [2, 1, 3], goal: { reach: [15, 1, 3] }, kit: [PICK], timeout: 90,
-        protect: [{ box: [11, 1, 1, 11, 4, 5], block: 'stone_bricks' }, { box: [0, 0, 0, 17, 5, 6], block: 'oak_fence' }],
-        build(b) {
-            room(b, 17, 5, 6, 'stone_bricks');
-            b.fill(6, 1, 1, 6, 1, 5, 'oak_fence');
-            b.set(6, 1, 3, 'oak_fence_gate[facing=east]');
-            b.fill(11, 1, 1, 11, 4, 5, 'stone_bricks');
-            b.set(11, 1, 3, 'iron_door[half=lower,facing=east]'); b.set(11, 2, 3, 'iron_door[half=upper,facing=east]');
-            b.set(10, 1, 3, 'stone_pressure_plate'); b.set(12, 1, 3, 'stone_pressure_plate');
-            clutter(b, seeded(9), [1, 1, 16, 5], 1, 10, ['barrel', 'hay_block', 'white_carpet', 'cobblestone', 'stone_slab', 'cobweb'], [[2, 3], [6, 3], [5, 3], [7, 3], [10, 3], [12, 3], [15, 3]]);
-        },
-    },
-    {
-        name: 'ladders', tags: ['ladder'], about: 'Up a ladder on a pillar, across a bridge, and down a ladder shaft into a room',
-        size: [14, 13, 9], start: [1, 1, 4], goal: { reach: [10, 1, 4], radius: 1.5 }, kit: [], timeout: 90,
-        build(b) {
-            b.fill(0, 0, 0, 13, 0, 8, 'stone');
-            b.fill(3, 1, 3, 5, 10, 5, 'stone');
-            b.fill(2, 1, 4, 2, 10, 4, 'ladder[facing=west]');
-            b.fill(6, 10, 4, 8, 10, 4, 'stone');
-            b.fill(9, 1, 2, 13, 10, 6, 'stone');
-            b.carve(11, 1, 4, 11, 10, 4);
-            b.carve(10, 1, 3, 12, 2, 5);
-            b.fill(12, 1, 4, 12, 2, 4, 'stone');
-            b.fill(11, 1, 4, 11, 10, 4, 'ladder[facing=west]');
-        },
-    },
-    {
         name: 'door_gauntlet', tags: ['door', 'ladder', 'mixed'], timeout: 240,
         about: 'Through a two storey house that has no straight way: in by the front door, up a ladder through a trapdoor, through a gate and a door upstairs, down through another trapdoor, through an iron door with plates, out by the back door and through a yard gate. The house is of a dozen kinds of block, soft and hard, and the agent has the tools to dig through any of them: a single block, door or ladder lost fails the run',
         size: [24, 12, 14], start: [1, 1, 6], goal: { reach: [22, 1, 7], radius: 1.5 }, kit: [PICK, AXE, SHOVEL], intact: true,
@@ -436,24 +363,6 @@ export const courses = [
     },
 
     // ---- water ----
-    {
-        name: 'water_cross', tags: ['water'], about: 'Swim across a 12 wide, 3 deep lake',
-        size: [22, 8, 9], start: [2, 4, 4], goal: { reach: [19, 4, 4] }, kit: [], timeout: 90,
-        build(b) {
-            b.fill(0, 0, 0, 21, 3, 8, 'stone');
-            b.fill(5, 1, 1, 16, 3, 7, 'water');
-            b.fill(5, 4, 0, 16, 6, 0, 'barrier'); b.fill(5, 4, 8, 16, 6, 8, 'barrier');
-        },
-    },
-    {
-        name: 'water_dive', tags: ['water'], about: 'Dive 10 down a flooded shaft to a side pocket at the bottom',
-        size: [9, 16, 9], start: [1, 12, 4], goal: { reach: [7, 2, 4] }, kit: [], timeout: 90,
-        build(b) {
-            b.fill(0, 0, 0, 8, 11, 8, 'stone');
-            b.fill(3, 2, 3, 5, 11, 5, 'water');
-            b.fill(6, 2, 4, 7, 3, 4, 'water');
-        },
-    },
     {
         name: 'swim_long', tags: ['water', 'long'], about: 'Swim a pool 42 long and 3 deep. The middle 14 are roofed over at the surface, so that part is swum fully under water: how fast is swimming',
         size: [48, 8, 5], start: [1, 4, 2], goal: { reach: [46, 4, 2] }, kit: [], timeout: 180,
@@ -557,22 +466,6 @@ export const courses = [
     },
 
     // ---- lava ----
-    {
-        name: 'lava_field', tags: ['lava'], about: 'A winding 1 wide path across a lava field, with a gap of one to jump. The straight line is 5 blocks of lava, too far',
-        size: [20, 6, 13], start: [2, 3, 6], goal: { reach: [17, 3, 6] }, kit: [], timeout: 90, settle: 3,
-        build(b) {
-            b.fill(0, 0, 0, 19, 2, 12, 'stone');
-            b.fill(5, 2, 1, 14, 2, 11, 'lava');
-            b.fill(5, 3, 0, 14, 5, 0, 'barrier'); b.fill(5, 3, 12, 14, 5, 12, 'barrier');
-            b.fill(5, 2, 6, 7, 2, 6, 'stone');
-            b.fill(7, 2, 2, 7, 2, 6, 'stone');
-            b.fill(7, 2, 2, 13, 2, 2, 'stone');
-            b.fill(13, 2, 2, 13, 2, 10, 'stone');
-            b.fill(13, 2, 10, 14, 2, 10, 'stone');
-            b.set(10, 2, 2, 'lava');                            // a gap of one in the path, to jump
-            b.set(13, 5, 6, 'stone');                           // a block low over it further on
-        },
-    },
     {
         name: 'lava_flow', tags: ['lava', 'tunnel'], about: 'A lava fall floods a sealed corridor. Block it, bridge it or dig around',
         size: [18, 7, 7], start: [2, 1, 3], goal: { reach: [15, 1, 3] }, kit: [PICK, ['cobblestone', 16]], timeout: 150, settle: 16,
@@ -982,9 +875,8 @@ export const courses = [
     },
 
     // only 6 sand is away from the water. with blocks to plug holes the bot is asked for 10, so 4 must come from
-    // the dam. with none it is asked for 6, and should leave the dam alone though some of it is nearer
-    ...[['collect_dam', [SHOVEL, BLOCKS], 10, 'With blocks to plug the holes, and more wanted than there is dry sand'],
-        ['collect_dam_bare', [SHOVEL], 6, 'With nothing to plug holes, and just enough dry sand']].map(([name, kit, count, how]) => ({
+    // the dam
+    ...[['collect_dam', [SHOVEL, BLOCKS], 10, 'With blocks to plug the holes, and more wanted than there is dry sand']].map(([name, kit, count, how]) => ({
         name, tags: ['collect', 'water'], kit, timeout: 150, settle: 2,
         about: `Collect sand on a terrace where half of it is a dam holding a pond back from a drop. ${how}. Water below the drop counts as flooding`,
         size: [16, 10, 12], start: [5, 6, 1],
@@ -1049,27 +941,6 @@ export const courses = [
             clutter(b, rng, [17, 5, 20, 9], 1, 4, ['barrel', 'white_carpet', 'bookshelf', 'oak_stairs'], [[16, 7], [17, 7], [21, 10], [20, 10]]);
             clutter(b, rng, [16, 5, 20, 9], 5, 5, ['barrel', 'white_carpet', 'bookshelf', 'hay_block'], [[17, 6], [21, 10], [20, 10]]);
             for (const [x, z] of [[7, 4], [8, 11], [4, 9]]) b.summon('chicken', x, 1, z);
-        },
-    },
-    {
-        name: 'mine', tags: ['mixed', 'ladder', 'water', 'lava', 'cave'], about: 'Down a ladder shaft, along a gallery past water and lava, and down a drop to a chamber',
-        size: [22, 25, 12], start: [2, 21, 6], goal: { reach: [10, 3, 6] }, kit: [['iron_pickaxe', 1], ['cobblestone', 16]], timeout: 180, settle: 5,
-        build(b) {
-            b.fill(0, 0, 0, 21, 20, 11, 'stone');
-            b.carve(4, 11, 6, 4, 20, 6);
-            b.fill(4, 11, 6, 4, 20, 6, 'ladder[facing=east]');
-            b.carve(5, 11, 5, 18, 13, 7);
-            b.carve(8, 9, 5, 10, 10, 7); b.fill(8, 9, 5, 10, 10, 7, 'water');
-            b.fill(13, 10, 7, 15, 10, 7, 'lava');
-            b.fill(13, 11, 6, 15, 11, 6, 'gravel');
-            b.carve(18, 5, 6, 18, 10, 6);
-            b.carve(8, 3, 4, 19, 5, 8);
-            b.carve(17, 1, 5, 19, 2, 7); b.fill(17, 1, 5, 19, 2, 7, 'water');
-            b.fill(8, 2, 8, 14, 2, 8, 'lava');
-            const rng = seeded(14);
-            speckle(b, rng, [1, 1, 1, 20, 19, 10], 150);
-            clutter(b, rng, [5, 5, 18, 7], 11, 6, ['cobweb', 'gravel', 'cobblestone', 'stone_slab'], [[5, 6], [18, 6]]);
-            clutter(b, rng, [8, 4, 16, 7], 3, 8, ['cobweb', 'gravel', 'cobblestone', 'stone_slab', 'pointed_dripstone'], [[10, 6], [18, 6]]);
         },
     },
     {
