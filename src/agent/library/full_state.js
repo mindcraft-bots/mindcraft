@@ -100,7 +100,8 @@ export function getFullState(agent) {
             entityTypes: getNearbyEntityTypes(bot).filter(t => t !== 'player' && t !== 'item'),
         },
         modes: {
-            summary: bot.modes.getMiniDocs()
+            summary: bot.modes.getMiniDocs(),
+            list: bot.modes.getList(),
         }
     };
 

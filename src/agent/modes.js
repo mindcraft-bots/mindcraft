@@ -410,6 +410,11 @@ class ModeController {
         return res;
     }
 
+    // every mode as data, for the MindServer page
+    getList() {
+        return modes_list.map(mode => ({ name: mode.name, description: mode.description, on: !!mode.on }));
+    }
+
     getDocs() {
         let res = 'Agent Modes:';
         for (let mode of modes_list) {

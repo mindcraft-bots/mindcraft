@@ -95,6 +95,14 @@ class MindServerProxy {
             }
         });
 
+        // a mode switched on or off in the MindServer page. unlike the setMode command, nothing is said in chat
+        this.socket.on('set-mode', (mode_name, on, callback) => {
+            const modes = this.agent?.bot?.modes;
+            if (!modes?.exists(mode_name)) return callback?.({ error: `Mode ${mode_name} does not exist.` });
+            modes.setOn(mode_name, !!on);
+            callback?.({ modes: modes.getList() });
+        });
+
         this.socket.on('get-view-frame', async (callback) => {
             try {
                 const vision = this.agent?.vision_interpreter;

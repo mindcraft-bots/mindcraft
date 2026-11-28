@@ -218,7 +218,7 @@
             align-items: center;
             justify-content: center;
         }
-        .slot img { width: 26px; height: 26px; image-rendering: pixelated; }
+        .slot img { width: 29px; height: 29px; image-rendering: pixelated; }
         .slot.empty::after { content: ""; width: 10px; height: 2px; background: var(--line); }
         .slot .count {
             position: absolute;
@@ -256,6 +256,7 @@
         .inv-toggle .chev { transition: transform 0.15s; color: var(--muted); }
         .inv-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
         .inv-toggle .meta { margin-left: auto; color: var(--muted); font-size: 12px; }
+        .inv-toggle .ico { width: 20px; height: 20px; margin: -2px 0; image-rendering: pixelated; flex: none; } /* the margin keeps the row its height */
         .inventory {
             margin: 6px 12px 0;
             display: grid;
@@ -264,6 +265,18 @@
         }
         .inventory[hidden] { display: none; }
         .inventory .none { grid-column: 1 / -1; color: var(--faint); font-size: 13px; padding: 4px 0; }
+
+        .modes {
+            margin: 6px 12px 0;
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+            gap: 2px 10px;
+        }
+        .modes[hidden] { display: none; }
+        .modes .none { grid-column: 1 / -1; color: var(--faint); font-size: 13px; padding: 4px 0; }
+        .mode { display: flex; align-items: center; gap: 8px; padding: 4px 5px; font-size: 13px; border-radius: 5px; cursor: pointer; min-width: 0; }
+        .mode:hover { background: var(--panel-2); }
+        .mode .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
         .commands { margin: 6px 12px 0; display: flex; flex-direction: column; gap: 8px; }
         .commands[hidden] { display: none; }
@@ -343,6 +356,29 @@
             cursor: help;
         }
         .setting input[type="text"], .setting input[type="number"], .setting select { flex: 1 1 50%; padding: 4px 7px; min-width: 0; }
+        .tabs { display: flex; gap: 2px; margin-left: 14px; }
+        .dialog-head .tabs button { margin-left: 0; }
+        .tabs button[aria-selected="true"] { background: var(--panel-3); color: var(--text); }
+        .tab-pane[hidden] { display: none; }
+        .prompts { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+        .prompt { display: flex; flex-direction: column; gap: 4px; }
+        .prompt-head { display: flex; align-items: center; gap: 8px; font-size: 13px; min-height: 24px; }
+        .prompt-head label { cursor: help; }
+        .prompt-head .state { color: var(--faint); font-size: 12px; }
+        .prompt-head button { margin-left: auto; padding: 2px 8px; font-size: 12px; }
+        textarea {
+            font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+            background: var(--bg);
+            color: var(--text);
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            padding: 8px 9px;
+            min-height: 150px;
+            resize: vertical;
+            width: 100%;
+        }
+        textarea:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+        .pane-note { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
         select {
             font: inherit;
             background: var(--bg);
@@ -420,10 +456,21 @@
     <dialog id="settingsDialog">
         <div class="dialog-head">
             <h2 id="settingsTitle">Settings</h2>
+            <div class="tabs" role="tablist">
+                <button class="quiet" role="tab" id="tabSettings" aria-selected="true" onclick="showSettingsTab('settings')">Settings</button>
+                <button class="quiet" role="tab" id="tabProfile" aria-selected="false" onclick="showSettingsTab('profile')">Profile</button>
+            </div>
             <button class="quiet" onclick="settingsDialog.close()">Close</button>
         </div>
         <div class="dialog-body">
-            <div class="settings-form" id="agentSettingsForm"></div>
+            <div class="tab-pane" id="paneSettings">
+                <div class="settings-form" id="agentSettingsForm"></div>
+            </div>
+            <div class="tab-pane" id="paneProfile" hidden>
+                <p class="pane-note" id="profileNote"></p>
+                <div class="settings-form" id="profileFields"></div>
+                <div class="prompts" id="profilePrompts"></div>
+            </div>
         </div>
         <div class="dialog-foot">
             <button id="discardSettingsBtn">Discard changes</button>
@@ -540,7 +587,10 @@
         function iconUrls(item, agent) {
             const version = agentSettings[agent]?.minecraft_version;
             const versions = [...new Set([version && version !== 'auto' ? String(version) : null, '1.21.8'].filter(Boolean))];
-            const urls = [`/assets/item/${encodeURIComponent(agent)}/${encodeURIComponent(item)}.png`];
+            // first the icon as the inventory draws it (a block as a little cube, a chest as a chest), rendered by
+            // rendermite and served from its CDN. the plain textures after it are what shows offline, or for an item it lacks
+            const urls = versions.map(v => `https://assets.rendermite.dev/icons/${v}/items/minecraft/${encodeURIComponent(item)}.png`);
+            urls.push(`/assets/item/${encodeURIComponent(agent)}/${encodeURIComponent(item)}.png`);
             for (const v of versions)
                 for (const p of ['items', 'blocks'])
                     urls.push(`https://raw.githubusercontent.com/PrismarineJS/minecraft-assets/master/data/${v}/${p}/${item}.png`);
@@ -558,6 +608,12 @@
             return `<div class="slot" title="${esc(title ? `${title}: ${pretty(item)}` : pretty(item))}">` +
                 `<img src="${esc(urls[0])}" data-urls="${esc(urls.join('||'))}" data-i="0" onerror="nextIcon(this)" alt="">` +
                 (count > 1 ? `<span class="count">${count}</span>` : '') + `</div>`;
+        }
+
+        // the game's own texture for an item, beside a panel's name
+        function toggleIcon(item, agent) {
+            const urls = iconUrls(item, agent);
+            return `<img class="ico" src="${esc(urls[0])}" data-urls="${esc(urls.join('||'))}" data-i="0" onerror="nextIcon(this)" alt="">`;
         }
 
         // ---- agent cards ----
@@ -619,11 +675,15 @@
                         </div>
                     </div>
                     <button class="inv-toggle" aria-expanded="${open}" data-part="invToggle" onclick='toggleInventory(${q})'>
-                        <span class="chev">▸</span> Inventory <span class="meta" data-part="invMeta"></span>
+                        <span class="chev">▸</span> ${toggleIcon('chest', agent.name)} Inventory <span class="meta" data-part="invMeta"></span>
                     </button>
                     <div class="inventory" data-part="inventory" ${open ? '' : 'hidden'}><span class="none">empty</span></div>
+                    <button class="inv-toggle" aria-expanded="${!!modesOpen[agent.name]}" data-part="modesToggle" ${disabled} onclick='toggleModes(${q})'>
+                        <span class="chev">▸</span> ${toggleIcon('redstone_torch', agent.name)} Auto actions <span class="meta" data-part="modesMeta"></span>
+                    </button>
+                    <div class="modes" data-part="modes" ${modesOpen[agent.name] && agent.in_game ? '' : 'hidden'}><span class="none">loading…</span></div>
                     <button class="inv-toggle" aria-expanded="${!!commandsOpen[agent.name]}" data-part="cmdToggle" ${disabled} onclick='toggleCommands(${q})'>
-                        <span class="chev">▸</span> Commands <span class="meta" data-part="cmdMeta"></span>
+                        <span class="chev">▸</span> ${toggleIcon('diamond_pickaxe', agent.name)} Commands <span class="meta" data-part="cmdMeta"></span>
                     </button>
                     <div class="commands" data-part="commands" ${commandsOpen[agent.name] && agent.in_game ? '' : 'hidden'}>
                         <div class="cmd-list" data-part="cmdList"></div>
@@ -668,6 +728,7 @@
                 if (!agents.find(a => a.name === name)) {
                     el.remove();
                     delete inventoryOpen[name];
+                    delete modesOpen[name];
                     if (views[name]?.url) URL.revokeObjectURL(views[name].url);
                     delete views[name];
                 }
@@ -744,6 +805,8 @@
                     slotHTML(e.boots, 1, 'feet', name),
                 ].join('');
             }
+
+            applyModes(name, st.modes?.list);
 
             const counts = st.inventory?.counts;
             if (counts) {
@@ -869,6 +932,46 @@
             const inv = agentEl(n, 'inventory');
             if (inv) inv.hidden = !inventoryOpen[n];
             agentEl(n, 'invToggle')?.setAttribute('aria-expanded', String(inventoryOpen[n]));
+        }
+
+        // ---- modes ----
+        // a switch for each of the agent's modes, from its state: the page calls them auto actions. the agent says which exist, so new ones show up here by themselves
+        const modesOpen = {};
+        function toggleModes(n) {
+            modesOpen[n] = !modesOpen[n];
+            const panel = agentEl(n, 'modes');
+            if (panel) panel.hidden = !modesOpen[n];
+            agentEl(n, 'modesToggle')?.setAttribute('aria-expanded', String(modesOpen[n]));
+        }
+
+        function applyModes(n, list) {
+            const panel = agentEl(n, 'modes');
+            if (!panel || !Array.isArray(list)) return;
+            const meta = agentEl(n, 'modesMeta');
+            if (meta) meta.textContent = `${list.filter(m => m.on).length} of ${list.length} on`;
+            // only rebuilt when a mode changes, so a checkbox is not swapped out from under the pointer every second
+            const key = JSON.stringify(list.map(m => [m.name, m.on]));
+            if (panel.dataset.key === key) return;
+            panel.dataset.key = key;
+            panel.innerHTML = list.length ? list.map(m => `
+                <label class="mode" title="${esc(m.description)}">
+                    <span class="switch"><input type="checkbox" ${m.on ? 'checked' : ''} onchange='setMode(${esc(JSON.stringify(n))}, ${esc(JSON.stringify(m.name))}, this)'><span></span></span>
+                    <span class="name">${esc(pretty(m.name))}</span>
+                </label>`).join('') : '<span class="none">no auto actions</span>';
+        }
+
+        function setMode(n, mode, box) {
+            box.disabled = true;
+            socket.emit('set-mode', n, mode, box.checked, res => {
+                if (res?.modes) {
+                    // the mindserver keeps it in the profile so a restart does not undo it: keep this page's copy of the profile in step
+                    const profile = agentSettings[n] && (agentSettings[n].profile ??= {});
+                    if (profile) profile.modes = Object.fromEntries(res.modes.map(m => [m.name, m.on]));
+                    return applyModes(n, res.modes);
+                }
+                // it did not take: put the box back as it was
+                if (box.isConnected) { box.disabled = false; box.checked = !box.checked; box.closest('.mode').title = res?.error || 'could not change it'; }
+            });
         }
 
         // ---- commands ----
@@ -1080,25 +1183,125 @@
         function settingsChanged() {
             if (!originalSettings) return false;
             const edited = readForm('agent-');
-            return Object.keys(edited).some(k => JSON.stringify(edited[k]) !== JSON.stringify(originalSettings[k] ?? settingsSpec[k]?.default));
+            return Object.keys(edited).some(k => JSON.stringify(edited[k]) !== JSON.stringify(originalSettings[k] ?? settingsSpec[k]?.default))
+                || JSON.stringify(readProfileForm()) !== JSON.stringify(originalSettings.profile || {});
         }
-        function onSettingsInput() { byId('applySettingsBtn').disabled = !settingsChanged(); }
+
+        function showSettingsTab(tab) {
+            for (const [name, id, pane] of [['settings', 'tabSettings', 'paneSettings'], ['profile', 'tabProfile', 'paneProfile']]) {
+                byId(id).setAttribute('aria-selected', String(name === tab));
+                byId(pane).hidden = name !== tab;
+            }
+        }
+
+        // the profile tab: its models and prompts. a field left as its default is not written into the profile,
+        // so the profile keeps following the defaults for it
+        const PROFILE_FIELDS = [
+            { key: 'name', type: 'text', locked: true, description: 'The name in game. An agent is known by it here, so it cannot be changed: make a new agent instead' },
+            { key: 'model', type: 'model', description: 'The chat model: a name like "claude-code/sonnet", or an object like {"api": "openai", "model": "gpt-5", "params": {}}' },
+            { key: 'code_model', type: 'model', description: 'The model that writes code for newAction. The chat model if empty' },
+            { key: 'vision_model', type: 'model', description: 'The model that looks at images. The chat model if empty' },
+            { key: 'embedding', type: 'model', description: 'The embedding model, used to pick examples and skills' },
+            { key: 'speak_model', type: 'model', description: 'The text to speech model, used when the speak setting is on' },
+            { key: 'cooldown', type: 'number', description: 'Milliseconds to wait between requests to the model' },
+            { key: 'max_tokens', type: 'number', description: 'The most tokens a response may have. The model default if empty' },
+        ];
+        const PROFILE_PROMPTS = [
+            { key: 'conversing', description: 'The system prompt for every chat response' },
+            { key: 'coding', description: 'The system prompt when writing code for newAction' },
+            { key: 'saving_memory', description: 'The prompt that sums up old conversation into memory' },
+            { key: 'bot_responder', description: 'The prompt that decides whether to answer another bot while busy' },
+            { key: 'image_analysis', description: 'The system prompt for looking at an image' },
+        ];
+        let profileDefaults = {};
+        const asText = (value) => value === undefined || value === null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+
+        function buildProfileForm() {
+            const profile = originalSettings?.profile || {};
+            byId('profileFields').innerHTML = PROFILE_FIELDS.map(f => {
+                const id = 'profile-' + f.key;
+                return `<div class="setting"><label for="${id}" title="${esc(f.description)}">${esc(f.key)}</label>` +
+                    `<input type="${f.type === 'number' ? 'number' : 'text'}" id="${id}" title="${esc(f.description)}" spellcheck="false" autocomplete="off"
+                        value="${esc(asText(profile[f.key]))}" placeholder="${esc(asText(profileDefaults[f.key]))}" ${f.locked ? 'disabled' : ''}></div>`;
+            }).join('');
+            byId('profilePrompts').innerHTML = PROFILE_PROMPTS.map(p => {
+                const id = 'profile-' + p.key;
+                return `<div class="prompt">
+                    <div class="prompt-head"><label for="${id}" title="${esc(p.description)}">${esc(p.key)}</label><span class="state" id="${id}-state"></span>
+                        <button type="button" class="quiet" id="${id}-reset" onclick='resetPrompt(${esc(JSON.stringify(p.key))})'>Use default</button></div>
+                    <textarea id="${id}" spellcheck="false" title="${esc(p.description)}">${esc(asText(profile[p.key] ?? profileDefaults[p.key]))}</textarea>
+                </div>`;
+            }).join('');
+            for (const el of byId('paneProfile').querySelectorAll('input, textarea')) el.addEventListener('input', onSettingsInput);
+            byId('profileNote').textContent = `Prompts not set by this profile come from the ${originalSettings?.base_profile || 'base'} base profile. ` +
+                'Changes hold while the mindserver runs: the profile file is not rewritten.';
+            markPrompts();
+        }
+
+        function markPrompts() {
+            for (const p of PROFILE_PROMPTS) {
+                const input = byId('profile-' + p.key);
+                if (!input) continue;
+                const custom = input.value !== asText(profileDefaults[p.key]);
+                byId(`profile-${p.key}-state`).textContent = custom ? 'set by this profile' : 'default';
+                byId(`profile-${p.key}-reset`).hidden = !custom;
+            }
+        }
+
+        function resetPrompt(key) {
+            byId('profile-' + key).value = asText(profileDefaults[key]);
+            onSettingsInput();
+        }
+
+        // the profile as edited: the original with these fields changed, so its examples, modes and anything else are kept
+        function readProfileForm() {
+            const profile = JSON.parse(JSON.stringify(originalSettings?.profile || {}));
+            for (const f of PROFILE_FIELDS) {
+                const input = byId('profile-' + f.key);
+                if (f.locked || !input) continue;
+                const text = input.value.trim();
+                if (text === '') { delete profile[f.key]; continue; }
+                if (f.type === 'number') profile[f.key] = Number(text);
+                else if (text.startsWith('{')) { try { profile[f.key] = JSON.parse(text); } catch { profile[f.key] = text; } }
+                else profile[f.key] = text;
+            }
+            for (const p of PROFILE_PROMPTS) {
+                const input = byId('profile-' + p.key);
+                if (!input) continue;
+                if (input.value === asText(profileDefaults[p.key])) delete profile[p.key];
+                else profile[p.key] = input.value;
+            }
+            return profile;
+        }
+        function onSettingsInput() {
+            markPrompts();
+            const model = byId('profile-model');
+            const no_model = !!model && model.value.trim() === '' && !profileDefaults.model;
+            byId('applySettingsBtn').disabled = no_model || !settingsChanged();
+            byId('applySettingsBtn').title = no_model ? 'The profile needs a model' : '';
+        }
         async function openAgentSettings(name) {
             settingsAgent = name;
-            byId('settingsTitle').textContent = `${name} settings`;
+            byId('settingsTitle').textContent = name;
             const settings = await fetchAgentSettings(name);
             originalSettings = JSON.parse(JSON.stringify(settings || {}));
+            const base_profile = originalSettings.base_profile ?? settingsSpec.base_profile?.default;
+            const res = await new Promise(resolve => socket.emit('get-profile-defaults', base_profile, resolve));
+            profileDefaults = res?.defaults || {};
             buildForm(byId('agentSettingsForm'), originalSettings, 'agent-', onSettingsInput);
+            buildProfileForm();
+            showSettingsTab('settings');
             onSettingsInput();
             settingsDialog.showModal();
         }
         byId('discardSettingsBtn').addEventListener('click', () => {
             buildForm(byId('agentSettingsForm'), originalSettings, 'agent-', onSettingsInput);
+            buildProfileForm();
             onSettingsInput();
         });
         byId('applySettingsBtn').addEventListener('click', () => {
             if (!settingsAgent) return;
-            const edited = { profile: originalSettings?.profile || {}, ...readForm('agent-') };
+            const edited = { profile: readProfileForm(), ...readForm('agent-') };
             socket.emit('set-agent-settings', settingsAgent, edited);
             agentSettings[settingsAgent] = edited;
             applyView(settingsAgent);

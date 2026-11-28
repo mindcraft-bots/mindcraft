@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import * as mindcraft from './mindcraft.js';
 import { readFileSync } from 'fs';
+import { profileDefaults } from '../utils/profiles.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Mindserver is:
@@ -312,6 +313,30 @@ export function createMindServer(host_public = false, port = 8080) {
             if (!agent?.socket || !agent.in_game) return callback?.({ error: `${agentName} is not in game.` });
             const { from, ...rest } = command ?? {};
             agent.socket.emit('run-command', from || 'ADMIN', rest, (res) => callback?.(res));
+        });
+
+        // switches one of an agent's modes. it is kept in the agent's profile here too, so a restart does not undo it
+        socket.on('set-mode', (agentName, mode_name, on, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback?.({ error: `${agentName} is not in game.` });
+            agent.socket.timeout(5000).emit('set-mode', mode_name, !!on, (err, res) => {
+                if (err) return callback?.({ error: `${agentName} did not answer.` });
+                if (res?.modes) {
+                    // every mode, not only this one: a profile that sets some modes no longer gets the base profile's for the rest
+                    const profile = agent.settings.profile ??= {};
+                    profile.modes = Object.fromEntries(res.modes.map(mode => [mode.name, mode.on]));
+                }
+                callback?.(res);
+            });
+        });
+
+        // what a profile gets for the keys it leaves out, under a base profile: the page shows these where a profile sets nothing
+        socket.on('get-profile-defaults', (base_profile, callback) => {
+            try {
+                callback({ defaults: profileDefaults(base_profile) });
+            } catch (error) {
+                callback({ error: error.message });
+            }
         });
 
         socket.on('bot-output', (agentName, message) => {
