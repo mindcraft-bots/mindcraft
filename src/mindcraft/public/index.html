@@ -266,15 +266,11 @@
         .inventory[hidden] { display: none; }
         .inventory .none { grid-column: 1 / -1; color: var(--faint); font-size: 13px; padding: 4px 0; }
 
-        .modes {
-            margin: 6px 12px 0;
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-            gap: 2px 10px;
-        }
+        /* in the order the agent runs them, which is their priority: down the first column, then the next */
+        .modes { margin: 6px 12px 0; columns: 180px; column-gap: 10px; }
         .modes[hidden] { display: none; }
-        .modes .none { grid-column: 1 / -1; color: var(--faint); font-size: 13px; padding: 4px 0; }
-        .mode { display: flex; align-items: center; gap: 8px; padding: 4px 5px; font-size: 13px; border-radius: 5px; cursor: pointer; min-width: 0; }
+        .modes .none { color: var(--faint); font-size: 13px; padding: 4px 0; }
+        .mode { break-inside: avoid; margin-bottom: 2px; display: flex; align-items: center; gap: 8px; padding: 4px 5px; font-size: 13px; border-radius: 5px; cursor: pointer; min-width: 0; }
         .mode:hover { background: var(--panel-2); }
         .mode .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -679,7 +675,7 @@
                     </button>
                     <div class="inventory" data-part="inventory" ${open ? '' : 'hidden'}><span class="none">empty</span></div>
                     <button class="inv-toggle" aria-expanded="${!!modesOpen[agent.name]}" data-part="modesToggle" ${disabled} onclick='toggleModes(${q})'>
-                        <span class="chev">▸</span> ${toggleIcon('redstone_torch', agent.name)} Auto actions <span class="meta" data-part="modesMeta"></span>
+                        <span class="chev">▸</span> ${toggleIcon('redstone_torch', agent.name)} Auto Actions <span class="meta" data-part="modesMeta"></span>
                     </button>
                     <div class="modes" data-part="modes" ${modesOpen[agent.name] && agent.in_game ? '' : 'hidden'}><span class="none">loading…</span></div>
                     <button class="inv-toggle" aria-expanded="${!!commandsOpen[agent.name]}" data-part="cmdToggle" ${disabled} onclick='toggleCommands(${q})'>
