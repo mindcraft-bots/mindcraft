@@ -91,7 +91,8 @@ export function getFullState(agent) {
                 chestplate: chestplate ? chestplate.name : null,
                 leggings: leggings ? leggings.name : null,
                 boots: boots ? boots.name : null,
-                mainHand: bot.heldItem ? bot.heldItem.name : null
+                mainHand: bot.heldItem ? bot.heldItem.name : null,
+                offHand: bot.inventory.slots[bot.getEquipmentDestSlot('off-hand')]?.name ?? null
             }
         },
         nearby: {

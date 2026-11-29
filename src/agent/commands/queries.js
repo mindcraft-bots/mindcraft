@@ -96,6 +96,16 @@ export const queryList = [
             if (!helmet && !chestplate && !leggings && !boots)
                 res += 'Nothing';
 
+            // these are in the counts above too: this says which of them are in the hands
+            let off_hand = bot.inventory.slots[bot.getEquipmentDestSlot('off-hand')];
+            if (bot.heldItem || off_hand) {
+                res += '\nHOLDING: ';
+                if (bot.heldItem)
+                    res += `\nMain hand: ${bot.heldItem.name}`;
+                if (off_hand)
+                    res += `\nOff hand: ${off_hand.name}`;
+            }
+
             return pad(res);
         }
     },

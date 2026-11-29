@@ -307,6 +307,17 @@ export function createMindServer(host_public = false, port = 8080) {
             });
         });
 
+        // an agent's conversation as the model sees it now: {turns: [{role, content}], memory}, and with the option
+        // {system_prompt: true} also system_prompt, the one its last conversation request was sent with
+        socket.on('get-history', (agentName, options, callback) => {
+            if (typeof options === 'function') [options, callback] = [{}, options];
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback({ error: `${agentName} is not in game.` });
+            agent.socket.timeout(5000).emit('get-history', options ?? {}, (err, res) => {
+                callback(err ? { error: `${agentName} did not answer.` } : res);
+            });
+        });
+
         // runs a command as {name, params}. the callback gets what it reported once it has finished, which for an action can take minutes
         socket.on('run-command', (agentName, command, callback) => {
             const agent = agent_connections[agentName];

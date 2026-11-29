@@ -215,6 +215,7 @@ export class Prompter {
 
             let prompt = this.profile.conversing;
             prompt = await this.replaceStrings(prompt, messages, this.convo_examples);
+            this.last_system_prompt = prompt; // kept for the MindServer page, which shows it as it was sent
             let generation;
 
             try {

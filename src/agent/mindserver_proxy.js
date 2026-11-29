@@ -84,6 +84,16 @@ class MindServerProxy {
             callback(getCommandSpec());
         });
 
+        // what the model is shown of the conversation right now: the turns still in context, and the memory the older ones were summarized into
+        // with {system_prompt: true} also the system prompt of the last conversation request, as it was sent: it is long, so only when asked for
+        this.socket.on('get-history', (options, callback) => {
+            const history = this.agent?.history;
+            if (!history) return callback({ error: 'No history yet.' });
+            const res = { turns: history.getHistory(), memory: history.memory ?? '' };
+            if (options?.system_prompt) res.system_prompt = this.agent.prompter?.last_system_prompt ?? '';
+            callback(res);
+        });
+
         // a command picked in the MindServer page, as {name, params}. answers once it has finished, with what it reported
         this.socket.on('run-command', async (from, command, callback) => {
             try {

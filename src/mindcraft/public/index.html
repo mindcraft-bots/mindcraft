@@ -109,15 +109,31 @@
         .header-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
         .username { width: 150px; }
 
-        main { padding: 16px 20px 24px; }
-        #agents {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(min(100%, 560px), 1fr));
-            gap: 14px;
-            align-items: start;
+        main { padding: 12px 14px 16px; }
+        /* columns of cards, each its own stack: a card that grows only pushes down the ones under it. layoutColumns() fills them */
+        #agents { display: flex; gap: 10px; align-items: flex-start; }
+        .agent-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+        /* controls for all the agents at once, or all the ones the search leaves */
+        .group-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+        .group-bar input { flex: 0 1 240px; font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-width: 0; }
+        .group-bar .first { margin-left: auto; } /* the search on the left, the buttons on the right */
+        .agent[hidden] { display: none; }
+        .agent-stub {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            min-height: 42px;
+            background: transparent;
+            border: 1px dashed var(--line);
+            border-radius: var(--radius);
+            color: var(--muted);
         }
+        .agent-stub:hover:not(:disabled) { background: var(--panel); color: var(--text); border-color: var(--faint); }
+        .agent-stub span { font-size: 18px; line-height: 1; }
+        .username-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
         .empty-state {
-            grid-column: 1 / -1;
+            flex: 1;
             display: flex;
             flex-direction: column;
             align-items: center;
@@ -140,7 +156,7 @@
             display: flex;
             align-items: center;
             gap: 8px;
-            padding: 10px 12px;
+            padding: 5px 8px 5px 10px;
             border-bottom: 1px solid var(--line);
             flex-wrap: wrap;
         }
@@ -161,48 +177,70 @@
         .pill.thinking { color: var(--text); }
         .pill.stopped { color: var(--red); }
         .pill.warn { color: var(--amber); }
-        .agent-head .actions { margin-left: auto; display: flex; gap: 4px; }
+        .agent-head .actions { margin-left: auto; display: flex; gap: 2px; }
+        .agent-head .actions button { padding: 5px; }
+        /* minimized: the name, what it is doing and the buttons */
+        .agent.min > :not(.agent-head) { display: none; }
+        .agent.min .agent-head { border-bottom: none; }
 
-        .agent-body {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 12px;
-            padding: 12px;
-        }
-        .agent-body.with-view { grid-template-columns: minmax(0, 1.5fr) minmax(200px, 1fr); }
-        @container (max-width: 520px) { .agent-body.with-view { grid-template-columns: 1fr; } }
-        .agent { container-type: inline-size; }
-        .view {
-            position: relative;
-            aspect-ratio: 800 / 512;
-            background: #0c0d0e;
-            border-radius: 6px;
-            overflow: hidden;
-        }
+        .agent-body { display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 2px; }
+        /* the stage holds health, food and where the agent is. with the view on it is the view, and those are drawn over it like the game's own screen */
+        .stage { position: relative; }
+        .view { aspect-ratio: 800 / 512; background: #0c0d0e; border-radius: 6px; overflow: hidden; }
+        .view[hidden] { display: none; }
         .view img { width: 100%; height: 100%; object-fit: cover; display: block; }
-        .view-eye {
-            position: absolute;
-            top: 8px;
-            right: 8px;
-            display: flex;
-            padding: 6px;
-            background: rgba(0, 0, 0, 0.45);
-            border: none;
-            color: #fff;
-            opacity: 0;
-            transition: opacity 0.15s;
-        }
-        .view:hover .view-eye, .view-eye:focus-visible { opacity: 1; }
-        .view-eye:hover:not(:disabled) { background: rgba(0, 0, 0, 0.7); }
-        @media (hover: none) { .view-eye { opacity: 1; } }
+        .hud { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+        .vitals { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; } /* health left, food right, as in game */
+        .view-ctl { position: absolute; right: 0; bottom: 0; display: flex; align-items: center; gap: 6px; }
+        .view-ctl .pill { background: none; padding: 0; }
+        .view-eye { display: flex; padding: 6px; }
         button.icon { display: flex; align-items: center; padding: 5px 8px; }
         button.icon.on { color: var(--green); }
-
-        .stats { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+        .stage.with-view .hud {
+            position: absolute;
+            inset: 0;
+            padding: 10px;
+            flex-direction: column-reverse; /* facts in the top corner, hearts and food along the bottom */
+            justify-content: space-between;
+            align-items: stretch;
+            pointer-events: none;
+        }
+        .stage.with-view .facts {
+            align-self: flex-start;
+            padding: 4px 8px;
+            background: rgba(0, 0, 0, 0.4);
+            border-radius: 4px;
+            color: #fff;
+            text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.8);
+            max-width: calc(100% - 50px);
+        }
+        .stage.with-view .facts dt { color: #d0d3d8; }
+        .stage.with-view .icons { filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.6)); }
+        .stage.with-view .view-ctl { top: 8px; right: 8px; bottom: auto; }
+        /* full view: under its top row the card is only its view, with what is drawn over it. it needs the view to be showing */
+        .view-ctl .full-btn { display: none; }
+        .stage.with-view .view-ctl .full-btn { display: flex; }
+        .agent.full:has(.stage.with-view) > :not(.agent-head, .agent-body) { display: none; }
+        .agent.full:has(.stage.with-view) .agent-body { padding: 0; }
+        .agent.full:has(.stage.with-view) .view { border-radius: 0; }
+        /* what it holds and wears: one row under the facts, or on the view the hands above the hearts and food and the armor under the eye */
+        .gear { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
+        .stage.with-view .gear { display: contents; }
+        .stage.with-view .slot { background: rgba(0, 0, 0, 0.4); border-color: rgba(255, 255, 255, 0.22); }
+        .stage.with-view .hands { position: absolute; left: 10px; right: 10px; bottom: 34px; justify-content: space-between; pointer-events: none; }
+        .stage.with-view .hands .slot { width: 50px; height: 50px; pointer-events: auto; }
+        .stage.with-view .hands .slot img { width: 40px; height: 40px; }
+        .stage.with-view .hands .slot.empty { visibility: hidden; }
+        .stage.with-view .armor { position: absolute; top: 42px; right: 8px; flex-direction: column; flex-wrap: nowrap; gap: 3px; }
+        .stage.with-view .armor .slot { width: 34px; height: 34px; }
+        .stage.with-view .armor .slot img { width: 26px; height: 26px; }
+        .stage.with-view .armor .slot.empty { display: none; }
+        .stage.with-view .view-eye { background: rgba(0, 0, 0, 0.45); border-color: transparent; color: #fff; }
+        .stage.with-view .view-eye:hover:not(:disabled) { background: rgba(0, 0, 0, 0.7); }
         .icons { display: flex; min-height: 18px; }
         .icons .icon { position: relative; width: 16px; height: 18px; } /* 9 pixel icons every 8 pixels, as the game spaces them */
         .icons img { position: absolute; inset: 0; width: 18px; height: 18px; image-rendering: pixelated; }
-        .facts { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 13px; }
+        .facts { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 1px 10px; font-size: 13px; }
         .facts dt { color: var(--muted); }
         .facts dd { margin: 0; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .slots { display: flex; gap: 4px; flex-wrap: wrap; }
@@ -231,26 +269,35 @@
             font-variant-numeric: tabular-nums;
         }
 
-        .last-message {
-            margin: 10px 12px 0;
-            padding: 8px 10px;
-            background: var(--panel-2);
-            border-radius: 6px;
-            color: var(--muted);
-            font-size: 13px;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-        .last-message:empty { display: none; }
+        /* the agent's latest message, beside the History title */
+        .inv-toggle .last { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .history { margin: 0 6px 6px; white-space: normal; padding: 6px 8px; max-height: 380px; overflow: auto; background: var(--panel); border-radius: 6px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; line-height: 1.4; }
+        .history-wrap[hidden] { display: none; }
+        .history-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 0 8px 5px; font-size: 12px; color: var(--muted); }
+        .history-bar label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+        .history-bar .seg { margin-left: auto; display: flex; background: var(--panel); border-radius: 6px; padding: 2px; gap: 2px; }
+        .history-bar .seg button { padding: 2px 9px; font-size: 12px; background: transparent; border-color: transparent; color: var(--muted); }
+        .history-bar .seg button[aria-pressed="true"] { background: var(--panel-3); color: var(--text); }
+        .turn .cmd { font-style: italic; color: var(--blue); }
+        .prompt-text { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--text); }
+        .history .none { color: var(--faint); }
+        .turn { white-space: pre-wrap; overflow-wrap: anywhere; }
+        .turn .who { font-weight: 650; margin-right: 6px; }
+        .turn.system { color: var(--muted); font-size: 12px; }
+        .turn.system .who { color: var(--amber); }
+        .turn.assistant .who { color: var(--green); }
 
+        /* a section's title and, when open, its contents share one background */
+        .section { margin: 4px 8px 0; background: var(--panel-2); border-radius: 6px; }
+        .section .slot { background: var(--panel); }
         .inv-toggle {
-            margin: 10px 12px 0;
+            width: 100%;
+            padding: 4px 8px;
             display: flex;
             align-items: center;
-            gap: 8px;
-            background: var(--panel-2);
-            border-color: var(--panel-2);
+            gap: 7px;
+            background: transparent;
+            border-color: transparent;
             text-align: left;
         }
         .inv-toggle .chev { transition: transform 0.15s; color: var(--muted); }
@@ -258,7 +305,7 @@
         .inv-toggle .meta { margin-left: auto; color: var(--muted); font-size: 12px; }
         .inv-toggle .ico { width: 20px; height: 20px; margin: -2px 0; image-rendering: pixelated; flex: none; } /* the margin keeps the row its height */
         .inventory {
-            margin: 6px 12px 0;
+            padding: 2px 6px 6px;
             display: grid;
             grid-template-columns: repeat(auto-fill, 38px);
             gap: 4px;
@@ -267,24 +314,24 @@
         .inventory .none { grid-column: 1 / -1; color: var(--faint); font-size: 13px; padding: 4px 0; }
 
         /* in the order the agent runs them, which is their priority: down the first column, then the next */
-        .modes { margin: 6px 12px 0; columns: 180px; column-gap: 10px; }
-        .modes[hidden] { display: none; }
+        .modes { columns: 180px; column-gap: 10px; margin: 0 -4px; }
+        .sub-head { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+        .sub-head span { color: var(--faint); }
         .modes .none { color: var(--faint); font-size: 13px; padding: 4px 0; }
-        .mode { break-inside: avoid; margin-bottom: 2px; display: flex; align-items: center; gap: 8px; padding: 4px 5px; font-size: 13px; border-radius: 5px; cursor: pointer; min-width: 0; }
-        .mode:hover { background: var(--panel-2); }
+        .mode { break-inside: avoid; display: flex; align-items: center; gap: 8px; padding: 2px 4px; font-size: 13px; border-radius: 5px; cursor: pointer; min-width: 0; }
+        .mode:hover { background: var(--panel-3); }
         .mode .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-        .commands { margin: 6px 12px 0; display: flex; flex-direction: column; gap: 8px; }
+        .commands { padding: 2px 6px 6px; display: flex; flex-direction: column; gap: 6px; }
         .commands[hidden] { display: none; }
         .commands .none { color: var(--faint); font-size: 13px; }
-        .cmd-list { display: flex; flex-direction: column; gap: 6px; }
+        .cmd-list { display: flex; flex-direction: column; gap: 4px; }
         .cmd-group { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
         .cmd-group > span { width: 56px; color: var(--faint); font-size: 12px; }
-        .cmd-chip { padding: 3px 9px; font-size: 12px; border-radius: 999px; background: var(--panel-2); }
+        .cmd-chip { padding: 3px 9px; font-size: 12px; border-radius: 999px; background: var(--panel-3); }
         .cmd-chip.selected { background: var(--green-dark); border-color: var(--green-dark); color: #fff; }
-        .cmd-form { display: flex; flex-direction: column; gap: 8px; padding: 10px; background: var(--panel-2); border-radius: 6px; }
+        .cmd-form { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--panel); border-radius: 6px; }
         .cmd-form[hidden] { display: none; }
-        .cmd-form .setting { background: var(--panel); }
         .cmd-head { display: flex; gap: 10px; align-items: baseline; font-size: 13px; }
         .cmd-head span { color: var(--muted); }
         .cmd-actions { display: flex; justify-content: flex-end; }
@@ -301,7 +348,7 @@
         }
         .cmd-result.error { color: var(--red); }
 
-        .message-row { display: flex; gap: 6px; padding: 12px; }
+        .message-row { display: flex; gap: 6px; padding: 6px 8px 8px; }
         .message-row input { flex: 1; }
 
         /* dialogs */
@@ -421,15 +468,21 @@
         </button>
         <span class="server-status"><span class="dot wait" id="serverDot"></span><span id="serverText">connecting</span></span>
         <div class="header-actions">
-            <input type="text" id="username" class="username" placeholder="your username" maxlength="16" spellcheck="false" autocomplete="off"
-                title="Messages and commands from this page are sent under this name">
-            <button class="primary" id="newAgentBtn">New agent</button>
-            <button onclick="disconnectAllAgents()">Disconnect all</button>
+            <label class="username-label" title="Messages and commands from this page are sent under this name">username
+                <input type="text" id="username" class="username" placeholder="ADMIN" maxlength="16" spellcheck="false" autocomplete="off">
+            </label>
             <button class="danger" onclick="confirmShutdown()">Shut down</button>
         </div>
     </header>
 
     <main>
+        <div class="group-bar">
+            <input type="search" id="agentSearch" placeholder="Search agents" spellcheck="false" autocomplete="off" oninput="layoutColumns()">
+            <button class="first" onclick="connectAllAgents()">Connect all</button>
+            <button onclick="disconnectAllAgents()">Disconnect all</button>
+            <button id="hideAllBtn" onclick="toggleHideAll()">Hide all</button>
+            <button id="spectateAllBtn" onclick="toggleSpectateAll()">Spectate all</button>
+        </div>
         <div id="agents"></div>
     </main>
 
@@ -620,6 +673,41 @@
         const EYE = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
         const EYE_OFF = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/></svg>';
 
+        const svg = (paths) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+        const ICON = {
+            gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
+            restart: svg('<path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>'),
+            pause: svg('<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>'),
+            expand: svg('<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>'),
+            shrink: svg('<path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/>'),
+            stop: svg('<rect x="5" y="5" width="14" height="14" rx="1"/>'),
+            play: svg('<polygon points="6 3 20 12 6 21 6 3"/>'),
+            x: svg('<path d="M18 6L6 18M6 6l12 12"/>'),
+            minimize: svg('<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>'),
+            maximize: svg('<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>'),
+        };
+
+        // cards showing only their top row and their view. it applies while the view is showing, and the card is whole again when it is not
+        const fullView = {};
+        function toggleFull(n) {
+            fullView[n] = !fullView[n];
+            document.querySelector(`[data-agent="${CSS.escape(n)}"]`)?.classList.toggle('full', fullView[n]);
+            const btn = agentEl(n, 'fullBtn');
+            if (btn) { btn.innerHTML = fullView[n] ? ICON.shrink : ICON.expand; btn.title = fullView[n] ? 'Leave full view' : 'Full view'; }
+        }
+
+        // cards the user has minimized, kept in this browser
+        const minimized = {};
+        try { Object.assign(minimized, JSON.parse(localStorage.getItem('mindcraft_minimized') || '{}')); } catch { /* storage blocked */ }
+        function toggleMinimized(n) {
+            if (minimized[n]) delete minimized[n]; else minimized[n] = true;
+            try { localStorage.setItem('mindcraft_minimized', JSON.stringify(minimized)); } catch { /* storage blocked */ }
+            const card = document.querySelector(`[data-agent="${CSS.escape(n)}"]`);
+            card?.classList.toggle('min', !!minimized[n]);
+            const btn = agentEl(n, 'minBtn');
+            if (btn) { btn.innerHTML = minimized[n] ? ICON.maximize : ICON.minimize; btn.title = minimized[n] ? 'Maximize' : 'Minimize'; }
+        }
+
         // the agent only renders its view while it is shown here, so hiding it frees the CPU and memory it takes
         function toggleView(n) {
             const agent = currentAgents.find(a => a.name === n);
@@ -638,64 +726,166 @@
             const q = esc(JSON.stringify(agent.name));
             const state = agent.in_game ? 'on' : agent.socket_connected ? 'wait' : 'off';
             const connectBtn = agent.in_game
-                ? `<button class="quiet" onclick='disconnectAgent(${q})'>Disconnect</button>`
-                : `<button class="quiet" ${agent.socket_connected ? 'disabled' : ''} onclick='startAgent(${q}, this)'>${agent.socket_connected ? 'Joining…' : 'Connect'}</button>`;
+                ? `<button class="quiet icon" title="Disconnect" aria-label="Disconnect" onclick='disconnectAgent(${q})'>${ICON.pause}</button>`
+                : `<button class="quiet icon" ${agent.socket_connected ? 'disabled' : ''} title="${agent.socket_connected ? 'Joining…' : 'Connect'}" aria-label="Connect" onclick='startAgent(${q}, this)'>${ICON.play}</button>`;
             const disabled = agent.in_game ? '' : 'disabled';
             const open = inventoryOpen[agent.name] === true;
+            const min = !!minimized[agent.name];
+            const full = !!fullView[agent.name];
             return `
-                <article class="agent ${agent.in_game ? '' : 'offline'}" data-agent="${n}">
+                <article class="agent ${agent.in_game ? '' : 'offline'} ${min ? 'min' : ''} ${full ? 'full' : ''}" data-agent="${n}">
                     <div class="agent-head">
                         <span class="dot ${state}" title="${agent.in_game ? 'in game' : agent.socket_connected ? 'joining' : 'not connected'}"></span>
                         <span class="agent-name">${n}</span>
                         <span class="pill" data-part="action">${agent.in_game ? 'idle' : agent.socket_connected ? 'joining' : 'offline'}</span>
-                        <span class="pill warn" data-part="viewStatus" hidden></span>
                         <div class="actions">
-                            <button class="quiet icon" data-part="eyeBtn" ${disabled} onclick='toggleView(${q})'></button>
-                            <button class="quiet" onclick='openAgentSettings(${q})'>Settings</button>
-                            <button class="quiet" ${disabled} onclick='restartAgent(${q})'>Restart</button>
+                            <button class="quiet icon" title="Stop the current action" aria-label="Stop the current action" ${disabled} onclick='sendCommand(${q}, "stop")'>${ICON.stop}</button>
+                            <button class="quiet icon" title="Settings" aria-label="Settings" onclick='openAgentSettings(${q})'>${ICON.gear}</button>
+                            <button class="quiet icon" title="Restart" aria-label="Restart" ${disabled} onclick='restartAgent(${q})'>${ICON.restart}</button>
                             ${connectBtn}
-                            <button class="quiet danger" onclick='removeAgent(${q})'>Remove</button>
+                            <button class="quiet icon danger" title="Remove" aria-label="Remove" onclick='removeAgent(${q})'>${ICON.x}</button>
+                            <button class="quiet icon" data-part="minBtn" title="${min ? 'Maximize' : 'Minimize'}" onclick='toggleMinimized(${q})'>${min ? ICON.maximize : ICON.minimize}</button>
                         </div>
                     </div>
-                    <div class="agent-body" data-part="body">
-                        <div class="view" data-part="view" hidden><img alt="${n}'s view" data-part="viewImg"><button class="view-eye" title="Hide view" onclick='toggleView(${q})'>${EYE_OFF}</button></div>
-                        <div class="stats">
-                            <div class="icons" data-part="health"></div>
-                            <div class="icons" data-part="food"></div>
-                            <dl class="facts">
-                                <dt>position</dt><dd data-part="pos">–</dd>
-                                <dt>biome</dt><dd data-part="biome">–</dd>
-                                <dt>mode</dt><dd data-part="mode">–</dd>
-                            </dl>
-                            <div class="slots" data-part="equipment"></div>
+                    <div class="agent-body">
+                        <div class="stage" data-part="body">
+                            <div class="view" data-part="view" hidden><img alt="${n}'s view" data-part="viewImg"></div>
+                            <div class="hud">
+                                <div class="vitals">
+                                    <div class="icons" data-part="health"></div>
+                                    <div class="icons" data-part="food"></div>
+                                </div>
+                                <dl class="facts">
+                                    <dt>position</dt><dd data-part="pos">–</dd>
+                                    <dt>biome</dt><dd data-part="biome">–</dd>
+                                    <dt>mode</dt><dd data-part="mode">–</dd>
+                                </dl>
+                            </div>
+                            <div class="view-ctl">
+                                <span class="pill warn" data-part="viewStatus" hidden></span>
+                                <button class="quiet icon view-eye full-btn" data-part="fullBtn" title="${full ? 'Leave full view' : 'Full view'}" onclick='toggleFull(${q})'>${full ? ICON.shrink : ICON.expand}</button>
+                                <button class="quiet icon view-eye" data-part="eyeBtn" ${disabled} onclick='toggleView(${q})'></button>
+                            </div>
+                            <div class="gear">
+                                <div class="slots hands" data-part="hands"></div>
+                                <div class="slots armor" data-part="armor"></div>
+                            </div>
                         </div>
                     </div>
-                    <button class="inv-toggle" aria-expanded="${open}" data-part="invToggle" onclick='toggleInventory(${q})'>
-                        <span class="chev">▸</span> ${toggleIcon('chest', agent.name)} Inventory <span class="meta" data-part="invMeta"></span>
-                    </button>
-                    <div class="inventory" data-part="inventory" ${open ? '' : 'hidden'}><span class="none">empty</span></div>
-                    <button class="inv-toggle" aria-expanded="${!!modesOpen[agent.name]}" data-part="modesToggle" ${disabled} onclick='toggleModes(${q})'>
-                        <span class="chev">▸</span> ${toggleIcon('redstone_torch', agent.name)} Auto Actions <span class="meta" data-part="modesMeta"></span>
-                    </button>
-                    <div class="modes" data-part="modes" ${modesOpen[agent.name] && agent.in_game ? '' : 'hidden'}><span class="none">loading…</span></div>
-                    <button class="inv-toggle" aria-expanded="${!!commandsOpen[agent.name]}" data-part="cmdToggle" ${disabled} onclick='toggleCommands(${q})'>
-                        <span class="chev">▸</span> ${toggleIcon('diamond_pickaxe', agent.name)} Commands <span class="meta" data-part="cmdMeta"></span>
-                    </button>
-                    <div class="commands" data-part="commands" ${commandsOpen[agent.name] && agent.in_game ? '' : 'hidden'}>
-                        <div class="cmd-list" data-part="cmdList"></div>
-                        <form class="cmd-form" data-part="cmdForm" hidden onsubmit='event.preventDefault(); runCommand(${q})'></form>
-                        <pre class="cmd-result" data-part="cmdResult" hidden></pre>
+                    <div class="section">
+                        <button class="inv-toggle" aria-expanded="${open}" data-part="invToggle" onclick='toggleInventory(${q})'>
+                            <span class="chev">▸</span> ${toggleIcon('chest', agent.name)} Inventory <span class="meta" data-part="invMeta"></span>
+                        </button>
+                        <div class="inventory" data-part="inventory" ${open ? '' : 'hidden'}><span class="none">empty</span></div>
                     </div>
-                    <div class="last-message" data-part="message">${esc(lastMessage[agent.name] || '')}</div>
+                    <div class="section">
+                        <button class="inv-toggle" aria-expanded="${!!commandsOpen[agent.name]}" data-part="cmdToggle" ${disabled} onclick='toggleCommands(${q})'>
+                            <span class="chev">▸</span> ${toggleIcon('diamond_pickaxe', agent.name)} Commands <span class="meta" data-part="cmdMeta"></span>
+                        </button>
+                        <div class="commands" data-part="commands" ${commandsOpen[agent.name] && agent.in_game ? '' : 'hidden'}>
+                            <div class="sub-head">Auto actions <span data-part="modesMeta"></span></div>
+                            <div class="modes" data-part="modes"><span class="none">loading…</span></div>
+                            <div class="sub-head">Commands</div>
+                            <div class="cmd-list" data-part="cmdList"></div>
+                            <form class="cmd-form" data-part="cmdForm" hidden onsubmit='event.preventDefault(); runCommand(${q})'></form>
+                            <pre class="cmd-result" data-part="cmdResult" hidden></pre>
+                        </div>
+                    </div>
+                    <div class="section">
+                        <button class="inv-toggle" aria-expanded="${!!historyOpen[agent.name]}" data-part="historyToggle" onclick='toggleHistory(${q})'>
+                            <span class="chev">▸</span> ${toggleIcon('writable_book', agent.name)} History <span class="last" data-part="message" title="${esc(lastMessage[agent.name] || '')}">${esc(lastMessage[agent.name] || '')}</span>
+                        </button>
+                        <div class="history-wrap" data-part="historyWrap" ${historyOpen[agent.name] ? '' : 'hidden'}>
+                            <div class="history-bar">
+                                <label title="Show the commands the agent ran as short lines, not as the blocks it wrote"><span class="switch"><input type="checkbox" class="readable-box" ${readableCommands ? 'checked' : ''} onchange="setReadable(this.checked)"><span></span></span>Readable commands</label>
+                                <div class="seg" data-part="historyViews">
+                                    <button aria-pressed="${historyView[agent.name] !== 'prompt'}" data-view="messages" onclick='setHistoryView(${q}, "messages")'>Messages</button>
+                                    <button aria-pressed="${historyView[agent.name] === 'prompt'}" data-view="prompt" onclick='setHistoryView(${q}, "prompt")'>System prompt</button>
+                                </div>
+                            </div>
+                            <div class="history" data-part="history"><span class="none">loading…</span></div>
+                        </div>
+                    </div>
                     <div class="message-row">
                         <input type="text" placeholder="Message ${n}" ${disabled} data-part="input"
                             onkeydown='if (event.key === "Enter") sendFromInput(${q})'>
                         <button class="primary" ${disabled} onclick='sendFromInput(${q})'>Send</button>
-                        <button ${disabled} title="Stop the current action" onclick='sendCommand(${q}, "stop")'>Stop</button>
-                        <button ${disabled} title="Stay in place until told otherwise" onclick='sendCommand(${q}, "stay", { seconds: -1 })'>Stay</button>
                     </div>
                 </article>`;
         }
+
+        // deals the cards into as many columns as fit, in order across them, so the first row still reads left to right.
+        // a card is only moved when it is in the wrong place, since moving one resets what is scrolled inside it
+        const CARD_MIN = 560, CARD_GAP = 10;
+        function layoutColumns() {
+            const all = currentAgents.map(a => agentsEl.querySelector(`[data-agent="${CSS.escape(a.name)}"]`)).filter(Boolean);
+            if (!all.length) return;
+            // the search leaves the cards whose name has its text. the rest are hidden, and parked after the shown ones
+            const shown = new Set(shownAgents().map(a => a.name));
+            all.forEach(card => { card.hidden = !shown.has(card.dataset.agent); });
+            const cards = all.filter(card => !card.hidden);
+            updateGroupBar();
+            // after the last agent, an empty card that makes a new one
+            let stub = agentsEl.querySelector('.agent-stub');
+            if (!stub) {
+                stub = Object.assign(document.createElement('button'), { className: 'agent-stub', innerHTML: '<span>+</span> New agent' });
+                stub.addEventListener('click', openCreateDialog);
+            }
+            cards.push(stub);
+            const count = Math.max(1, Math.min(cards.length, Math.floor((agentsEl.clientWidth + CARD_GAP) / (CARD_MIN + CARD_GAP))));
+            let cols = [...agentsEl.querySelectorAll(':scope > .agent-col')];
+            while (cols.length < count) cols.push(agentsEl.appendChild(Object.assign(document.createElement('div'), { className: 'agent-col' })));
+            cards.forEach((card, i) => {
+                const col = cols[i % count], at = Math.floor(i / count);
+                if (col.children[at] !== card) col.insertBefore(card, col.children[at] ?? null);
+            });
+            all.filter(card => card.hidden).forEach(card => { if (card.parentElement !== cols[0]) cols[0].appendChild(card); });
+            cols.slice(count).forEach(col => { cols[0].append(...col.children); col.remove(); });
+        }
+
+        // ---- all the agents at once ----
+        // these act on the agents the search shows
+        function shownAgents() {
+            const text = byId('agentSearch').value.trim().toLowerCase();
+            return currentAgents.filter(a => !text || a.name.toLowerCase().includes(text));
+        }
+        // starts every shown agent that is not in game or already joining
+        function connectAllAgents() {
+            shownAgents().filter(a => !a.in_game && !a.socket_connected).forEach(a => startAgent(a.name));
+        }
+        // minimizes every card, or brings them all back when they already are
+        function toggleHideAll() {
+            const agents = shownAgents();
+            const hide = agents.some(a => !minimized[a.name]);
+            agents.forEach(a => { if (!!minimized[a.name] !== hide) toggleMinimized(a.name); });
+            updateGroupBar();
+        }
+        // every agent in game shows its view, full. stopping turns off the views this turned on, since each one costs its agent CPU
+        const spectateTurnedOn = new Set();
+        const spectating = () => { const a = shownAgents().filter(x => x.in_game); return a.length > 0 && a.every(x => x.view_on && fullView[x.name]); };
+        function toggleSpectateAll() {
+            const agents = shownAgents().filter(a => a.in_game);
+            const stop = spectating();
+            for (const a of agents) {
+                if (stop) {
+                    if (fullView[a.name]) toggleFull(a.name);
+                    if (spectateTurnedOn.delete(a.name) && a.view_on) toggleView(a.name);
+                } else {
+                    if (minimized[a.name]) toggleMinimized(a.name);
+                    if (!a.view_on) { toggleView(a.name); spectateTurnedOn.add(a.name); }
+                    if (!fullView[a.name]) toggleFull(a.name);
+                }
+            }
+            updateGroupBar();
+        }
+        function updateGroupBar() {
+            const agents = shownAgents();
+            byId('hideAllBtn').textContent = agents.length && agents.every(a => minimized[a.name]) ? 'Show all' : 'Hide all';
+            byId('spectateAllBtn').textContent = spectating() ? 'Stop spectating' : 'Spectate all';
+        }
+        new ResizeObserver(layoutColumns).observe(agentsEl);
+        window.addEventListener('resize', layoutColumns);
+        setInterval(layoutColumns, 2000); // a window that is not being drawn gets neither of those
 
         function renderAgents(agents) {
             const prev = Object.fromEntries(currentAgents.map(a => [a.name, a]));
@@ -724,11 +914,13 @@
                 if (!agents.find(a => a.name === name)) {
                     el.remove();
                     delete inventoryOpen[name];
-                    delete modesOpen[name];
+                    delete minimized[name];
+                    delete historyOpen[name];
                     if (views[name]?.url) URL.revokeObjectURL(views[name].url);
                     delete views[name];
                 }
             }
+            layoutColumns();
         }
 
         socket.on('agents-status', async (agents) => {
@@ -740,7 +932,110 @@
             lastMessage[name] = message;
             const el = agentEl(name, 'message');
             if (el) { el.textContent = message; el.title = message; }
+            if (historyOpen[name]) loadHistory(name);
         });
+
+        // ---- history ----
+        // the conversation as the model sees it now: the turns still in its context, without the system prompt or its memory.
+        // asked for only while the section is open
+        const historyOpen = {};
+        const USER_COLORS = ['#5fa8e0', '#c58be0', '#e08bb0', '#5fc8c0', '#e0c05f', '#8f9be8'];
+        function userColor(who) {
+            let h = 0;
+            for (const c of who) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+            return USER_COLORS[h % USER_COLORS.length];
+        }
+        function turnHTML(n, turn) {
+            let who = turn.role === 'assistant' ? n : 'system';
+            let text = String(turn.content ?? '');
+            let color = '';
+            if (turn.role === 'user') {
+                // the agent stores what others say as "name: message"
+                const m = text.match(/^([^\s:]{1,32}): ([\s\S]*)$/);
+                who = m ? m[1] : 'user';
+                if (m) text = m[2];
+                color = ` style="color:${userColor(who)}"`;
+            }
+            const body = readableCommands && turn.role === 'assistant' ? readableHTML(text) : esc(text);
+            return `<div class="turn ${esc(turn.role)}"><span class="who"${color}>${esc(who)}</span>${body}</div>`;
+        }
+
+        // a command the agent wrote, as one short line: "used moveAway distance: 5"
+        const usedHTML = (name, args) => `<span class="cmd">used ${esc(name)}${args ? ' ' + esc(args) : ''}</span>`;
+        // the older way of writing one, !name(args), in the text around the blocks
+        function proseHTML(text) {
+            return text.split(/(?<=^|\s)(![a-zA-Z]\w*(?:\([^)]*\))?)/).map((part, i) => {
+                if (i % 2 === 0) return esc(part);
+                const m = part.match(/^!(\w+)(?:\(([^)]*)\))?$/);
+                return usedHTML(m[1], m[2]);
+            }).join('');
+        }
+        // an agent's turn with each command block it wrote replaced by that line
+        function readableHTML(text) {
+            let html = '', last = 0;
+            for (const m of text.matchAll(/```([^\n`]*)\n?([\s\S]*?)```/g)) {
+                let cmd;
+                try { cmd = JSON.parse(m[2]); } catch { /* not a command: left as written */ }
+                if (!cmd?.name) continue;
+                const before = text.slice(last, m.index).trimEnd();
+                const args = Object.entries(cmd.params ?? {}).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', ');
+                html += proseHTML(before) + (before ? '\n' : '') + usedHTML(cmd.name, args);
+                last = m.index + m[0].length;
+            }
+            return html + proseHTML(text.slice(last));
+        }
+
+        // one setting for every agent's history, kept in this browser
+        let readableCommands = true;
+        try { readableCommands = localStorage.getItem('mindcraft_readable_commands') !== 'false'; } catch { /* storage blocked */ }
+        function setReadable(on) {
+            readableCommands = !!on;
+            try { localStorage.setItem('mindcraft_readable_commands', String(readableCommands)); } catch { /* storage blocked */ }
+            document.querySelectorAll('.readable-box').forEach(box => { box.checked = readableCommands; });
+            currentAgents.forEach(a => { if (historyOpen[a.name]) loadHistory(a.name); });
+        }
+
+        // which of the two the open section shows: the messages, or the system prompt the last request was sent with
+        const historyView = {};
+        function setHistoryView(n, view) {
+            historyView[n] = view;
+            agentEl(n, 'historyViews')?.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
+            loadHistory(n);
+        }
+
+        function loadHistory(n) {
+            const view = historyView[n] === 'prompt' ? 'prompt' : 'messages';
+            socket.emit('get-history', n, { system_prompt: view === 'prompt' }, res => {
+                const box = agentEl(n, 'history');
+                if (!box || view !== (historyView[n] === 'prompt' ? 'prompt' : 'messages')) return;
+                const key = JSON.stringify([view, readableCommands, res?.error ?? (view === 'prompt' ? res?.system_prompt : res?.turns)]);
+                if (box.dataset.key === key) return;
+                const sameView = box.dataset.view === view;
+                box.dataset.key = key;
+                box.dataset.view = view;
+                if (res?.error || !res?.turns) { box.innerHTML = `<span class="none">${esc(res?.error || 'no history')}</span>`; return; }
+                if (view === 'prompt') {
+                    // refreshed in place: the place being read is kept
+                    const top = box.scrollTop;
+                    box.innerHTML = res.system_prompt ? `<div class="prompt-text">${esc(res.system_prompt)}</div>`
+                        : '<span class="none">nothing sent to the model yet</span>';
+                    box.scrollTop = sameView ? top : 0;
+                    return;
+                }
+                const atEnd = !sameView || box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+                box.innerHTML = res.turns.length ? res.turns.map(t => turnHTML(n, t)).join('')
+                    : '<span class="none">nothing in context yet</span>';
+                if (atEnd) box.scrollTop = box.scrollHeight; // stays on the newest unless scrolled up to read
+            });
+        }
+        function toggleHistory(n) {
+            historyOpen[n] = !historyOpen[n];
+            const box = agentEl(n, 'historyWrap');
+            if (box) box.hidden = !historyOpen[n];
+            agentEl(n, 'historyToggle')?.setAttribute('aria-expanded', String(historyOpen[n]));
+            if (historyOpen[n]) loadHistory(n);
+        }
+        setInterval(() => currentAgents.forEach(a => { if (historyOpen[a.name] && !minimized[a.name]) loadHistory(a.name); }), 2000);
 
         // ---- hearts and food, with the game's own sprites ----
         // like the game draws them: an empty background, with a full or half icon on top
@@ -791,10 +1086,12 @@
             }
 
             const e = st.inventory?.equipment;
-            const equipment = agentEl(name, 'equipment');
-            if (equipment && e) {
-                equipment.innerHTML = [
-                    slotHTML(e.mainHand, 1, 'hand', name),
+            const hands = agentEl(name, 'hands');
+            const armor = agentEl(name, 'armor');
+            if (hands && armor && e) {
+                // the off hand on the left and the main hand on the right, as the game draws them
+                hands.innerHTML = slotHTML(e.offHand, 1, 'off hand', name) + slotHTML(e.mainHand, 1, 'main hand', name);
+                armor.innerHTML = [
                     slotHTML(e.helmet, 1, 'head', name),
                     slotHTML(e.chestplate, 1, 'chest', name),
                     slotHTML(e.leggings, 1, 'legs', name),
@@ -894,12 +1191,12 @@
         function restartAgent(n) { socket.emit('restart-agent', n); }
         function disconnectAgent(n) { socket.emit('stop-agent', n); }
         function startAgent(n, btn) {
-            if (btn) { btn.disabled = true; btn.textContent = 'Joining…'; }
+            if (btn) { btn.disabled = true; btn.title = 'Joining…'; }
             socket.emit('start-agent', n);
             // the card is redrawn when it joins. if it never does, let it be tried again
             setTimeout(() => {
                 const a = currentAgents.find(x => x.name === n);
-                if (btn?.isConnected && a && !a.in_game && !a.socket_connected) { btn.disabled = false; btn.textContent = 'Connect'; }
+                if (btn?.isConnected && a && !a.in_game && !a.socket_connected) { btn.disabled = false; btn.title = 'Connect'; }
             }, 10000);
         }
         function removeAgent(n) {
@@ -932,14 +1229,6 @@
 
         // ---- modes ----
         // a switch for each of the agent's modes, from its state: the page calls them auto actions. the agent says which exist, so new ones show up here by themselves
-        const modesOpen = {};
-        function toggleModes(n) {
-            modesOpen[n] = !modesOpen[n];
-            const panel = agentEl(n, 'modes');
-            if (panel) panel.hidden = !modesOpen[n];
-            agentEl(n, 'modesToggle')?.setAttribute('aria-expanded', String(modesOpen[n]));
-        }
-
         function applyModes(n, list) {
             const panel = agentEl(n, 'modes');
             if (!panel || !Array.isArray(list)) return;
@@ -1137,7 +1426,6 @@
             buildForm(byId('createForm'), null, 'create-');
             createDialog.showModal();
         }
-        byId('newAgentBtn').addEventListener('click', openCreateDialog);
         byId('uploadProfileBtn').addEventListener('click', () => byId('profileFileInput').click());
         function setCreateStatus(text, error = false) {
             const el = byId('createStatus');
