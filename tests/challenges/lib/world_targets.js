@@ -6,6 +6,7 @@ import { createHash } from 'crypto';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { inDimension } from './world_server.js';
 
 // The targets are in targets.json, one entry each. A new target is a new entry:
 //   collect - block names asked for with !collectBlocks, in the order tried (an ore's deepslate kind comes with it)
@@ -41,9 +42,12 @@ const pick = (rng, list) => list[Math.floor(rng() * list.length)];
 /**
  * A bot's starting things: the tools its target needs, then a draw of weapon, shield, bow, armor, food and
  * blocks. Many draws come out without a shield or a bow, as is usual in play.
+ * @param {[string, number, string|null, number][]} extras - what a world adds to the draw: item, count, slot and
+ *   the chance of having it (the nether's golden boots, which keep piglins calm). Drawn last, so a world with
+ *   extras gives the same kit otherwise.
  * @returns {[string, number, string?][]} item, count and, for what is worn or held, the slot.
  */
-export function kitFor(world, target_name, index) {
+export function kitFor(world, target_name, index, extras = []) {
     const rng = seeded(world, target_name, index, 'kit');
     const kit = [];
     for (const [tool, tiers, chance] of target(target_name).tools) {
@@ -66,6 +70,12 @@ export function kitFor(world, target_name, index) {
     const blocks = pick(rng, [0, 0, 16, 32, 64]);
     if (blocks) kit.push([pick(rng, ['dirt', 'cobblestone']), blocks]);
     if (rng() < 0.3) kit.push(['torch', 16]);
+    for (const [item, count, slot, chance] of extras ?? []) {
+        if (rng() >= chance) continue;
+        // what is worn takes the place of what the draw put in that slot
+        if (slot) kit.splice(0, kit.length, ...kit.filter(entry => entry[2] !== slot));
+        kit.push(slot ? [item, count, slot] : [item, count]);
+    }
     return kit;
 }
 
@@ -73,13 +83,31 @@ export function kitFor(world, target_name, index) {
  * Where a bot starts: a point on the surface of the world's start area, on dry ground with room to stand.
  * The points tried come from the seed, and the first one that will do is taken.
  * @param {Rcon} rcon - the start area has to be loaded.
- * @param {{ center: number[], area: number, min_y?: number }} world_info - min_y: the lowest a start may be, 60 if not given
+ * @param {{ center: number[], area: number, min_y?: number, max_y?: number, dimension?: string }} world_info - min_y: the lowest
+ *   a start may be, 60 if not given. In the nether there is no surface: a start is the highest floor of a column
+ *   between min_y (33, just over the lava sea) and max_y (100) with three blocks of air over it, not over lava,
+ *   fire or magma, and with ground on all four sides, so that it is not a pillar or a ledge's lip
  * @returns {Promise<number[]>} x, y, z of the block the bot's feet are in.
  */
 export async function startPoint(rcon, world, world_info, target, index) {
     const rng = seeded(world, target, index, 'start');
     const [cx, cz] = world_info.center;
     const half = world_info.area / 2;
+    if (world_info.dimension === 'the_nether') {
+        const test = async (x, y, z, conditions) => /passed/i.test(await rcon.run(inDimension('the_nether', `execute positioned ${x} ${y} ${z} ${conditions}`)));
+        const open = 'if block ~ ~ ~ air if block ~ ~1 ~ air if block ~ ~2 ~ air';
+        const floor = ['air', 'lava', 'fire', 'soul_fire', 'magma_block', '#minecraft:replaceable'].map(block => `unless block ~ ~-1 ~ ${block}`).join(' ');
+        const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => `unless block ~${dx} ~-1 ~${dz} air unless block ~${dx} ~-1 ~${dz} lava`).join(' ');
+        for (let tries = 0; tries < 300; tries++) {
+            const x = Math.floor(cx - half + rng() * world_info.area), z = Math.floor(cz - half + rng() * world_info.area);
+            for (let y = world_info.max_y ?? 100; y >= (world_info.min_y ?? 33); y--) {
+                if (!await test(x, y, z, open)) continue;
+                if (await test(x, y, z, `${floor} ${sides}`)) return [x, y, z];
+                y -= 2; // open here and no floor: the next floor is further down
+            }
+        }
+        throw new Error(`No place to start ${target} ${index} was found in the start area of "${world}".`);
+    }
     for (let tries = 0; tries < 300; tries++) {
         const x = Math.floor(cx - half + rng() * world_info.area), z = Math.floor(cz - half + rng() * world_info.area);
         // the highest block that is not leaves, with nothing wet or wooden under the feet and air to stand in

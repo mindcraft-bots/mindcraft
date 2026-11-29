@@ -37,5 +37,29 @@
         "item": "minecraft:obsidian",
         "weight": 3,
         "tools": [["pickaxe", ["diamond"], 1]]
+    },
+    "quartz": {
+        "collect": ["nether_quartz_ore"],
+        "item": "minecraft:quartz",
+        "weight": 1,
+        "tools": [["pickaxe", ["wooden", "stone", "iron"], 1]]
+    },
+    "gravel": {
+        "collect": ["gravel"],
+        "item": "minecraft:gravel",
+        "weight": 1,
+        "tools": [["shovel", ["stone", "iron"], 0.6]]
+    },
+    "glowstone": {
+        "collect": ["glowstone"],
+        "item": "minecraft:glowstone_dust",
+        "weight": 3,
+        "tools": [["pickaxe", ["stone", "iron"], 0.6]]
+    },
+    "debris": {
+        "collect": ["ancient_debris"],
+        "item": "minecraft:ancient_debris",
+        "weight": 3,
+        "tools": [["pickaxe", ["diamond"], 1]]
     }
 }

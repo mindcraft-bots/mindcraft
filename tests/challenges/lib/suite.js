@@ -1,6 +1,8 @@
 // A suite is a folder in courses/ holding a set of courses. Courses come two ways, and a suite may use both:
 //
 //   <suite>/index.js    exports `courses`, a list, and may export `settings`. Many courses in one file.
+//                       It may export `generate(options)` in place of or beside the list: courses made from
+//                       what the run was asked for (the arenas, from --seed and --lineups).
 //   <suite>/<name>.js   one course to a file, as its default export. The file's name is the course's name.
 //                       Such files may also be in folders inside the suite, one level down. The folder's name
 //                       becomes a tag of its courses (the lab's saved/ and experimental/). Files and folders
@@ -50,14 +52,17 @@ const load = (file) => import(pathToFileURL(file).href);
 /**
  * @param {string} name - the suite's folder in courses/.
  * @param {string} set - 'main', 'heldout' or 'all'.
+ * @param {object} options - for a suite whose index.js makes its courses with generate(): what to make them from.
  * @returns {{ name, courses, settings }} every course carries the suite's settings it has no value of its own for.
  */
-export async function loadSuite(name, set = 'main') {
+export async function loadSuite(name, set = 'main', options = null) {
     const dir = path.join(courses_root, name);
     const has_index = existsSync(path.join(dir, 'index.js'));
     const suite_file = path.join(dir, 'suite.js');
     if (!has_index && !existsSync(suite_file)) throw new Error(`No suite "${name}". There are: ${suiteNames().join(', ')}`);
-    const main = has_index ? await load(path.join(dir, 'index.js')) : { courses: [] };
+    let main = has_index ? await load(path.join(dir, 'index.js')) : { courses: [] };
+    if (main.generate && options && Object.values(options).some(value => value !== undefined))
+        main = { settings: main.settings, courses: main.generate(Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined))) };
     const own = existsSync(suite_file) ? (await load(suite_file)).settings : null;
     const settings = { difficulty: 'easy', time: 'noon', mob_griefing: true, fatal: false, evaluated: true, require: [], title: `${name} challenge`, ...(main.settings ?? {}), ...(own ?? {}) };
 

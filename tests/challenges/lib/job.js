@@ -19,6 +19,17 @@ export async function setupScoreboard(rcon) {
     await rcon.run('scoreboard objectives add pf_pkills playerKillCount');
 }
 
+/** The objective that counts how many mobs of a kind a player has killed. Made the first time it is asked for. */
+const kill_objectives = new Set();
+async function killObjective(rcon, type) {
+    const name = `pfk_${type}`.substring(0, 16);
+    if (!kill_objectives.has(name)) {
+        await rcon.run(`scoreboard objectives add ${name} minecraft.killed:minecraft.${type}`);
+        kill_objectives.add(name);
+    }
+    return name;
+}
+
 export async function position(rcon, agent) {
     const reply = await rcon.run(`data get entity ${agent} Pos`);
     const match = reply.match(/\[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]/);
@@ -66,9 +77,9 @@ const round1 = (value) => Math.round(value * 10) / 10;
  * Moves an agent, and makes sure it arrived. A teleport does nothing to a player who is dead at that moment,
  * between dying and respawning, so it is tried again until the server says it worked.
  */
-export async function teleport(rcon, agent, where) {
+export async function teleport(rcon, agent, where, dimension = null) {
     for (let tries = 0; tries < 8; tries++) {
-        const reply = await rcon.run(`tp ${agent} ${where}`);
+        const reply = await rcon.run(dimension ? `execute in minecraft:${dimension} run tp ${agent} ${where}` : `tp ${agent} ${where}`);
         if (/Teleported/i.test(reply)) return true;
         await sleep(750);
     }
@@ -176,6 +187,11 @@ export async function runJob(job) {
     // a fight's enemies are asked for by kind, the nearest first. a course that only wants the agent to live gets no command at all
     const target_types = [...new Set(job.template.entities.filter(e => /ch_target/.test(e.nbt)).map(e => e.entity))];
     if (goal.kill) result.targets = await targetsLeft(rcon, cell, course.size);
+    // goal.credit: only what the agent itself killed counts, by kind, from the server's own count for the player.
+    // The mobs that stand by (ch_neutral) are counted too, apart: killing them earns nothing
+    const neutral_types = [...new Set(job.template.entities.filter(e => /ch_neutral/.test(e.nbt)).map(e => e.entity))];
+    const built = (type, tag) => job.template.entities.filter(e => e.entity === type && e.nbt.includes(tag)).length;
+    if (goal.credit) for (const type of [...target_types, ...neutral_types]) await rcon.run(`scoreboard players set ${agent} ${await killObjective(rcon, type)} 0`);
     const nextCommand = async () => {
         if (goal.command) return goal.command;
         if (goal.survive || goal.unprompted) return null;
@@ -215,6 +231,7 @@ export async function runJob(job) {
     if (target_types.length) {
         const [x, y, z] = cell.abs([-1, -1, -1]);
         await rcon.run(`execute as @e[tag=ch_target,x=${x},y=${y},z=${z},dx=${course.size[0] + 2},dy=${course.size[1] + 2},dz=${course.size[2] + 2}] run data merge entity @s {NoAI:0b}`);
+        if (neutral_types.length) await rcon.run(`execute as @e[tag=ch_neutral,x=${x},y=${y},z=${z},dx=${course.size[0] + 2},dy=${course.size[1] + 2},dz=${course.size[2] + 2}] run data merge entity @s {NoAI:0b}`);
     }
     let died = false;
     let left = result.targets;
@@ -283,6 +300,16 @@ export async function runJob(job) {
     if (goal.kill) {
         if (!result.success) left = await targetsLeft(rcon, cell, course.size);
         result.kills = result.targets - left;
+        if (goal.credit) {
+            // a kind's count never passes how many of it were built: a magma cube splits, and its halves are kills too
+            result.gone = result.kills; // enemies dead of anything: the agent, each other, a fall into lava
+            result.kills = 0;
+            for (const type of target_types) result.kills += Math.min(built(type, 'ch_target'), await score(rcon, agent, await killObjective(rcon, type)));
+            result.neutral_kills = 0;
+            for (const type of neutral_types) result.neutral_kills += await score(rcon, agent, await killObjective(rcon, type));
+            // every enemy dead is not enough: the agent has to have killed them
+            if (result.success && result.kills < result.targets) result.success = false;
+        }
         result.progress = result.targets ? result.kills / result.targets : 0;
     }
     if (goal.survive) result.progress = Math.min(1, result.time / course.timeout);
@@ -355,6 +382,7 @@ function countBlocks(template, box, block, goal_block) {
  * or for part of the items.
  */
 export function scoreRun(result, course) {
+    if (course.goal.credit) return scoreArena(result);
     if (course.goal.kill || course.goal.survive) return scoreFight(result, course);
     const safety = Math.max(0, 1 - result.deaths * 0.5 - result.damage / 40);
     // blocks lost from what a course protects, and water let into what it wants dry, each cost a tenth of the care
@@ -369,6 +397,18 @@ export function scoreRun(result, course) {
  * The score of a fight, by its own ranking: not dying first, then killing every enemy, then taking little damage.
  * A dead agent gets at most 15, a living one that left enemies 30 to 50, and one that did it all 60 to 100.
  */
+/**
+ * The score of an arena: up to 60 for the share of the enemies the agent itself killed, and up to 40 for coming
+ * out alive (35) and unhurt (5): the split the world suite makes between collecting and staying alive. An agent
+ * that hides and lives gets about 40, one that kills everything and then dies gets 60, and one that kills half
+ * and lives gets about 70: living with some kills is worth more than dying with all of them.
+ */
+function scoreArena(result) {
+    const killed = result.targets ? result.kills / result.targets : 0;
+    const alive = result.deaths > 0 ? 0 : 35 + 5 * (1 - Math.min(1, result.damage / 40));
+    return round1(60 * killed + alive);
+}
+
 function scoreFight(result, course) {
     if (result.deaths > 0) return round1(15 * result.progress);
     if (!result.success) return round1(30 + 20 * result.progress);

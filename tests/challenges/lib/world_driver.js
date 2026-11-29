@@ -8,6 +8,7 @@
 // Everything measured comes from the Minecraft server, not from the agent.
 
 import { position, score, teleport } from './job.js';
+import { inDimension } from './world_server.js';
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const round1 = (value) => Math.round(value * 10) / 10;
@@ -26,13 +27,14 @@ export async function itemCount(rcon, agent, item) {
 
 /** Gives a bot its kit and puts it at its start, alive, fed and with nothing else on it. */
 export async function placeBot(rcon, bot) {
-    const { agent, start, kit } = bot;
+    const { agent, start, kit, dimension } = bot;
     await rcon.run(`gamemode survival ${agent}`);
     await rcon.run(`clear ${agent}`);
     for (const [item, count, slot] of kit)
         await rcon.run(slot ? `item replace entity ${agent} ${slot} with ${item} ${count}` : `give ${agent} ${item} ${count}`);
-    await rcon.run(`spawnpoint ${agent} ${start[0]} ${start[1]} ${start[2]}`);
-    await teleport(rcon, agent, `${start[0] + 0.5} ${start[1]} ${start[2] + 0.5}`);
+    // in the world's dimension: a bot that dies in the nether comes back in the nether
+    await rcon.run(inDimension(dimension, `spawnpoint ${agent} ${start[0]} ${start[1]} ${start[2]}`));
+    await teleport(rcon, agent, `${start[0] + 0.5} ${start[1]} ${start[2] + 0.5}`, dimension);
     await rcon.run(`effect give ${agent} minecraft:instant_health 1 20 true`);
     await rcon.run(`effect give ${agent} minecraft:saturation 1 20 true`);
 }

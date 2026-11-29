@@ -29,6 +29,8 @@ const argv = yargs(hideBin(process.argv))
     .option('courses', { type: 'string', describe: 'Only these courses, by name' })
     .option('set', { type: 'string', default: 'main', choices: ['main', 'heldout', 'all'], describe: 'Which courses: the main ones, the held-out ones that solutions are not developed against, or both' })
     .option('tags', { type: 'string', describe: 'Only courses with one of these tags' })
+    .option('seed', { type: 'string', describe: 'For a suite that makes its courses from a seed (arena): the seed word. "dev" if not given' })
+    .option('lineups', { type: 'number', describe: 'For the arena suite: how many lineups of the seed to make. 20 if not given' })
     .option('repeats', { type: 'number', default: 2, describe: 'Runs of each course per solution' })
     .option('bots', { type: 'number', describe: 'The most bots to run at once, over all solutions. Defaults to max_bots in config.json' })
     .option('agents', { type: 'number', describe: 'Agents per solution. Defaults to an even share of --bots, and is cut back to fit under it' })
@@ -58,7 +60,7 @@ const GAMERULES = [
 // with a human and no solutions named, the human runs alone
 const solution_names = list(argv.solutions ?? (argv.human ? '' : 'base'));
 // the held-out courses are only loaded when asked for
-const suite = await loadSuite(argv.suite, argv.set);
+const suite = await loadSuite(argv.suite, argv.set, { seed: argv.seed, lineups: argv.lineups });
 const courses = getCourses(list(argv.courses), list(argv.tags), suite.courses);
 // A course may ask for a difficulty and a time of day of its own. The server has one of each at a time, so
 // courses that want different ones are held in runs of their own, one after another: this run starts them

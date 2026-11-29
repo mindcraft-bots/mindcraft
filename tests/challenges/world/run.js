@@ -16,7 +16,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { Solution, challenge_root, solutionHash, solutionDir } from '../lib/solution.js';
 import { setupScoreboard } from '../lib/job.js';
-import { WorldServer } from '../lib/world_server.js';
+import { WorldServer, inDimension } from '../lib/world_server.js';
 import { TARGETS, target, kitFor, startPoint } from '../lib/world_targets.js';
 import { placeBot, runBot, deathCauses } from '../lib/world_driver.js';
 import { summarize } from '../lib/world_report.js';
@@ -29,7 +29,7 @@ const argv = yargs(hideBin(process.argv))
     .option('repeats', { type: 'number', default: 1, describe: 'Runs of each solution. The same bots start at the same places with the same kits in every one' })
     .option('parallel', { type: 'number', default: 1, describe: 'How many worlds run at once. Each is a copy of the server on its own ports, made when first needed' })
     .option('world', { type: 'string', describe: 'The world template to run in, from worlds.json. The first one there by default' })
-    .option('bots', { type: 'string', describe: 'How many bots collect what, like logs=10,sand=5. Every target in targets.json by default, --per of each' })
+    .option('bots', { type: 'string', describe: 'How many bots collect what, like logs=10,sand=5. Every target of the world (its targets in worlds.json) by default, --per of each' })
     .option('per', { type: 'number', default: 5, describe: 'Bots per target when --bots is not given' })
     .option('minutes', { type: 'number', default: 10, describe: 'How long a run lasts' })
     .option('difficulty', { type: 'string', default: 'hard', choices: ['peaceful', 'easy', 'normal', 'hard'] })
@@ -52,7 +52,10 @@ if (!world_info) throw new Error(`No world "${world}" in worlds.json. There are:
 // who collects what: [target name, how many]
 const wanted = argv.bots
     ? list(argv.bots).map(entry => { const [name, count] = entry.split('='); return [name, Number(count ?? argv.per)]; })
-    : Object.keys(TARGETS).map(name => [name, argv.per]);
+    : (world_info.targets ?? Object.keys(TARGETS)).map(name => [name, argv.per]);
+const dimension = world_info.dimension ?? null; // the overworld if the world names none
+// the world's own template if it names one: a world in another dimension of a seed can share the seed's template
+const template = world_info.template ?? world;
 const slots = wanted.flatMap(([name, count]) => Array.from({ length: count }, (_, index) => ({ target: target(name), index })));
 const target_names = wanted.map(([name]) => name);
 const config = JSON.parse(readFileSync(path.join(challenge_root, 'config.json'), 'utf8'));
@@ -84,7 +87,8 @@ const GAMERULES = [
 ];
 
 // the kinds counted as monsters about, for the load line
-const MONSTERS = ['zombie', 'husk', 'drowned', 'zombie_villager', 'skeleton', 'stray', 'bogged', 'creeper', 'spider', 'cave_spider', 'enderman', 'witch'];
+const MONSTERS = ['zombie', 'husk', 'drowned', 'zombie_villager', 'skeleton', 'stray', 'bogged', 'creeper', 'spider', 'cave_spider', 'enderman', 'witch',
+    'piglin', 'piglin_brute', 'hoglin', 'ghast', 'blaze', 'magma_cube', 'wither_skeleton'];
 const running = new Set(); // solutions with agents up
 process.on('SIGINT', async () => {
     console.log('\nStopping...');
@@ -98,7 +102,7 @@ const cpuTimes = () => os.cpus().reduce((sum, cpu) => {
 }, { idle: 0, all: 0 });
 const mean = (values) => values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0;
 
-console.log(`World "${world}" (seed ${world_info.seed}), ${slots.length} bots a run: ${wanted.map(([name, count]) => `${count} ${name}`).join(', ')}. ${argv.minutes} minutes, ${argv.difficulty}, time ${argv.time}.`);
+console.log(`World "${world}" (seed ${world_info.seed}${dimension ? ', ' + dimension.replace(/_/g, ' ') : ''}), ${slots.length} bots a run: ${wanted.map(([name, count]) => `${count} ${name}`).join(', ')}. ${argv.minutes} minutes, ${argv.difficulty}, time ${argv.time}.`);
 console.log(`${jobs.length} run${jobs.length > 1 ? 's' : ''}${parallel > 1 ? `, ${parallel} worlds at once (${parallel * slots.length} bots at once)` : ''}. Results in ${out_dir}`);
 
 const rows = [];
@@ -110,7 +114,7 @@ async function runJob(job, server) {
     const run = { solution: job.solution, repeat: job.repeat, label: job.label, instance: server.instance, hash: solutionHash(solutionDir(job.solution)), reset_seconds: null, load: [], line: '' };
     runs.push(run);
     if (argv.reset) {
-        run.reset_seconds = await server.reset(world);
+        run.reset_seconds = await server.reset(template);
         say(`world put back in ${run.reset_seconds} s${server.instance ? ` (server copy ${server.instance}, port ${server.port})` : ''}`);
     }
     else if (!await server.running()) await server.start();
@@ -131,15 +135,15 @@ async function runJob(job, server) {
     for (let x = cx - half; x < cx + half; x += 128) for (let z = cz - half; z < cz + half; z += 128)
         area_boxes.push([x, z, Math.min(x + 127, cx + half), Math.min(z + 127, cz + half)]);
     for (const box of area_boxes) {
-        const reply = await admin.run(`forceload add ${box.join(' ')}`);
+        const reply = await admin.run(inDimension(dimension, `forceload add ${box.join(' ')}`));
         if (/^(Unknown|Incorrect|Too many)/i.test(reply)) throw new Error(`The start area could not be held loaded: ${reply}`);
     }
     for (const [x1, z1, x2, z2] of area_boxes)
-        for (let i = 0; i < 60 && !(/passed/i.test(await admin.run(`execute if loaded ${x1} 0 ${z1}`)) && /passed/i.test(await admin.run(`execute if loaded ${x2} 0 ${z2}`))); i++) await sleep(500);
+        for (let i = 0; i < 60 && !(/passed/i.test(await admin.run(inDimension(dimension, `execute if loaded ${x1} 0 ${z1}`))) && /passed/i.test(await admin.run(inDimension(dimension, `execute if loaded ${x2} 0 ${z2}`)))); i++) await sleep(500);
     await sleep(2000);
     const mine = [];
     for (const slot of slots) mine.push({
-        ...slot, start: await startPoint(admin, world, world_info, slot.target.name, slot.index), kit: kitFor(world, slot.target.name, slot.index),
+        ...slot, dimension, start: await startPoint(admin, world, world_info, slot.target.name, slot.index), kit: kitFor(world, slot.target.name, slot.index, world_info.kit_extras),
     });
 
     const job_dir = path.join(out_dir, 'runs', job.label);
@@ -175,7 +179,7 @@ async function runJob(job, server) {
     await admin.run('effect clear @a[gamemode=survival]');
     await admin.run('scoreboard players reset * pf_deaths');
     await admin.run('scoreboard players reset * pf_dmg');
-    await admin.run('forceload remove all');
+    await admin.run(inDimension(dimension, 'forceload remove all'));
     await admin.run(`time set ${argv.time === 'midnight' ? 'midnight' : 'noon'}`);
 
     const clock = {

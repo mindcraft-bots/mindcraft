@@ -28,6 +28,8 @@ const argv = yargs(hideBin(process.argv))
     .option('center', { type: 'string', describe: 'x,z the bots start around, or the name of a player standing there. For save' })
     .option('seed', { type: 'string', default: '', describe: 'The seed of the world new makes. Random if not given' })
     .option('area', { type: 'number', default: 128, describe: 'Side of the square the bots start in, in blocks' })
+    .option('dimension', { type: 'string', choices: ['overworld', 'the_nether'], default: 'overworld', describe: 'The dimension the bots are in. For save: --center and --radius are in it' })
+    .option('targets', { type: 'string', describe: 'What bots collect in this world by default, like quartz,gravel,debris. Every target if not given. For save' })
     .option('radius', { type: 'number', default: 384, describe: 'Blocks to each side of the centre to make terrain for' })
     .option('server-dir', { type: 'string', describe: 'The server\'s folder. By default minecraft_servers/world beside this repository' })
     .demandCommand(1)
@@ -65,11 +67,16 @@ else if (command === 'save') {
     const seed = (await rcon.run('seed')).match(/-?\d+/)?.[0] ?? null;
     console.log(`Making terrain ${argv.radius} blocks to each side of ${center.join(', ')}...`);
     const began = Date.now();
-    await pregenerate(rcon, center, argv.radius, (done, of) => process.stdout.write(`\r${done}/${of} batches`));
+    const dimension = argv.dimension === 'overworld' ? null : argv.dimension;
+    await pregenerate(rcon, center, argv.radius, (done, of) => process.stdout.write(`\r${done}/${of} batches`), dimension);
     console.log(`\nMade in ${Math.round((Date.now() - began) / 1000)} s. Saving the template...`);
     rcon.close();
     await server.saveTemplate(argv.name);
-    worlds[argv.name] = { seed, center, area: argv.area, generated_radius: argv.radius, saved: new Date().toISOString().substring(0, 10) };
+    worlds[argv.name] = {
+        seed, ...(dimension ? { dimension } : {}), center, area: argv.area, generated_radius: argv.radius, saved: new Date().toISOString().substring(0, 10),
+        ...(argv.targets ? { targets: argv.targets.split(',').map(s => s.trim()).filter(Boolean) } : {}),
+        ...(worlds[argv.name]?.par ? { par: worlds[argv.name].par } : {}), ...(worlds[argv.name]?.kit_extras ? { kit_extras: worlds[argv.name].kit_extras } : {}),
+    };
     writeFileSync(worlds_file, JSON.stringify(worlds, null, 4) + '\n');
     console.log(`Saved "${argv.name}" and wrote it to worlds.json.`);
 }

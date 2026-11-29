@@ -10,6 +10,17 @@ import { repo_root } from './solution.js';
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
+/**
+ * A command as it has to be given for a dimension. The server's console is in the overworld, so a command that
+ * is about a place (forceload, tp, spawnpoint, a test of a block) is put in the dimension it means.
+ * @param {string} dimension - 'the_nether', 'the_end', or nothing for the overworld.
+ */
+export function inDimension(dimension, command) {
+    if (!dimension || dimension === 'overworld') return command;
+    // `execute if ...` goes on as part of the same execute
+    return command.startsWith('execute ') ? `execute in minecraft:${dimension} ${command.substring(8)}` : `execute in minecraft:${dimension} run ${command}`;
+}
+
 /** What server.properties says, as an object. */
 function properties(dir) {
     const props = {};
@@ -167,8 +178,10 @@ export class WorldServer {
  * @param {number[]} center - x, z in blocks.
  * @param {number} radius - blocks to each side.
  * @param {(done: number, of: number) => void} progress
+ * @param {string} dimension - the dimension to make it in. The overworld if not given.
  */
-export async function pregenerate(rcon, center, radius, progress = () => {}) {
+export async function pregenerate(rcon, center, radius, progress = () => {}, dimension = null) {
+    const run = (command) => rcon.run(inDimension(dimension, command));
     const BATCH = 12; // chunks to a side: a /forceload takes at most 256 chunks at once
     const from = [Math.floor((center[0] - radius) / 16), Math.floor((center[1] - radius) / 16)];
     const to = [Math.floor((center[0] + radius) / 16), Math.floor((center[1] + radius) / 16)];
@@ -177,17 +190,17 @@ export async function pregenerate(rcon, center, radius, progress = () => {}) {
         batches.push([cx, cz, Math.min(cx + BATCH - 1, to[0]), Math.min(cz + BATCH - 1, to[1])]);
     let done = 0;
     for (const [x1, z1, x2, z2] of batches) {
-        const reply = await rcon.run(`forceload add ${x1 * 16} ${z1 * 16} ${x2 * 16 + 15} ${z2 * 16 + 15}`);
+        const reply = await run(`forceload add ${x1 * 16} ${z1 * 16} ${x2 * 16 + 15} ${z2 * 16 + 15}`);
         if (/^(Unknown|Incorrect|Too many)/i.test(reply)) throw new Error(`forceload refused: ${reply}`);
         // made when every corner and the middle of the batch is loaded
         const probes = [[x1, z1], [x1, z2], [x2, z1], [x2, z2], [(x1 + x2) >> 1, (z1 + z2) >> 1]];
         for (let waited = 0; waited < 600; waited++) {
             let loaded = 0;
-            for (const [cx, cz] of probes) if (/passed/i.test(await rcon.run(`execute if loaded ${cx * 16 + 8} 0 ${cz * 16 + 8}`))) loaded++;
+            for (const [cx, cz] of probes) if (/passed/i.test(await run(`execute if loaded ${cx * 16 + 8} 0 ${cz * 16 + 8}`))) loaded++;
             if (loaded === probes.length) break;
             await sleep(500);
         }
-        await rcon.run(`forceload remove ${x1 * 16} ${z1 * 16} ${x2 * 16 + 15} ${z2 * 16 + 15}`);
+        await run(`forceload remove ${x1 * 16} ${z1 * 16} ${x2 * 16 + 15} ${z2 * 16 + 15}`);
         progress(++done, batches.length);
     }
     await rcon.run('save-all flush');

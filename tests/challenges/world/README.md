@@ -34,7 +34,8 @@ deaths and a good deal per bot, so use `--repeats 2` or more before calling one 
   each (5).
 - `--minutes` (10), `--difficulty` (hard), `--time` (`split`: noon for the first half, midnight for the second;
   or `noon`, or `midnight` for the whole run).
-- `--world`: the template to run in, from `worlds.json`. The first one there by default.
+- `--world`: the world to run in, from `worlds.json`. The first one there by default. `--world nether` is
+  the nether of the same seed: see "The nether world".
 - Results go to `tests/challenges/results/<name>/`: `summary.md`, `results.json`, a trace file for every bot
   (its path, every command with what it reported, its count over time), and the agents' log.
 
@@ -45,6 +46,29 @@ one solution in the world at once is the point.
 A run needs the `world` server: `minecraft_servers/world` beside this repository (port 25569), or another
 folder given with `--server-dir`. The runner stops and starts it by itself, so **anyone on it is disconnected at
 every reset**, and anything built there since the template was saved is lost.
+
+## The nether world
+
+```
+node tests/challenges/world/run.js --world nether --solutions base,my_idea
+node tests/challenges/world/run.js --world nether --solutions my_idea --bots quartz=2,gravel=2,debris=2 --minutes 3
+```
+
+`nether` is a world in the nether of the forest's seed, around a border between a soul sand valley and nether
+wastes. Its bots collect **quartz**, **gravel** and **ancient debris** (`debris`, which needs the diamond pickaxe
+its bots are given). A world's entry in `worlds.json` says what is different about it:
+
+- `dimension`: `the_nether`. Every bot is put there, and its spawn point is set there, so a bot that dies comes
+  back at its start in the nether.
+- `targets`: what its bots collect when `--bots` is not given.
+- `kit_extras`: what the world adds to the draw of a kit. In the nether three bots in ten wear golden boots,
+  which keep piglins calm.
+- There is no surface in the nether. A bot starts on the highest floor of a column that has three blocks of air
+  over it, between y 33 (just over the lava sea) and y 100, not over lava, fire or magma and not on a pillar.
+- Day and night mean nothing there. The report still names the half of the run a death fell in.
+
+It is scored as every world is (see "The score"), against its own par: quartz 130, glowstone dust 30 and
+debris 6 per bot in 10 minutes, set from the first full run of `w3`.
 
 ## Several worlds at once
 
