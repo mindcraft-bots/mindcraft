@@ -281,8 +281,14 @@
         .turn .cmd { font-style: italic; color: var(--blue); }
         .prompt-text { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--text); }
         .history .none { color: var(--faint); }
-        .turn { white-space: pre-wrap; overflow-wrap: anywhere; }
-        .turn .who { font-weight: 650; margin-right: 6px; }
+        /* text message bubbles: the agent's own on the right, everyone else's on the left under their name */
+        .history { gap: 6px; }
+        .turn { white-space: pre-wrap; overflow-wrap: anywhere; align-self: flex-start; max-width: 82%; padding: 6px 10px; background: var(--panel-3); border-radius: 14px 14px 14px 4px; }
+        .turn .who { display: block; font-weight: 650; font-size: 11px; margin-bottom: 1px; }
+        .turn.assistant { align-self: flex-end; background: #2a5a88; color: #f2f7fc; border-radius: 14px 14px 4px 14px; }
+        .turn.assistant .who { display: none; }
+        .turn.assistant .cmd { color: #bcdcf7; }
+        .turn.system { color: var(--muted); font-size: 12px; }
         .turn.system { color: var(--muted); font-size: 12px; }
         .turn.system .who { color: var(--amber); }
         .turn.assistant .who { color: var(--green); }
