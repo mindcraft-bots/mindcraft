@@ -8,6 +8,7 @@
 
 import { MODES } from './solution.js';
 import { position, score, teleport, park, FIGHT_RANGE } from './job.js';
+import { runTeam } from './team.js';
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const POLL_MS = 500;
@@ -17,6 +18,7 @@ const round1 = (value) => Math.round(value * 10) / 10;
 /** How many agents of each solution a course takes, in a run with this many solutions. */
 export function agentsPerSolution(course, solution_count) {
     const { mode, size = 1, each = 1, at_least = 2 } = course.agents;
+    if (mode === 'team') return size;
     if (mode === 'versus') return solution_count === 1 ? size * 2 : size;
     const most = Math.max(1, Math.floor(course.starts.length / solution_count));
     return Math.min(most, Math.max(each, Math.ceil(at_least / solution_count)));
@@ -40,6 +42,8 @@ export function matchesOf(course, solutions) {
             ...range(size, a === b ? size : 0).map(n => ({ solution: b, n, side: 1 })),
         ]);
     }
+    // team: every solution on its own, its agents working together (lib/team.js)
+    if (mode === 'team') return solutions.map(solution => range(size).map(n => ({ solution, n, side: 0 })));
     if (mode === 'free_for_all') {
         let side = 0;
         return [solutions.flatMap(solution => range(per).map(n => ({ solution, n, side: side++ })))];
@@ -52,6 +56,7 @@ export function matchesOf(course, solutions) {
  * @returns {object[]} one result row per entrant.
  */
 export async function runMatch({ course, repeat, cell, entrants }) {
+    if (course.agents.mode === 'team') return runTeam({ course, repeat, cell, entrants });
     const rcon = cell.rcon;
     const label = [...new Set(entrants.map(e => e.solution.name))].sort().join(' vs ') + (entrants.length > 2 ? ` (${entrants.length})` : '');
     const fighters = entrants.map((entrant, i) => ({

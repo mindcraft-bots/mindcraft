@@ -110,7 +110,8 @@ if (solution_names.length > max_bots)
     throw new Error(`${solution_names.length} solutions need at least one bot each, but the limit is ${max_bots}. Raise --bots or run fewer solutions.`);
 // each solution gets the same number of agents: an even share of the limit, and no more than it has runs for
 const fair_share = Math.floor(max_bots / Math.max(1, solution_names.length));
-const agents_each = Math.max(1, agents_per_match, Math.min(argv.agents ?? fair_share, fair_share, Math.max(1, solo_courses.length * argv.repeats)));
+const team_courses = shared_courses.filter(course => course.agents.mode === 'team');
+const agents_each = Math.max(1, agents_per_match, Math.min(argv.agents ?? fair_share, fair_share, Math.max(1, solo_courses.length * argv.repeats, team_courses.length * argv.repeats * agents_per_match)));
 if (agents_each > fair_share)
     throw new Error(`These courses need ${agents_each} agents of each solution, ${agents_each * solution_names.length} in all, but the limit is ${max_bots}. Raise --bots.`);
 if (argv.agents && argv.agents > agents_each)
@@ -242,7 +243,7 @@ const match_queue = [];
 for (let repeat = 0; repeat < argv.repeats; repeat++) for (const course of shared_courses)
     for (const match of contenders.length ? matchesOf(course, contenders) : []) match_queue.push({ course, repeat, match });
 if (solutions.length === 0) throw new Error('Nothing to run: name solutions with --solutions, or a player with --human.');
-const total = solo_courses.length * argv.repeats * solutions.filter((_, i) => started[i].length).length + match_queue.reduce((sum, m) => sum + m.match.length, 0);
+const total = solo_courses.length * argv.repeats * solutions.filter((_, i) => started[i].length).length + match_queue.reduce((sum, m) => sum + (m.course.agents.mode === 'team' ? 1 : m.match.length), 0);
 const cell_of = new Map(); // agent name -> its cell
 let cell_index = 0;
 const workers = [];
@@ -308,7 +309,7 @@ if (match_queue.length && !stopping) {
             const { course, repeat, match } = match_queue.shift();
             let entrants = match.map(e => ({ solution: e.solution, agent: pick(e.solution, e.n), side: e.side }));
             // who starts where moves round with each repeat, so no side keeps the same end of the arena
-            const turn = repeat % entrants.length;
+            const turn = course.agents.mode === 'team' ? 0 : repeat % entrants.length;
             entrants = [...entrants.slice(turn), ...entrants.slice(0, turn)];
             let rows;
             try {
@@ -317,7 +318,14 @@ if (match_queue.length && !stopping) {
                 console.error(err);
                 rows = entrants.map(e => ({ solution: e.solution.name, course: course.name, repeat, agent: e.agent, match: 'error', success: false, time: course.timeout, deaths: 0, damage: 0, dealt: 0, kills: 0, place: null, of: entrants.length, still: 0, attempts: 0, griefed: 0, flooded: 0, progress: 0, score: 0, note: `runner error: ${err.message}` }));
             }
-            for (const row of rows) {
+            for (const result of rows.filter(r => r.match === undefined)) {
+                // a team's run: reported like a run of one agent, with its trace kept
+                const { trace, reports, ...row } = result;
+                writeFileSync(path.join(out_dir, 'traces', `${row.solution}.${course.name}.${repeat}.json`), JSON.stringify({ ...row, origin: cell.origin, reports, trace }));
+                results.push(row);
+                console.log(`[${results.length}/${total}] ${row.solution.padEnd(12)} ${course.name.padEnd(16)} ${row.success ? 'ok  ' : 'FAIL'} ${String(row.time).padStart(6)}s  score ${String(row.score).padStart(5)}${row.success ? '' : `  got ${row.items}/${row.items_wanted}`}${row.deaths ? `  deaths ${row.deaths}` : ''}${row.note ? `  (${row.note.substring(0, 110)})` : ''}`);
+            }
+            for (const row of rows.filter(r => r.match !== undefined)) {
                 results.push(row);
                 console.log(`[${results.length}/${total}] ${row.solution.padEnd(12)} ${course.name.padEnd(16)} ${row.success ? 'won ' : row.deaths ? 'died' : 'draw'} ${String(row.time).padStart(6)}s  score ${String(row.score).padStart(5)}  place ${row.place}/${row.of}  dealt ${row.dealt}  took ${row.damage}  (${row.match}${row.note ? ': ' + row.note.substring(0, 80) : ''})`);
             }

@@ -33,6 +33,13 @@ export class Builder {
     }
 }
 
+/** A number from words, to seed with: seeded(hashSeed('dev|7')). */
+export function hashSeed(text) {
+    let h = 2166136261;
+    for (const ch of text) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+    return h >>> 0;
+}
+
 /** A seeded random number generator, so generated courses are the same every run. */
 export function seeded(seed) {
     let state = seed >>> 0;

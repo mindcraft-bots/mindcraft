@@ -12,7 +12,7 @@
 //
 // See README.md here for the themes, the mobs and the score.
 
-import { seeded } from '../../lib/cell.js';
+import { seeded, hashSeed } from '../../lib/cell.js';
 
 export const settings = {
     title: 'arena challenge',
@@ -60,15 +60,9 @@ const TIERS = [
 ];
 const PIECES = [['helmet', 'head'], ['chestplate', 'chest'], ['leggings', 'legs'], ['boots', 'feet']];
 
-function hash(text) {
-    let h = 2166136261;
-    for (const ch of text) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
-    return h >>> 0;
-}
-
 /** Everything random about one arena, from its seed word and number. */
 function lineup(seed, n) {
-    const rng = seeded(hash(`${seed}|${n}`));
+    const rng = seeded(hashSeed(`${seed}|${n}`));
     const theme = rng.pick(['overworld', 'wastes', 'wastes', 'bastion']);
     const tier = rng.int(0, 2);
     const { hostile, neutral } = THEMES[theme];

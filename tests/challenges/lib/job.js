@@ -42,7 +42,7 @@ export async function score(rcon, agent, objective) {
     return match ? Number(match[1]) : 0;
 }
 
-async function itemCount(rcon, agent, item) {
+export async function itemCount(rcon, agent, item) {
     // a test, not `clear ... 0`: the server tells every operator what clear found, each time it is asked
     const reply = await rcon.run(`execute if items entity ${agent} container.* ${item}`);
     const match = reply.match(/count: (\d+)/i);
@@ -90,6 +90,7 @@ export async function teleport(rcon, agent, where, dimension = null) {
 function goalText(course, cell) {
     const goal = course.goal;
     if (goal.reach) return `Reach the gold block at ${cell.abs(goal.reach).join(' ')}`;
+    if (goal.block) return `Put ${goal.block.is} on the emerald block`;
     if (goal.item) return `Collect ${goal.count} ${goal.item}`;
     if (goal.survive) return `Stay alive for ${goal.survive} seconds`;
     if (goal.kill) return 'Kill every monster';
@@ -205,6 +206,14 @@ export async function runJob(job) {
         }
         return { name: 'goToCoordinates', params: { x: goal_pos[0], y: goal_pos[1], z: goal_pos[2], closeness: Math.max(0.5, radius - 1) } };
     };
+    // goal.block: a source of a liquid in one of these cells, as a bucket emptied on the marker leaves it
+    const blockGoalMet = async () => {
+        for (const at of goal.block?.at ?? []) {
+            const reply = await rcon.run(`execute if block ${cell.abs(at).join(' ')} minecraft:${goal.block.is}[level=0]`);
+            if (!/failed/i.test(reply)) return true;
+        }
+        return false;
+    };
     let closest = goal_pos ? distance(start_pos, goal_pos) : null;
     result.start_distance = closest === null ? null : round1(closest);
 
@@ -260,6 +269,14 @@ export async function runJob(job) {
         }
         if (goal.item && polls % 4 === 0 && await itemCount(rcon, agent, goal.item) >= goal.count) {
             result.success = true; result.time = elapsed; break;
+        }
+        if (goal.block && polls % 2 === 0 && await blockGoalMet()) { result.success = true; result.time = elapsed; break; }
+        // goal.once: the command is given one time. When it ends the run is over, passed or not
+        if (goal.once && !running && result.attempts >= 1) {
+            await sleep(1000); // what it did has reached the server
+            if ((goal.block && await blockGoalMet()) || (goal.item && await itemCount(rcon, agent, goal.item) >= goal.count)) result.success = true;
+            result.time = elapsed;
+            break;
         }
         // where dying ends the run, it ends it at once
         if (course.fatal && await score(rcon, agent, 'pf_deaths') > 0) { died = true; result.time = elapsed; break; }
@@ -327,8 +344,25 @@ export async function runJob(job) {
         if (distance(result.trace[i].slice(1), result.trace[i - window].slice(1)) < 1) still_polls++;
     }
     result.still = round1(still_polls * POLL_MS / 1000);
+    // a course that must be left as it was built: every kind of block it has is protected over the whole of it,
+    // and a block added counts as well as one lost. Air is counted first, by turning it to cave air, which
+    // nothing notices: fewer cells of air than the course was built with are blocks that were put there
+    let protect = course.protect ?? [];
+    if (course.untouched) {
+        const [sx, sy, sz] = course.size;
+        const layers = Math.max(1, Math.floor(32768 / (sx * sz)));
+        let air = 0;
+        for (let y = 0; y < sy; y += layers) {
+            const from = cell.abs([0, y, 0]), to = cell.abs([sx - 1, Math.min(sy - 1, y + layers - 1), sz - 1]);
+            const reply = await rcon.run(`fill ${from.join(' ')} ${to.join(' ')} cave_air replace air`);
+            air += Number(reply.match(/filled (\d+)/i)?.[1] ?? 0);
+        }
+        const added = sx * sy * sz - job.template.grid.size - air;
+        if (added > 0) { result.griefed += added; result.note = `${result.note} ${added} blocks added`.trim(); }
+        protect = [...new Set(job.template.grid.values())].map(block => ({ box: [0, 0, 0, sx - 1, sy - 1, sz - 1], block }));
+    }
     // counted last first, since counting removes the blocks and what rests on them would pop off
-    for (const { box, block } of [...(course.protect ?? [])].reverse()) {
+    for (const { box, block } of [...protect].reverse()) {
         const expected = countBlocks(job.template, box, block, goal_block);
         const from = cell.abs(box.slice(0, 3)), to = cell.abs(box.slice(3));
         // counting by replacing them with air. the cell is rebuilt before its next run anyway.
@@ -336,6 +370,7 @@ export async function runJob(job) {
         const reply = await rcon.run(`fill ${from.join(' ')} ${to.join(' ')} air replace ${block} strict`);
         const left = Number(reply.match(/filled (\d+)/i)?.[1] ?? 0);
         result.griefed += Math.max(0, expected - left);
+        if (course.untouched && expected > left) result.note = `${result.note} ${expected - left} ${block} lost`.trim();
     }
     // a course that must be left intact is failed by a single lost block, however the goal was reached
     if (course.intact && result.griefed > 0 && result.success) {
