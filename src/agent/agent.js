@@ -6,7 +6,6 @@ import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
 import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
-import { NPCContoller } from './npc/controller.js';
 import { SelfPrompter } from './self_prompter.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
 import { serverProxy, sendOutputToServer } from './mindserver_proxy.js';
@@ -50,7 +49,6 @@ export class Agent {
         
         this.history = new History(this);
         this.coder = new Coder(this);
-        this.npc = new NPCContoller(this);
         this.self_prompter = new SelfPrompter(this);
         await this.prompter.initExamples();
 
@@ -470,9 +468,6 @@ export class Agent {
                 }
             }, 1000);
         });
-
-        // Init NPC controller
-        this.npc.init();
 
         // This update loop ensures that each update() is called one at a time, even if it takes longer than the interval
         const INTERVAL = 300;
