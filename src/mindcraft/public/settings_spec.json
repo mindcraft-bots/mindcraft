@@ -117,11 +117,6 @@
         "description": "Longest message a bot says in game chat, in characters; longer ones are cut short. Servers split chat into 256 character messages and kick for sending many at once. -1 for no limit.",
         "default": 1000
     },
-    "chat_bot_messages": {
-        "type": "boolean",
-        "description": "Whether to publicly chat messages to and from other bots",
-        "default": true
-    },
     "render_bot_view": {
         "type": "boolean",
         "description": "Whether to show what the bot sees on this page. Does not give the bot vision.",

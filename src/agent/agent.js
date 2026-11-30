@@ -15,8 +15,7 @@ import { speak } from './speak.js';
 import { log, validateNameFormat, handleDisconnection } from './connection_handler.js';
 
 export class Agent {
-    async start(load_mem=false, init_message=null, count_id=0) {
-        this.count_id = count_id;
+    async start(load_mem=false, init_message=null) {
         // messages from other bots (!messageBot) that wait for this agent's next prompt, and the ones that wake it
         this.bot_messages = [];
         this.bot_interrupts = [];

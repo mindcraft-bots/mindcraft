@@ -5,7 +5,6 @@ import { getServer } from './mcserver.js';
 let mindserver;
 let connected = false;
 let agent_processes = {};
-let agent_count = 0;
 let mindserver_port = 8080;
 
 export async function init(host_public=false, port=8080) {
@@ -28,7 +27,6 @@ export async function createAgent(settings) {
     }
     settings = JSON.parse(JSON.stringify(settings));
     let agent_name = settings.profile.name;
-    const agentIndex = agent_count++;
     registerAgent(settings);
     let load_memory = settings.load_memory || false;
     let init_message = settings.init_message || null;
@@ -48,7 +46,7 @@ export async function createAgent(settings) {
         }
 
         const agentProcess = new AgentProcess(agent_name, mindserver_port);
-        agentProcess.start(load_memory, init_message, agentIndex);
+        agentProcess.start(load_memory, init_message);
         agent_processes[settings.profile.name] = agentProcess;
     } catch (error) {
         console.error(`Error creating agent ${agent_name}:`, error);
