@@ -234,7 +234,7 @@ export async function fillBlocks(bot, blockType, x1, y1, z1, x2, y2, z2) {
         return false;
     }
 
-    if (bot.modes.isOn('cheat') && !bot.restrict_to_inventory) {
+    if (bot.modes.isOn('cheat')) {
         const reply = await runCommand(bot, `/fill ${min_x} ${min_y} ${min_z} ${max_x} ${max_y} ${max_z} ${blockType}`);
         // the reply can't be relied on, so check the corners that are close enough to read
         await new Promise(resolve => setTimeout(resolve, 150));
@@ -818,13 +818,6 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
     }
 
     if (bot.modes.isOn('cheat') && !dontCheat) {
-        if (bot.restrict_to_inventory) {
-            let block = bot.inventory.findInventoryItem(blockType);
-            if (!block) {
-                log(bot, `Cannot place ${blockType}, you are restricted to your current inventory.`);
-                return false;
-            }
-        }
 
         // invert the facing direction
         let face = placeOn === 'north' ? 'south' : placeOn === 'south' ? 'north' : placeOn === 'east' ? 'west' : 'east';
@@ -889,7 +882,7 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         item_name = 'lava_bucket';
     }
     let block_item = bot.inventory.findInventoryItem(item_name);
-    if (!block_item && bot.game.gameMode === 'creative' && !bot.restrict_to_inventory) {
+    if (!block_item && bot.game.gameMode === 'creative') {
         await bot.creative.setInventorySlot(36, mc.makeItem(item_name, 1)); // 36 is first hotbar slot
         block_item = bot.inventory.findInventoryItem(item_name);
     }

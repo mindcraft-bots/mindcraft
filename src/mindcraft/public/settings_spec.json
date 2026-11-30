@@ -64,7 +64,7 @@
     "blocked_actions": {
         "type": "array",
         "description": "List of actions that are blocked",
-        "default": ["!checkBlueprint", "!checkBlueprintLevel", "!getBlueprint", "!getBlueprintLevel"]
+        "default": []
     },
     "relevant_docs_count": {
         "type": "number",
@@ -136,11 +136,6 @@
         "type": "number",
         "description": "Number of minutes to allow code execution. -1 for no timeout",
         "default": -1
-    },
-    "task": {
-        "type": "object",
-        "description": "The task object to give the agent on start. If null, the agent will not have a task.",
-        "default": null
     },
     "spawn_timeout": {
         "type": "number",
