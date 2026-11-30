@@ -20,6 +20,11 @@ const agent_listeners = [];
 
 const settings_spec = JSON.parse(readFileSync(path.join(__dirname, 'public/settings_spec.json'), 'utf8'));
 
+// What bots have sent each other with !messageBot, by group: '*' is the group of all bots, and two names joined
+// with '|' in alphabetical order is what those two sent each other alone. In memory only.
+const bot_messages = {};
+const messageGroup = (from, target) => target === '*' ? '*' : [from, target].sort().join('|');
+
 class AgentConnection {
     constructor(settings) {
         this.socket = null;
@@ -220,15 +225,6 @@ export function createMindServer(host_public = false, port = 8080) {
             }
         });
 
-        socket.on('chat-message', (agentName, json) => {
-            if (!agent_connections[agentName]) {
-                console.warn(`Agent ${agentName} tried to send a message but is not logged in`);
-                return;
-            }
-            console.log(`${curAgentName} sending message to ${agentName}: ${json.message}`);
-            agent_connections[agentName].socket.emit('chat-message', curAgentName, json);
-        });
-
         socket.on('set-agent-settings', (agentName, settings) => {
             const agent = agent_connections[agentName];
             if (agent) {
@@ -348,6 +344,53 @@ export function createMindServer(host_public = false, port = 8080) {
             } catch (error) {
                 callback({ error: error.message });
             }
+        });
+
+        // a bot's !messageBot. target is one agent's name, or * for every other agent in the game. Each one that gets
+        // it answers with what it is doing, and the sender is told: {recipients: [{name, status, action}]}, where
+        // status is 'acting', 'thinking', 'idle', 'offline' or 'no answer'
+        socket.on('bot-message', async (target, message, interrupt, callback) => {
+            const from = curAgentName;
+            if (!from) return callback?.({ error: 'Only an agent can send a bot message.' });
+            let names;
+            if (target === '*') {
+                names = Object.keys(agent_connections).filter(name => name !== from && agent_connections[name].in_game);
+            } else {
+                if (target === from) return callback?.({ error: 'You cannot send a message to yourself.' });
+                if (!agent_connections[target]) return callback?.({ error: `There is no bot named ${target}.` });
+                names = [target];
+            }
+            const recipients = await Promise.all(names.map(name => new Promise(resolve => {
+                const agent = agent_connections[name];
+                if (!agent.socket || !agent.in_game) return resolve({ name, status: 'offline' });
+                agent.socket.timeout(3000).emit('bot-message', from, message, !!interrupt, (err, state) => {
+                    resolve(err ? { name, status: 'no answer' } : { name, ...state });
+                });
+            })));
+            const group = messageGroup(from, target);
+            (bot_messages[group] ??= []).push({
+                time: Date.now(), from, to: target, message, interrupt: !!interrupt,
+                delivered: recipients.filter(r => r.status !== 'offline' && r.status !== 'no answer').map(r => r.name),
+                // the bots that refused the interrupt and got it as a message without one
+                refused: recipients.filter(r => r.refused).map(r => r.name),
+            });
+            console.log(`${from} to ${target}${interrupt ? ' (interrupt)' : ''}: ${message}`);
+            callback?.({ recipients });
+        });
+
+        // the records of bot messages: {group: [{time, from, to, message, interrupt, delivered, refused}]}
+        socket.on('get-bot-messages', (callback) => {
+            callback?.(bot_messages);
+        });
+
+        // what every agent in the game is doing now: [{name, status, action}]
+        socket.on('get-agent-statuses', async (callback) => {
+            const names = Object.keys(agent_connections).filter(name => agent_connections[name].in_game && agent_connections[name].socket);
+            callback?.(await Promise.all(names.map(name => new Promise(resolve => {
+                agent_connections[name].socket.timeout(2000).emit('get-status', (err, state) => {
+                    resolve(err ? { name, status: 'no answer' } : { name, ...state });
+                });
+            }))));
         });
 
         socket.on('bot-output', (agentName, message) => {

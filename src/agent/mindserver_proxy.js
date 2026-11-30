@@ -1,5 +1,4 @@
 import { io } from 'socket.io-client';
-import convoManager from './conversation.js';
 import { setSettings } from './settings.js';
 import { getFullState } from './library/full_state.js';
 import { getCommandSpec, buildCommand } from './commands/index.js';
@@ -44,17 +43,8 @@ class MindServerProxy {
             }
         });
 
-        this.socket.on('chat-message', (agentName, json) => {
-            convoManager.receiveFromBot(agentName, json);
-        });
-
         this.socket.on('agents-status', (agents) => {
             this.agents = agents;
-            convoManager.updateAgents(agents);
-            if (this.agent?.task) {
-                console.log(this.agent.name, 'updating available agents');
-                this.agent.task.updateAvailableAgents(agents);
-            }
         });
 
         this.socket.on('restart-agent', (agentName) => {
@@ -68,6 +58,20 @@ class MindServerProxy {
             } catch (error) {
                 console.error('Error: ', JSON.stringify(error, Object.getOwnPropertyNames(error)));
             }
+        });
+
+        // another bot's !messageBot. answered with what this agent is doing, which the sender is told
+        this.socket.on('bot-message', (from, message, interrupt, callback) => {
+            try {
+                callback?.(this.agent.receiveBotMessage(from, message, interrupt));
+            } catch (error) {
+                console.error('Error receiving bot message:', error);
+                callback?.({ status: 'no answer' });
+            }
+        });
+
+        this.socket.on('get-status', (callback) => {
+            callback?.(this.agent?.getStatus?.() ?? { status: 'no answer' });
         });
 
         this.socket.on('get-full-state', (callback) => {
@@ -148,6 +152,35 @@ class MindServerProxy {
         return this.agents;
     }
 
+    /** Whether this is the name of an agent the MindServer knows, in game or not. */
+    isOtherAgent(name) {
+        return this.agents.some(a => a.name === name);
+    }
+
+    /** The names of the agents that are in the game now, this one among them. */
+    getInGameAgents() {
+        return this.agents.filter(a => a.in_game).map(a => a.name);
+    }
+
+    /**
+     * Sends a message to one bot, or to all with '*', through the MindServer.
+     * @returns {Promise<{recipients?: {name: string, status: string, action?: string}[], error?: string}>}
+     */
+    sendBotMessage(target, message, interrupt) {
+        return new Promise(resolve => {
+            this.socket.timeout(8000).emit('bot-message', target, message, !!interrupt, (err, res) => {
+                resolve(err ? { error: 'The MindServer did not answer.' } : res);
+            });
+        });
+    }
+
+    /** What every agent in the game is doing now: [{name, status, action}]. Empty if the MindServer does not answer. */
+    getAgentStatuses() {
+        return new Promise(resolve => {
+            this.socket.timeout(4000).emit('get-agent-statuses', (err, res) => resolve(err ? [] : res));
+        });
+    }
+
     getNumOtherAgents() {
         return this.agents.length - 1;
     }
@@ -167,11 +200,6 @@ class MindServerProxy {
 
 // Create and export a singleton instance
 export const serverProxy = new MindServerProxy();
-
-// for chatting with other bots
-export function sendBotChatToServer(agentName, json) {
-    serverProxy.getSocket().emit('chat-message', agentName, json);
-}
 
 // for sending general output to server for display
 export function sendOutputToServer(agentName, message) {

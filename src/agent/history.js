@@ -98,8 +98,8 @@ export class History {
                 turns: this.turns,
                 self_prompting_state: this.agent.self_prompter.state,
                 self_prompt: this.agent.self_prompter.isStopped() ? null : this.agent.self_prompter.prompt,
-                taskStart: this.agent.task.taskStartTime,
-                last_sender: this.agent.last_sender
+                // the timers that are running, with the time each was set at, so that a restart can start them again
+                timers: (this.agent.timers ?? []).map(({ seconds, message, at }) => ({ seconds, message, at }))
             };
             writeFileSync(this.memory_fp, JSON.stringify(data, null, 2));
             console.log('Saved memory to:', this.memory_fp);

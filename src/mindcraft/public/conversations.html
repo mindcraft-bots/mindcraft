@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>mindcraft conversations</title>
+    <script src="socket.io/socket.io.js"></script>
+    <style>
+        :root {
+            --bg: #141517;
+            --panel: #1e2023;
+            --panel-2: #26292d;
+            --panel-3: #2f3338;
+            --line: #363a40;
+            --text: #e6e6e6;
+            --muted: #9a9fa6;
+            --faint: #6b7078;
+            --green: #5fbf6a;
+            --amber: #e0a54f;
+            --blue: #5fa8e0;
+            --radius: 8px;
+        }
+        * { box-sizing: border-box; }
+        html, body { margin: 0; height: 100%; }
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            font-size: 14px;
+            display: flex;
+            flex-direction: column;
+        }
+        header { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+        header h1 { font-size: 16px; font-weight: 650; margin: 0; }
+        header a { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 6px; }
+        header a:hover { background: var(--panel-3); color: var(--text); }
+        .status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-left: auto; }
+        .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
+        .dot.on { background: var(--green); }
+
+        main { flex: 1; min-height: 0; display: flex; }
+        .groups { width: 270px; flex-shrink: 0; border-right: 1px solid var(--line); overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+        .group { display: block; width: 100%; text-align: left; font: inherit; color: var(--text); background: transparent; border: 1px solid transparent; border-radius: var(--radius); padding: 8px 10px; cursor: pointer; }
+        .group:hover { background: var(--panel); }
+        .group[aria-current="true"] { background: var(--panel-2); border-color: var(--line); }
+        .group .top { display: flex; align-items: baseline; gap: 8px; }
+        .group .name { font-weight: 650; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .group .count { font-size: 12px; color: var(--muted); }
+        .group .last { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+        .none { color: var(--faint); padding: 14px 10px; }
+
+        .view { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+        .view-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 20px; border-bottom: 1px solid var(--line); min-height: 48px; }
+        .view-bar h2 { font-size: 15px; font-weight: 650; margin: 0; }
+        .view-bar .sub { font-size: 12px; color: var(--muted); }
+        .seg { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+        .seg .buttons { display: flex; background: var(--panel); border-radius: 6px; padding: 2px; gap: 2px; }
+        .seg button { font: inherit; font-size: 12px; padding: 2px 9px; background: transparent; border: 1px solid transparent; border-radius: 5px; color: var(--muted); cursor: pointer; }
+        .seg button[aria-pressed="true"] { background: var(--panel-3); color: var(--text); }
+
+        /* text message bubbles, as in the agent page's history: the chosen bot on the right, the others on the left */
+        .messages { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 1.4; }
+        .day { align-self: center; font-size: 11px; color: var(--faint); margin: 6px 0 2px; }
+        .msg { align-self: flex-start; max-width: min(72%, 640px); display: flex; flex-direction: column; }
+        .msg.mine { align-self: flex-end; align-items: flex-end; }
+        .bubble { white-space: pre-wrap; overflow-wrap: anywhere; padding: 6px 10px; background: var(--panel-3); border-radius: 14px 14px 14px 4px; }
+        .msg.mine .bubble { background: #2a5a88; color: #f2f7fc; border-radius: 14px 14px 4px 14px; }
+        .who { display: block; font-weight: 650; font-size: 11px; margin-bottom: 1px; }
+        .msg.mine .who { display: none; }
+        .meta { font-size: 11px; color: var(--faint); margin: 2px 6px 0; display: flex; gap: 8px; }
+        /* a message sent with interrupt woke the bot it went to: marked on the bubble and under it */
+        .msg.interrupt .bubble { box-shadow: 0 0 0 1.5px var(--amber); }
+        .meta .flag { color: var(--amber); font-weight: 650; }
+        .meta .missed { color: #e08b84; }
+        .meta .refused { color: var(--muted); font-weight: 650; }
+
+        @media (max-width: 720px) {
+            main { flex-direction: column; }
+            .groups { width: auto; max-height: 34vh; border-right: 0; border-bottom: 1px solid var(--line); }
+            header, .view-bar, .messages { padding-left: 12px; padding-right: 12px; }
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <a href="./" title="Back to the agents">← Agents</a>
+        <h1>Conversations</h1>
+        <span class="status"><span class="dot" id="dot"></span><span id="statusText">connecting</span></span>
+    </header>
+    <main>
+        <nav class="groups" id="groups"><div class="none">loading…</div></nav>
+        <section class="view">
+            <div class="view-bar" id="bar"></div>
+            <div class="messages" id="messages"></div>
+        </section>
+    </main>
+
+    <script>
+        // What bots sent each other with messageBot, as the MindServer keeps it: {group: [{time, from, to, message,
+        // interrupt, delivered}]}. The group '*' is every bot, and 'a|b' is what those two sent each other alone.
+        // The records are in the server's memory only, so they start again when it does.
+        const base = window.location.pathname.replace(/[^/]*$/, '');
+        const socket = io({ path: base + 'socket.io' });
+        const byId = (id) => document.getElementById(id);
+        const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+        const USER_COLORS = ['#5fa8e0', '#c58be0', '#e08bb0', '#5fc8c0', '#e0c05f', '#8f9be8'];
+        function userColor(who) {
+            let h = 0;
+            for (const c of who) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+            return USER_COLORS[h % USER_COLORS.length];
+        }
+
+        let records = {};
+        let selected = decodeURIComponent(window.location.hash.slice(1)) || null;
+        const viewAs = {}; // group -> the bot whose messages are on the right
+        let drawnKey = '';
+
+        const groupName = (group) => group === '*' ? 'All bots' : group.split('|').join(' and ');
+        const senders = (group) => group === '*' ? [...new Set(records[group].map(m => m.from))].sort() : group.split('|');
+        const clock = (time) => new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+        function drawGroups() {
+            const groups = Object.keys(records).filter(g => records[g].length)
+                .sort((a, b) => records[b].at(-1).time - records[a].at(-1).time);
+            if (!groups.length) {
+                byId('groups').innerHTML = '<div class="none">No bot has sent a message yet.</div>';
+                return;
+            }
+            byId('groups').innerHTML = groups.map(group => {
+                const last = records[group].at(-1);
+                return `<button class="group" aria-current="${group === selected}" data-group="${esc(group)}">
+                    <div class="top"><span class="name">${esc(groupName(group))}</span><span class="count">${records[group].length}</span></div>
+                    <div class="last">${esc(last.from)}: ${esc(last.message)}</div>
+                </button>`;
+            }).join('');
+        }
+
+        function drawView() {
+            const list = selected ? records[selected] : null;
+            if (!list?.length) {
+                byId('bar').innerHTML = '<span class="sub">Pick a conversation.</span>';
+                byId('messages').innerHTML = selected ? '<div class="none">Nothing here since the MindServer started.</div>' : '';
+                return;
+            }
+            const names = senders(selected);
+            if (!names.includes(viewAs[selected])) viewAs[selected] = names[0];
+            const mine = viewAs[selected];
+            const interrupts = list.filter(m => m.interrupt && (m.delivered ?? []).some(n => !(m.refused ?? []).includes(n))).length;
+            byId('bar').innerHTML = `<h2>${esc(groupName(selected))}</h2>
+                <span class="sub">${list.length} message${list.length === 1 ? '' : 's'}${interrupts ? `, ${interrupts} with interrupt` : ''}</span>
+                <div class="seg" title="Whose messages are shown on the right">view as
+                    <div class="buttons">${names.map(n => `<button aria-pressed="${n === mine}" data-as="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+                </div>`;
+
+            const box = byId('messages');
+            const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+            let day = '';
+            box.innerHTML = list.map(m => {
+                const date = new Date(m.time).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+                const head = date !== day ? `<div class="day">${esc(date)}</div>` : '';
+                day = date;
+                // who it was meant for and did not get it: a named bot that was out of the game, or nobody at all for *
+                const delivered = m.delivered ?? [];
+                const missed = m.to === '*' ? (delivered.length ? '' : 'reached nobody') : (delivered.includes(m.to) ? '' : `${m.to} did not get it`);
+                // an interrupt wakes only the bots that did not refuse it: a bot refuses one from a sender that
+                // interrupted it a moment ago, or that it has not taken a turn since
+                const refused = m.refused ?? [];
+                const woken = m.interrupt ? delivered.filter(n => !refused.includes(n)) : [];
+                let flag = '';
+                if (woken.length) flag = '<span class="flag" title="Sent with interrupt: the bot was woken to read it">interrupt</span>';
+                else if (m.interrupt && refused.length) flag = '<span class="refused" title="Sent with interrupt, but too soon after the last one: it was delivered without">interrupt refused</span>';
+                const partly = woken.length && refused.length ? `<span class="refused">${esc(refused.join(', '))} not woken</span>` : '';
+                return `${head}<div class="msg ${m.from === mine ? 'mine' : ''} ${woken.length ? 'interrupt' : ''}">
+                    <div class="bubble"><span class="who" style="color:${userColor(m.from)}">${esc(m.from)}</span>${esc(m.message)}</div>
+                    <div class="meta">${flag}${partly}<span>${esc(clock(m.time))}</span>${missed ? `<span class="missed">${esc(missed)}</span>` : ''}</div>
+                </div>`;
+            }).join('');
+            if (atEnd) box.scrollTop = box.scrollHeight; // stays on the newest unless scrolled up to read
+        }
+
+        function draw(force = false) {
+            const key = JSON.stringify([records, selected, viewAs]);
+            if (!force && key === drawnKey) return;
+            drawnKey = key;
+            drawGroups();
+            drawView();
+        }
+
+        function select(group) {
+            selected = group;
+            history.replaceState(null, '', '#' + encodeURIComponent(group));
+            byId('messages').scrollTop = 0;
+            draw();
+            byId('messages').scrollTop = byId('messages').scrollHeight;
+        }
+
+        byId('groups').addEventListener('click', (event) => {
+            const button = event.target.closest('.group');
+            if (button) select(button.dataset.group);
+        });
+        byId('bar').addEventListener('click', (event) => {
+            const button = event.target.closest('button[data-as]');
+            if (!button) return;
+            viewAs[selected] = button.dataset.as;
+            draw();
+        });
+
+        function load() {
+            socket.emit('get-bot-messages', (res) => {
+                records = res || {};
+                // the first time: open the conversation that spoke last
+                if (!selected) {
+                    const latest = Object.keys(records).filter(g => records[g].length).sort((a, b) => records[b].at(-1).time - records[a].at(-1).time)[0];
+                    if (latest) return select(latest);
+                }
+                draw();
+            });
+        }
+        socket.on('connect', () => { byId('dot').classList.add('on'); byId('statusText').textContent = 'connected'; load(); });
+        socket.on('disconnect', () => { byId('dot').classList.remove('on'); byId('statusText').textContent = 'MindServer not reachable'; });
+        setInterval(() => { if (socket.connected) load(); }, 2000);
+        draw(true);
+    </script>
+</body>
+</html>

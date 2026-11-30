@@ -1,6 +1,6 @@
 import * as skills from '../library/skills.js';
 import settings from '../settings.js';
-import convoManager from '../conversation.js';
+import { serverProxy } from '../mindserver_proxy.js';
 
 
 function runAsAction (actionFn, resume = false, timeout = -1) {
@@ -362,12 +362,7 @@ export const actionsList = [
             'selfPrompt': { type: 'string', description: 'The goal prompt.' },
         },
         perform: async function (agent, prompt) {
-            if (convoManager.inConversation()) {
-                agent.self_prompter.setPromptPaused(prompt);
-            }
-            else {
-                agent.self_prompter.start(prompt);
-            }
+            agent.self_prompter.start(prompt);
         }
     },
     {
@@ -399,33 +394,51 @@ export const actionsList = [
         })
     },
     {
-        name: '!startConversation',
-        description: 'Start a conversation with a bot. (FOR OTHER BOTS ONLY)',
+        name: '!messageBot',
+        description: 'Send a message to another bot, or to all bots. This is the only way to talk to a bot: they do not hear what you say in chat. The message is shown to them with their next prompt, and no reply is owed.',
         params: {
-            'player_name': { type: 'string', description: 'The name of the player to send the message to.' },
+            'target': { type: 'string', description: 'The name of the bot, or * for all bots.' },
             'message': { type: 'string', description: 'The message to send.' },
+            'interrupt': { type: 'boolean', description: 'Wake the bot to read the message now, whatever it is doing. Use sparingly, when the message cannot wait.', optional: true, default: false },
         },
-        perform: async function (agent, player_name, message) {
-            if (!convoManager.isOtherAgent(player_name))
-                return player_name + ' is not a bot, cannot start conversation.';
-            if (convoManager.inConversation() && !convoManager.inConversation(player_name)) 
-                convoManager.forceEndCurrentConversation();
-            else if (convoManager.inConversation(player_name))
-                agent.history.add('system', 'You are already in conversation with ' + player_name + '. Don\'t use this command to talk to them.');
-            convoManager.startConversation(player_name, message);
+        perform: async function (agent, target, message, interrupt) {
+            target = target.trim();
+            if (target !== '*' && !serverProxy.isOtherAgent(target)) {
+                const bots = serverProxy.getInGameAgents().filter(b => b !== agent.name);
+                return `${target} is not a bot. ` + (bots.length ? `Bots in the game: ${bots.join(', ')}.` : 'There are no other bots in the game.');
+            }
+            const res = await serverProxy.sendBotMessage(target, message, interrupt);
+            if (res.error) return `Message not sent: ${res.error}`;
+            if (res.recipients.length === 0) return 'Message not sent: there are no other bots in the game.';
+            const told = res.recipients.map(({ name, status, action, refused, wait }) => {
+                if (status === 'offline' || status === 'no answer') return `${name} is not in the game and did not get it`;
+                const doing = status === 'acting' ? `busy (${action})` : status;
+                if (interrupt && !refused) return `${name} was ${doing} and is reading it now`;
+                // an interrupt the bot refused is delivered like a message without one, and the sender is told why
+                let not_woken = '';
+                if (refused === 'quiet') not_woken = `${name} was not interrupted: they have been told to be quiet and take no interrupts. `;
+                else if (refused === 'turn') not_woken = `${name} was not interrupted, since they have not taken a turn since your last interrupt. `;
+                else if (refused === 'cooldown') not_woken = `${name} was not interrupted, since you interrupted them a moment ago (${wait} s until you can again). `;
+                if (status === 'acting' && action === 'its goal') return `${not_woken}${name} is working on a goal, they will see your message with their next prompt`;
+                if (status === 'acting') return `${not_woken}${name} is ${doing}, they will see your message when done`;
+                if (status === 'thinking') return `${not_woken}${name} is mid-turn, they will see your message with their next prompt, if they take one`;
+                return `${not_woken}${name} is idle, they won't see your message until woken`;
+            });
+            return `Message sent${interrupt ? ' with interrupt' : ''}. ${told.join('. ')}.`;
         }
     },
     {
-        name: '!endConversation',
-        description: 'End the conversation with the given bot. (FOR OTHER BOTS ONLY)',
+        name: '!setTimer',
+        description: 'Start a timer. When it runs out you are prompted with your message, whatever you are doing then. Use it to come back to something later: to check on a furnace or a crop, to wait for another bot, to do something at a set time. Up to 3 timers can run at once.',
         params: {
-            'player_name': { type: 'string', description: 'The name of the player to end the conversation with.' }
+            'seconds': { type: 'int', description: 'How many seconds until the timer runs out.', domain: [1, 86400, '[]'] },
+            'message': { type: 'string', description: 'What to be reminded of when it runs out.' },
         },
-        perform: async function (agent, player_name) {
-            if (!convoManager.inConversation(player_name))
-                return `Not in conversation with ${player_name}.`;
-            convoManager.endConversation(player_name);
-            return `Converstaion with ${player_name} ended.`;
+        perform: async function (agent, seconds, message) {
+            const res = agent.setTimer(seconds, message);
+            const list = res.running.map(t => `"${t.message}" in ${t.left} s`).join(', ');
+            if (res.error) return `Timer not set. ${res.error} Running: ${list}.`;
+            return `Timer set for ${seconds} seconds. Running (${res.running.length} of 3): ${list}.`;
         }
     },
     {

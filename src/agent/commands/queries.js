@@ -1,7 +1,6 @@
 import * as world from '../library/world.js';
 import * as mc from '../../utils/mcdata.js';
-import convoManager from '../conversation.js';
-import { checkLevelBlueprint, checkBlueprint } from '../tasks/construction_tasks.js';
+import { serverProxy } from '../mindserver_proxy.js';
 import { Vec3 } from 'vec3';
 
 const pad = (str) => {
@@ -52,7 +51,7 @@ export const queryList = [
 
 
             let players = world.getNearbyPlayerNames(bot);
-            let bots = convoManager.getInGameAgents().filter(b => b !== agent.name);
+            let bots = serverProxy.getInGameAgents().filter(b => b !== agent.name);
             players = players.filter(p => !bots.includes(p));
 
             res += '\n- Nearby Human Players: ' + (players.length > 0 ? players.join(', ') : 'None.');
@@ -186,18 +185,22 @@ export const queryList = [
     {
         name: "!entities",
         description: "Get the nearby players and entities.",
-        perform: function (agent) {
+        perform: async function (agent) {
             let bot = agent.bot;
             let res = 'NEARBY_ENTITIES';
             let players = world.getNearbyPlayerNames(bot);
-            let bots = convoManager.getInGameAgents().filter(b => b !== agent.name);
+            let bots = serverProxy.getInGameAgents().filter(b => b !== agent.name);
             players = players.filter(p => !bots.includes(p));
 
             for (const player of players) {
                 res += `\n- Human player: ${player}`;
             }
+            // what each bot is doing, so that a message to it can be judged: it is asked of the MindServer
+            const statuses = bots.length ? await serverProxy.getAgentStatuses() : [];
             for (const bot of bots) {
-                res += `\n- Bot player: ${bot}`;
+                const state = statuses.find(s => s.name === bot);
+                const doing = !state || state.status === 'no answer' ? '' : state.status === 'acting' ? ` (busy: ${state.action})` : ` (${state.status})`;
+                res += `\n- Bot player: ${bot}${doing}`;
             }
 
             let nearbyEntities = world.getNearbyEntities(bot);
@@ -256,46 +259,6 @@ export const queryList = [
         description: "Get all available modes and their docs and see which are on/off.",
         perform: function (agent) {
             return agent.bot.modes.getDocs();
-        }
-    },
-    {
-        name: '!checkBlueprintLevel',
-        description: 'Check if the level is complete and what blocks still need to be placed for the blueprint',
-        params: {
-            'levelNum': { type: 'int', description: 'The level number to check.', domain: [0, Number.MAX_SAFE_INTEGER] }
-        },
-        perform: function (agent, levelNum) {
-            let res = checkLevelBlueprint(agent, levelNum);
-            console.log(res);
-            return pad(res);
-        }
-    }, 
-    {
-        name: '!checkBlueprint',
-        description: 'Check what blocks still need to be placed for the blueprint',
-        perform: function (agent) {
-            let res = checkBlueprint(agent);
-            return pad(res);
-        }
-    }, 
-    {
-        name: '!getBlueprint',
-        description: 'Get the blueprint for the building',
-        perform: function (agent) {
-            let res = agent.task.blueprint.explain();
-            return pad(res);
-        }
-    }, 
-    {
-        name: '!getBlueprintLevel',
-        description: 'Get the blueprint for the building',
-        params: {
-            'levelNum': { type: 'int', description: 'The level number to check.', domain: [0, Number.MAX_SAFE_INTEGER] }
-        },
-        perform: function (agent, levelNum) {
-            let res = agent.task.blueprint.explainLevel(levelNum);
-            console.log(res);
-            return pad(res);
         }
     },
     {

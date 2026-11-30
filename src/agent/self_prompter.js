@@ -48,11 +48,6 @@ export class SelfPrompter {
         }
     }
 
-    setPromptPaused(prompt) {
-        this.prompt = prompt;
-        this.state = PAUSED;
-    }
-
     async startLoop() {
         if (this.loop_active) {
             console.warn('Self-prompt loop is already active. Ignoring request.');

@@ -131,6 +131,8 @@
         }
         .agent-stub:hover:not(:disabled) { background: var(--panel); color: var(--text); border-color: var(--faint); }
         .agent-stub span { font-size: 18px; line-height: 1; }
+        .nav-link { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 6px; }
+        .nav-link:hover { background: var(--panel-3); color: var(--text); }
         .username-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
         .empty-state {
             flex: 1;
@@ -474,6 +476,7 @@
         </button>
         <span class="server-status"><span class="dot wait" id="serverDot"></span><span id="serverText">connecting</span></span>
         <div class="header-actions">
+            <a class="nav-link" href="conversations.html" title="What the bots have sent each other">Conversations</a>
             <label class="username-label" title="Messages and commands from this page are sent under this name">username
                 <input type="text" id="username" class="username" placeholder="ADMIN" maxlength="16" spellcheck="false" autocomplete="off">
             </label>
@@ -813,7 +816,7 @@
                         </div>
                     </div>
                     <div class="message-row">
-                        <input type="text" placeholder="Message ${n}" ${disabled} data-part="input"
+                        <input type="text" placeholder="${esc(messagePlaceholder(agent.name))}" data-agent="${n}" ${disabled} data-part="input"
                             onkeydown='if (event.key === "Enter") sendFromInput(${q})'>
                         <button class="primary" ${disabled} onclick='sendFromInput(${q})'>Send</button>
                     </div>
@@ -1190,8 +1193,14 @@
             const clean = cleanName(usernameInput.value);
             if (clean !== usernameInput.value) usernameInput.value = clean;
             try { localStorage.setItem('mindcraft_username', clean); } catch { /* storage blocked */ }
+            document.querySelectorAll('input[data-part="input"][data-agent]').forEach(box => { box.placeholder = messagePlaceholder(box.dataset.agent); });
         });
         const username = () => cleanName(usernameInput.value) || 'ADMIN';
+        // the message box says who the message goes to and under which name. A function declaration, so that the
+        // agent cards can use it wherever they are drawn from
+        function messagePlaceholder(agentName) {
+            return `Message ${agentName} as ${cleanName(byId('username').value) || 'ADMIN'}`;
+        }
 
         // ---- actions ----
         function restartAgent(n) { socket.emit('restart-agent', n); }
@@ -1500,7 +1509,6 @@
             { key: 'conversing', description: 'The system prompt for every chat response' },
             { key: 'coding', description: 'The system prompt when writing code for newAction' },
             { key: 'saving_memory', description: 'The prompt that sums up old conversation into memory' },
-            { key: 'bot_responder', description: 'The prompt that decides whether to answer another bot while busy' },
             { key: 'image_analysis', description: 'The system prompt for looking at an image' },
         ];
         let profileDefaults = {};

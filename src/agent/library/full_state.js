@@ -7,7 +7,7 @@ import {
     getBlockAtPosition,
     getFirstBlockAboveHead
 } from "./world.js";
-import convoManager from '../conversation.js';
+import { serverProxy } from '../mindserver_proxy.js';
 
 export function getFullState(agent) {
     const bot = agent.bot;
@@ -32,7 +32,7 @@ export function getFullState(agent) {
     const head = getBlockAtPosition(bot, 0, 1, 0).name;
 
     let players = getNearbyPlayerNames(bot);
-    let bots = convoManager.getInGameAgents().filter(b => b !== agent.name);
+    let bots = serverProxy.getInGameAgents().filter(b => b !== agent.name);
     players = players.filter(p => !bots.includes(p));
 
     const helmet = bot.inventory.slots[5];
@@ -45,9 +45,6 @@ export function getFullState(agent) {
     let activity;
     if (!agent.isIdle()) {
         activity = { current: agent.actions.currentActionLabel || 'Acting', kind: 'acting' };
-    } else if (convoManager.inConversation()) {
-        const who = convoManager.activeConversation?.name;
-        activity = { current: who ? `Chatting with ${who}` : 'Chatting', kind: 'chatting' };
     } else if (agent.self_prompter.isStopped()) {
         activity = { current: 'Stopped', kind: 'stopped' };   // self-prompter OFF: won't act on its own
     } else if (agent.self_prompter.isPaused()) {
