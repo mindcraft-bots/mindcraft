@@ -19,7 +19,8 @@ export function solutionDir(name) {
 }
 
 // What a solution is made of, and so what is compared and hashed: the agent code and its own navigation packages
-export const SOLUTION_ROOTS = ['src/agent', 'src/utils', 'node_modules/mineflayer-pathfinder', 'node_modules/mineflayer-collectblock', 'node_modules/mineflayer-pvp'];
+export const SOLUTION_ROOTS = ['src/agent', 'src/utils', 'node_modules/mineflayer-pathfinder', 'node_modules/mineflayer-collectblock', 'node_modules/mineflayer-pvp',
+    'node_modules/mineflayer', 'node_modules/prismarine-physics'];
 
 /** Every file of a solution under SOLUTION_ROOTS, as paths with forward slashes, sorted. */
 export function solutionFiles(dir) {

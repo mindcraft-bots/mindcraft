@@ -98,7 +98,7 @@
         ],
         "par": {
             "quartz": 130,
-            "glowstone": 30,
+            "glowstone": 100,
             "debris": 6
         }
     }

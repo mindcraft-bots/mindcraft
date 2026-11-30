@@ -2,10 +2,15 @@
 //
 //   node tests/challenges/fork.js <name> [--from base|<other solution>]
 //
-// The copy gets the framework's source and its own copies of the navigation packages, so those can be edited too:
+// The copy gets the framework's source and its own copies of the packages a bot's body is made of, so those can
+// be edited too:
 //   solutions/<name>/src/                              the agent code (skills, modes, ...)
-//   solutions/<name>/node_modules/mineflayer-pathfinder  and -collectblock, -pvp, with this repository's patches applied
-// Everything else is still loaded from the repository's node_modules.
+//   solutions/<name>/node_modules/mineflayer-pathfinder  and -collectblock, -pvp, mineflayer itself and
+//                                                      prismarine-physics, with this repository's patches applied
+// Everything else is still loaded from the repository's node_modules: a package in the solution's node_modules
+// looks there first for what it requires, and in the repository's for the rest. So the solution's mineflayer
+// runs the solution's prismarine-physics. A solution forked from one made before 29 Nov 2026 gets the last two
+// from the repository.
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'fs';
 import path from 'path';
@@ -24,7 +29,7 @@ const target = path.join(solutions_dir, name);
 if (!existsSync(path.join(source, 'main.js'))) { console.error(`No solution "${from}" to copy from.`); process.exit(1); }
 if (existsSync(target)) { console.error(`${target} already exists. Pick another name, or delete it first.`); process.exit(1); }
 
-const PACKAGES = ['mineflayer-pathfinder', 'mineflayer-collectblock', 'mineflayer-pvp'];
+const PACKAGES = ['mineflayer-pathfinder', 'mineflayer-collectblock', 'mineflayer-pvp', 'mineflayer', 'prismarine-physics'];
 mkdirSync(path.join(target, 'node_modules'), { recursive: true });
 for (const file of ['main.js', 'settings.js', 'package.json']) cpSync(path.join(source, file), path.join(target, file));
 cpSync(path.join(source, 'src'), path.join(target, 'src'), { recursive: true, filter: (file) => !file.includes(path.join('src', 'models', 'logs')) });

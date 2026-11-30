@@ -122,6 +122,12 @@ async function runJob(job, server) {
     for (const [name, old_name, value] of GAMERULES) {
         const reply = await admin.run(`gamerule ${name} ${value}`);
         if (/^(Unknown|Incorrect)/.test(reply)) await admin.run(`gamerule ${old_name} ${value}`);
+        // a server may keep its rules for each dimension apart (Paper does), and the console's are the overworld's.
+        // Without this a bot in the nether loses all it holds when it dies, its tools with it
+        if (dimension) {
+            const there = await admin.run(inDimension(dimension, `gamerule ${name} ${value}`));
+            if (/^(Unknown|Incorrect)/.test(there)) await admin.run(inDimension(dimension, `gamerule ${old_name} ${value}`));
+        }
     }
     await admin.run(`difficulty ${argv.difficulty}`);
     await admin.run('time set noon');

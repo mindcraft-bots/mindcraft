@@ -67,8 +67,8 @@ its bots are given). A world's entry in `worlds.json` says what is different abo
   over it, between y 33 (just over the lava sea) and y 100, not over lava, fire or magma and not on a pillar.
 - Day and night mean nothing there. The report still names the half of the run a death fell in.
 
-It is scored as every world is (see "The score"), against its own par: quartz 130, glowstone dust 30 and
-debris 6 per bot in 10 minutes, set from the first full run of `w3`.
+It is scored as every world is (see "The score"), against its own par: quartz 130, glowstone dust 100 and
+debris 6 per bot in 10 minutes, set from the runs of `w3` and `w4` made with the inventory kept on death.
 
 ## Several worlds at once
 

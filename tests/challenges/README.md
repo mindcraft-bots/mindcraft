@@ -172,7 +172,8 @@ A solution is a folder in `solutions/` here (not in git) holding a copy of the f
 
 - `src/` is the agent code. Navigation lives mostly in `src/agent/library/skills.js` (`goToPosition`,
   `goToGoal`, `collectBlock`, ...), `src/agent/modes.js` and `src/utils/mcdata.js` (`initBot`).
-- `node_modules/mineflayer-pathfinder`, `-collectblock` and `-pvp` are the solution's own copies, with the
+- `node_modules/mineflayer-pathfinder`, `-collectblock`, `-pvp`, `mineflayer` and `prismarine-physics` (the
+  last two for solutions forked from 29 Nov 2026 on) are the solution's own copies, with the
   repository's patches already applied. Edit them freely. Everything else loads from the repository's `node_modules`.
 - `SOLUTION.md` is where to write what the idea is and which files changed. It starts with the commit the repository was at.
 
