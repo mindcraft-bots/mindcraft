@@ -62,15 +62,21 @@ export class ActionManager {
 
     async stop() {
         if (!this.executing) return;
+        // prevent modes from starting a new action during the poll gap while stop() waits for executing to clear
+        this.waiting++;
         const timeout = setTimeout(() => {
             this.agent.cleanKill('Code execution refused stop after 10 seconds. Killing process.');
         }, 10000);
-        while (this.executing) {
-            this.agent.requestInterrupt();
-            console.log('waiting for code to finish executing...');
-            await new Promise(resolve => setTimeout(resolve, 300));
+        try {
+            while (this.executing) {
+                this.agent.requestInterrupt();
+                console.log('waiting for code to finish executing...');
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+        } finally {
+            clearTimeout(timeout);
+            this.waiting--;
         }
-        clearTimeout(timeout);
     } 
 
     cancelResume() {
@@ -129,6 +135,25 @@ export class ActionManager {
             this.waiting++;
             try {
                 await ahead;
+                // a command does not cut in on the bot saving its own life. self_preservation only runs to get to
+                // air, out of lava or fire, or away at low health, and a command that ended it was taking the place of
+                // the swim to air every few seconds: the bot drowned with both of them unfinished. The command
+                // waits for it, for twelve seconds at most
+                if (this.executing && this.currentActionLabel === 'mode:self_preservation' && !actionLabel.startsWith('mode:')) {
+                    const waited_from = Date.now();
+                    while (this.executing && this.currentActionLabel === 'mode:self_preservation' && Date.now() - waited_from < 12000)
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                }
+                // do not drop the shield mid-creeper-fuse or cut off an active self-defense action mid-fight/retreat
+                if (this.executing && this.currentActionLabel === 'mode:self_defense' && !actionLabel.startsWith('mode:')) {
+                    const is_combat = actionLabel === 'action:attack' || actionLabel === 'action:attackPlayer';
+                    const waited_from = Date.now();
+                    const max_wait = is_combat ? 2500 : 8000;
+                    while (this.executing && this.currentActionLabel === 'mode:self_defense' && !this.agent.bot?.interrupt_code && Date.now() - waited_from < max_wait) {
+                        if (is_combat && !this.agent.bot?.shielding_creeper) break;
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                    }
+                }
                 if (this.executing) {
                     console.log(`action "${actionLabel}" trying to interrupt current action "${this.currentActionLabel}"`);
                 }

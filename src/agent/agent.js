@@ -440,6 +440,25 @@ export class Agent {
             this.actions.cancelResume();
             this.actions.stop();
         });
+        // (w5) what the bot was doing in the seconds before it died, written to the log with its name: where it
+        // was, what was running, what its controls were set to and what its modes last said. The log's other
+        // lines carry no name, so a death could not be laid at any mode's door
+        const box = [];
+        const boxed = setInterval(() => {
+            const bot = this.bot;
+            if (!bot?.entity) return;
+            const p = bot.entity.position, v = bot.entity.velocity;
+            const keys = ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak'].filter(key => bot.controlState?.[key]).map(key => key[0] === 's' ? key.substring(0, 2) : key[0]).join('');
+            const feet = bot.blockAt(p)?.name ?? '?', under = bot.blockAt(p.offset(0, -1, 0))?.name ?? '?';
+            box.push(`${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)} v${v.x.toFixed(1)},${v.y.toFixed(1)},${v.z.toFixed(1)} ${bot.entity.onGround ? 'G' : 'a'} hp${Math.round(bot.health)} [${this.actions.currentActionLabel || 'idle'}] keys:${keys || '-'} ${bot.pathfinder?.isMoving?.() ? 'pf' : ''}${bot.targetDigBlock ? ' dig:' + bot.targetDigBlock.name : ''} on:${under} in:${feet} next:${bot.pathfinder?.nextStep?.() ?? ''}${bot._last_say ? ' say:' + bot._last_say : ''}`);
+            bot._last_say = null;
+            if (box.length > 40) box.shift();
+        }, 250);
+        this.bot.once('end', () => clearInterval(boxed));
+        this.bot.on('death', () => {
+            console.log(`DEATHBOX ${this.name}\n  ` + box.join('\n  '));
+            box.length = 0;
+        });
         this.bot.on('kicked', (reason) => {
             if (!this._disconnectHandled) {
                 const { msg } = handleDisconnection(this.name, reason);

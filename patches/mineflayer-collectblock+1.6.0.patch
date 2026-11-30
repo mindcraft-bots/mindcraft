@@ -1,5 +1,5 @@
 diff --git a/node_modules/mineflayer-collectblock/lib/CollectBlock.js b/node_modules/mineflayer-collectblock/lib/CollectBlock.js
-index 445df38..74bf2ad 100644
+index 445df38..4647d4f 100644
 --- a/node_modules/mineflayer-collectblock/lib/CollectBlock.js
 +++ b/node_modules/mineflayer-collectblock/lib/CollectBlock.js
 @@ -18,9 +18,11 @@ const BlockVeins_1 = require("./BlockVeins");
@@ -15,26 +15,35 @@ index 445df38..74bf2ad 100644
              yield (0, Inventory_1.emptyInventoryIfFull)(bot, options.chestLocations, options.itemFilter);
              const closest = options.targets.getClosest();
              if (closest == null)
-@@ -38,16 +40,23 @@ function collectAll(bot, options) {
+@@ -38,16 +40,31 @@ function collectAll(bot, options) {
                      if (!closest.isValid)
                          break;
                      const tempEvents = new TemporarySubscriber_1.TemporarySubscriber(bot);
 +                    let timer = null;
++                    let gone = false;
 +                    // Waits for the drop to be picked up, but not for a drop that can't be, or after a cancel
                      const waitForPickup = new Promise(resolve => {
                          tempEvents.subscribeTo('entityGone', (entity) => {
 -                            if (entity === closest) {
 -                                tempEvents.cleanup();
-+                            if (entity === closest)
-                                 resolve();
+-                                resolve();
 -                            }
++                            if (entity !== closest)
++                                return;
++                            // Picked up on the way: what is left of the walk only leads to where it was
++                            gone = true;
++                            bot.pathfinder.setGoal(null);
++                            resolve();
                          });
 +                        tempEvents.subscribeTo('collectBlock_cancel', () => resolve());
                      });
 -                    yield bot.pathfinder.goto(new mineflayer_pathfinder_1.goals.GoalFollow(closest, 0));
 -                    yield waitForPickup;
 +                    try {
-+                        yield bot.pathfinder.goto(new mineflayer_pathfinder_1.goals.GoalFollow(closest, 0));
++                        yield bot.pathfinder.goto(new mineflayer_pathfinder_1.goals.GoalFollow(closest, 0)).catch(err => {
++                            if (!gone)
++                                throw err;
++                        });
 +                        yield Promise.race([waitForPickup, new Promise(resolve => { timer = setTimeout(resolve, PICKUP_TIMEOUT_MS); })]);
 +                    }
 +                    finally {
@@ -44,7 +53,251 @@ index 445df38..74bf2ad 100644
                      break;
                  }
                  default: {
-@@ -181,7 +190,8 @@ class CollectBlock {
+@@ -58,6 +75,119 @@ function collectAll(bot, options) {
+         }
+     });
+ }
++// How long a dig takes is fixed when it starts: five times as long off the ground, and five times again with the
++// head under water. The path to a block often ends in the air or afloat, which turned 9 seconds of obsidian into
++// 47. So land first when there is ground within reach below, and where no landing comes, float with the head out.
++const LAND_MS = 1500;
++function isWater(b) {
++    if (!b || !b.name)
++        return false;
++    if (b.name === 'water' || b.name === 'bubble_column' || /seagrass|kelp/.test(b.name))
++        return true;
++    return !!(b._properties && (b._properties.waterlogged === true || b._properties.waterlogged === 'true'));
++}
++function hasNoAirAbove(blockAt) {
++    if (!isWater(blockAt(1.62)))
++        return false;
++    for (let up = 0; up <= 20; up++) {
++        const b = blockAt(1.62 + up);
++        if (!b || !b.name)
++            return false;
++        if (b.boundingBox === 'block')
++            return true;
++        if (!isWater(b))
++            return false;
++    }
++    return true;
++}
++function landFirst(bot, block) {
++    return __awaiter(this, void 0, void 0, function* () {
++        const wait = () => new Promise(resolve => setTimeout(resolve, 50));
++        const blockAt = (height) => bot.blockAt(bot.entity.position.offset(0, height, 0)) || {};
++        const noAirAbove = hasNoAirAbove(blockAt);
++        // Sink firmly onto solid ground in water (at any depth 0..14) when the block is reachable from the floor.
++        // Shallow water (1-2 deep) previously skipped active sinking and fell through to floating with jump=true,
++        // causing 5x afloat penalties (47s obsidian) and current-drift ghost digs.
++        if (bot.entity.isInWater && !bot.entity.onGround && !bot.interrupt_code && (bot.oxygenLevel === undefined || bot.oxygenLevel >= 6)) {
++            let depth = -1;
++            for (let down = 0; down <= 14; down++) {
++                const under = blockAt(-down - 0.1);
++                if (under.boundingBox === 'block') {
++                    depth = down;
++                    break;
++                }
++                if (under.name === 'lava')
++                    break;
++                if (under.name && !isWater(under) && under.boundingBox !== 'empty')
++                    break;
++            }
++            if (depth >= 0) {
++                const feet = Math.floor(bot.entity.position.y - depth - 0.1) + 1; // top of the solid block found
++                const ex = bot.entity.position.x;
++                const ey = feet + 1.62;
++                const ez = bot.entity.position.z;
++                let reachable = true;
++                if (block && depth > 1) {
++                    const cx = Math.max(block.position.x, Math.min(ex, block.position.x + 1));
++                    const cy = Math.max(block.position.y, Math.min(ey, block.position.y + 1));
++                    const cz = Math.max(block.position.z, Math.min(ez, block.position.z + 1));
++                    reachable = Math.hypot(ex - cx, ey - cy, ez - cz) <= 4.5;
++                }
++                if (reachable) {
++                    const sink = () => {
++                        bot.setControlState('jump', false);
++                        bot.setControlState('forward', false);
++                        bot.setControlState('back', false);
++                        bot.setControlState('left', false);
++                        bot.setControlState('right', false);
++                        if (bot.entity.isInWater && !bot.entity.onGround)
++                            bot.entity.velocity.y -= 0.04; // what holding sneak does
++                    };
++                    bot.on('physicsTick', sink);
++                    const start = Date.now();
++                    let checked = start;
++                    let height = bot.entity.position.y;
++                    try {
++                        while (!bot.entity.onGround && !bot.interrupt_code &&
++                            (bot.oxygenLevel === undefined || bot.oxygenLevel >= 6) &&
++                            Date.now() - start < LAND_MS + depth * 600) {
++                            yield wait();
++                            if (Date.now() - checked >= 600) {
++                                if (bot.entity.isInWater && bot.entity.position.y > height - 0.02)
++                                    break;
++                                checked = Date.now();
++                                height = bot.entity.position.y;
++                            }
++                        }
++                        if (bot.entity.onGround)
++                            yield wait();
++                    }
++                    finally {
++                        bot.removeListener('physicsTick', sink);
++                    }
++                }
++            }
++        }
++        if (!bot.entity.onGround && !bot.entity.isInWater && [-0.1, -1.1, -2.1].some(height => blockAt(height).boundingBox === 'block')) {
++            const sink = () => bot.setControlState('jump', false);
++            bot.on('physicsTick', sink);
++            const start = Date.now();
++            try {
++                while (!bot.entity.onGround && !bot.interrupt_code && Date.now() - start < LAND_MS) {
++                    yield wait();
++                }
++            }
++            finally {
++                bot.removeListener('physicsTick', sink);
++            }
++        }
++        if (!bot.entity.onGround && isWater(blockAt(1.62)) && !noAirAbove) {
++            bot.setControlState('jump', true);
++            for (let i = 0; i < 20 && isWater(blockAt(1.62)) && !bot.interrupt_code; i++)
++                yield wait();
++        }
++    });
++}
+ const equipToolOptions = {
+     requireHarvest: true,
+     getFromChest: true,
+@@ -71,24 +201,101 @@ function mineBlock(bot, block, options) {
+             options.targets.removeTarget(block);
+             return;
+         }
+-        yield bot.tool.equipForBlock(block, equipToolOptions);
+-        if (bot.heldItem !== null && !block.canHarvest(bot.heldItem.type)) {
+-            options.targets.removeTarget(block);
+-            return;
+-        }
++        bot._miningBlock = true;
+         const tempEvents = new TemporarySubscriber_1.TemporarySubscriber(bot);
+-        tempEvents.subscribeTo('itemDrop', (entity) => {
+-            if (entity.position.distanceTo(block.position.offset(0.5, 0.5, 0.5)) <= 0.5) {
+-                options.targets.appendTarget(entity);
+-            }
+-        });
+         try {
+-            yield bot.dig(block);
+-            // Waiting for items to drop
++            yield bot.tool.equipForBlock(block, equipToolOptions);
++            if (bot.heldItem !== null && !block.canHarvest(bot.heldItem.type)) {
++                options.targets.removeTarget(block);
++                return;
++            }
++            let dropped = false;
++            tempEvents.subscribeTo('itemDrop', (entity) => {
++                if (entity.position.distanceTo(block.position.offset(0.5, 0.5, 0.5)) <= 0.5) {
++                    options.targets.appendTarget(entity);
++                    dropped = true;
++                }
++            });
++            yield landFirst(bot, block);
++            // (w4) glowstone hangs from ceilings in clusters, and a bot on top of one mined the block under its
++            // own feet and fell twenty blocks, often into lava
++            {
++                const feet = bot.entity.position;
++                const solid = (pos) => { const b = bot.blockAt(pos); return !!b && b.boundingBox === 'block'; };
++                const under = block.position.y === Math.floor(feet.y - 0.2) && Math.abs(block.position.x + 0.5 - feet.x) < 0.8 && Math.abs(block.position.z + 0.5 - feet.z) < 0.8;
++                if (under && bot.entity.onGround) {
++                    // what else holds the bot up: the other blocks under the corners of its box
++                    let held = false;
++                    for (const [dx, dz] of [[0.3, 0.3], [0.3, -0.3], [-0.3, 0.3], [-0.3, -0.3]]) {
++                        const pos = feet.offset(dx, -0.2, dz).floored();
++                        if (!pos.equals(block.position) && solid(pos)) held = true;
++                    }
++                    let lands = false;
++                    for (let dy = 1; dy <= 4 && !held; dy++) {
++                        const below = bot.blockAt(block.position.offset(0, -dy, 0));
++                        if (!below || /lava|fire/.test(below.name)) break;
++                        if (below.boundingBox === 'block') { lands = !/magma/.test(below.name); break; }
++                    }
++                    if (!held && !lands) throw (0, Util_1.error)('OwnFooting', `${block.name} at ${block.position} is what you stand on, over a drop`);
++                }
++            }
++            const blockAt = (height) => bot.blockAt(bot.entity.position.offset(0, height, 0)) || {};
++            const digMs = bot.digTime(block);
++            if (isWater(blockAt(1.62)) && hasNoAirAbove(blockAt) && digMs > 18000) {
++                throw (0, Util_1.error)('AirBudget', `Digging ${block.name} under a flooded roof would take ${(digMs / 1000).toFixed(1)}s`);
++            }
++            bot._digEndTime = Date.now() + digMs;
++            const anchor = bot.entity.position.clone();
++            const startedOnGround = bot.entity.onGround;
++            const holdDuringDig = () => {
++                if (!bot.targetDigBlock)
++                    return;
++                const ex = bot.entity.position.x;
++                const ey = bot.entity.position.y + 1.62;
++                const ez = bot.entity.position.z;
++                const cx = Math.max(block.position.x, Math.min(ex, block.position.x + 1));
++                const cy = Math.max(block.position.y, Math.min(ey, block.position.y + 1));
++                const cz = Math.max(block.position.z, Math.min(ez, block.position.z + 1));
++                if (Math.hypot(ex - cx, ey - cy, ez - cz) > 4.8) {
++                    bot.stopDigging();
++                    return;
++                }
++                if (bot.entity.isInWater) {
++                    const ox = anchor.x - bot.entity.position.x;
++                    const oz = anchor.z - bot.entity.position.z;
++                    const yaw = bot.entity.yaw;
++                    const fwd = ox * (-Math.sin(yaw)) + oz * (-Math.cos(yaw));
++                    const right = ox * Math.cos(yaw) + oz * (-Math.sin(yaw));
++                    bot.setControlState('forward', fwd > 0.15);
++                    bot.setControlState('back', fwd < -0.15);
++                    bot.setControlState('right', right > 0.15);
++                    bot.setControlState('left', right < -0.15);
++                    if (startedOnGround) {
++                        bot.setControlState('jump', false);
++                        if (!bot.entity.onGround)
++                            bot.entity.velocity.y -= 0.04;
++                    }
++                }
++            };
++            bot.on('physicsTick', holdDuringDig);
++            try {
++                yield bot.dig(block, true); // turning the head at a player's pace took up to a second
++            }
++            finally {
++                bot.removeListener('physicsTick', holdDuringDig);
++                bot._digEndTime = 0;
++                bot.setControlState('forward', false);
++                bot.setControlState('back', false);
++                bot.setControlState('left', false);
++                bot.setControlState('right', false);
++                bot.setControlState('jump', false);
++            }
++            // Waiting for items to drop, and one tick more once the first is there
+             yield new Promise(resolve => {
+                 let remainingTicks = 10;
+                 tempEvents.subscribeTo('physicsTick', () => {
+-                    remainingTicks--;
++                    remainingTicks = dropped ? 1 : remainingTicks - 1;
++                    dropped = false;
+                     if (remainingTicks <= 0) {
+                         tempEvents.cleanup();
+                         resolve();
+@@ -97,6 +304,8 @@ function mineBlock(bot, block, options) {
+             });
+         }
+         finally {
++            bot._miningBlock = false;
++            bot._digEndTime = 0;
+             tempEvents.cleanup();
+         }
+     });
+@@ -181,7 +390,8 @@ class CollectBlock {
                  ignoreNoPath: (_b = options.ignoreNoPath) !== null && _b !== void 0 ? _b : false,
                  chestLocations: (_c = options.chestLocations) !== null && _c !== void 0 ? _c : this.chestLocations,
                  itemFilter: (_d = options.itemFilter) !== null && _d !== void 0 ? _d : this.itemFilter,
@@ -54,7 +307,7 @@ index 445df38..74bf2ad 100644
              };
              if (this.bot.pathfinder == null) {
                  throw (0, Util_1.error)('UnresolvedDependency', 'The mineflayer-collectblock plugin relies on the mineflayer-pathfinder plugin to run!');
-@@ -196,6 +206,7 @@ class CollectBlock {
+@@ -196,12 +406,14 @@ class CollectBlock {
              }
              if (!optionsFull.append)
                  yield this.cancelTask();
@@ -62,7 +315,42 @@ index 445df38..74bf2ad 100644
              if (Array.isArray(target)) {
                  this.targets.appendTargets(target);
              }
-@@ -242,12 +253,25 @@ class CollectBlock {
+             else {
+                 this.targets.appendTarget(target);
+             }
++            this.collecting = true;
+             try {
+                 yield collectAll(this.bot, optionsFull);
+             }
+@@ -213,11 +425,18 @@ class CollectBlock {
+                     throw err;
+             }
+             finally {
++                this.collecting = false;
+                 // @ts-expect-error
+                 this.bot.emit('collectBlock_finished');
+             }
+         });
+     }
++    /**
++     * Gets the bot onto the ground, or afloat with its head out of the water, before a dig. See landFirst.
++     */
++    landFirst(block) {
++        return landFirst(this.bot, block);
++    }
+     /**
+      * Loads all touching blocks of the same type to the given block and returns them as an array.
+      * This effectively acts as a flood fill algorithm to retrieve blocks in the same ore vein and similar.
+@@ -237,17 +456,33 @@ class CollectBlock {
+      */
+     cancelTask(cb) {
+         return __awaiter(this, void 0, void 0, function* () {
+-            if (this.targets.empty) {
++            if (this.targets.empty || !this.collecting) {
++                // Nothing is running, so there is nothing to wait for. A cancelled task leaves targets behind, the
++                // drop it was walking to for one, and they were taken for a task that would finish
++                this.targets.clear();
+                 if (cb != null)
                      cb();
                  return yield Promise.resolve();
              }
