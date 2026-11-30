@@ -30,6 +30,11 @@ export class Camera extends EventEmitter {
         this.ready = false;
         this.closed = false;
         this.error = null;
+        // the viewer starts a tween for every move of every entity, and only viewer.update() ends and frees them.
+        // render() calls it, but with nobody watching the view nothing renders, and the tweens pile up until the
+        // process is out of memory (about 30 MB a minute standing in the open, far more among mobs)
+        this.tween_timer = setInterval(() => this.viewer.update(), 250);
+        this.tween_timer.unref?.();
         this._init().then(() => {
             if (this.closed) return;
             this.ready = true;
@@ -45,6 +50,8 @@ export class Camera extends EventEmitter {
         if (this.closed) return;
         this.closed = true;
         this.ready = false;
+        clearInterval(this.tween_timer);
+        this.viewer.update();
         try { this.worldView?.removeListenersFromBot(this.bot); } catch { /* it never finished starting */ }
         for (const worker of this.viewer.world.workers) worker.terminate();
         // renderer.dispose() needs a browser window in node, so free the headless GL context directly
