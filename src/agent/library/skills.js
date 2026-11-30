@@ -4779,25 +4779,48 @@ export async function avoidEnemies(bot, distance=16, max_seconds=-1) {
     return true;
 }
 
-export async function stay(bot, seconds=30) {
+export async function stay(bot, seconds=30, strict=false) {
     /**
-     * Stay in the current position until interrupted. Disables all modes.
+     * Stay in the current position until interrupted. The bot does not wander, but it still saves itself, defends
+     * itself and flees, any of which ends the stay, and it picks up items dropped near it and comes back to its
+     * place. With strict, every mode is paused and nothing moves it.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {number} seconds, the number of seconds to stay. Defaults to 30. -1 for indefinite.
+     * @param {boolean} strict, whether to pause every mode: no defending, no fleeing, no picking up. Defaults to false.
      * @returns {Promise<boolean>} true if the bot stayed, false otherwise.
      * @example
      * await skills.stay(bot);
+     * await skills.stay(bot, 60, true);
      **/
-    bot.modes.pause('self_preservation');
-    bot.modes.pause('unstuck');
-    bot.modes.pause('cowardice');
-    bot.modes.pause('self_defense');
-    bot.modes.pause('hunting');
-    bot.modes.pause('torch_placing');
-    bot.modes.pause('item_collecting');
+    // what would walk the bot off for no pressing reason is paused either way
+    const paused = ['unstuck', 'hunting', 'torch_placing', 'item_collecting', 'elbow_room'];
+    if (strict) paused.push('self_preservation', 'cowardice', 'self_defense');
+    for (const mode of paused) bot.modes.pause(mode);
+    // item_collecting only runs for an idle bot, so a staying one picks up here, if that mode is switched on
+    const picks_up = !strict && bot.modes.isOn('item_collecting');
+    const home = bot.entity.position.clone();
+    let item_seen_at = -1;
+    let picked_up = false;
     let start = Date.now();
     let floating = false;
     while (!bot.interrupt_code && (seconds === -1 || Date.now() - start < seconds*1000)) {
+        if (picks_up) {
+            const item = bot.nearestEntity(entity => entity.name === 'item' && entity.position.distanceTo(bot.entity.position) < 8);
+            if (!item || bot.inventory.emptySlotCount() <= 1) {
+                item_seen_at = -1;
+            } else if (item_seen_at === -1) {
+                item_seen_at = Date.now();
+            } else if (Date.now() - item_seen_at > 1000) {
+                // a second after it landed, so that whoever dropped it has stepped back
+                item_seen_at = -1;
+const carried = () => bot.inventory.items().reduce((sum, stack) => sum + stack.count, 0);
+                const before = carried();
+                await pickupNearbyItems(bot);
+                if (carried() > before) picked_up = true;
+                if (!bot.interrupt_code && bot.entity.position.distanceTo(home) > 1.5)
+                    await goToPosition(bot, home.x, home.y, home.z, 1);
+            }
+        }
         // staying under water would drown the bot, so float even though self preservation is paused
         const head_in_water = isWaterBlock(bot.blockAt(bot.entity.position.offset(0, 1.62, 0)));
         if (head_in_water !== floating) {
@@ -4807,7 +4830,7 @@ export async function stay(bot, seconds=30) {
         await new Promise(resolve => setTimeout(resolve, floating ? 100 : 500));
     }
     if (floating) bot.setControlState('jump', false);
-    log(bot, `Stayed for ${(Date.now() - start)/1000} seconds.`);
+    log(bot, `Stayed for ${(Date.now() - start)/1000} seconds${picked_up ? ', and picked up what was dropped nearby' : ''}.`);
     return true;
 }
 

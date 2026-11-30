@@ -332,10 +332,13 @@ export const actionsList = [
     },
     {
         name: '!stay',
-        description: 'Stay in the current location no matter what. Pauses all modes, so you will not defend yourself or avoid danger. Only use it somewhere safe, it is not a way to rest or heal.',
-        params: {'seconds': { type: 'int', description: 'The number of seconds to stay. -1 for forever.', domain: [-1, Number.MAX_SAFE_INTEGER] }},
-        perform: runAsAction(async (agent, seconds) => {
-            await skills.stay(agent.bot, seconds);
+        description: 'Stay in the current location. You still defend yourself and avoid danger, which ends the stay, and you pick up items dropped near you. It is not a way to rest or heal.',
+        params: {
+            'seconds': { type: 'int', description: 'The number of seconds to stay. -1 for forever.', domain: [-1, Number.MAX_SAFE_INTEGER] },
+            'strict': { type: 'boolean', description: 'Stay no matter what: pauses all modes, so you will not defend yourself, avoid danger or pick anything up. Only somewhere safe.', optional: true, default: false },
+        },
+        perform: runAsAction(async (agent, seconds, strict) => {
+            await skills.stay(agent.bot, seconds, strict);
         })
     },
     {
