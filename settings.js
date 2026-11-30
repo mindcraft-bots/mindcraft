@@ -1,5 +1,5 @@
 const settings = {
-    "minecraft_version": "auto", // or specific version like "1.21.6"
+    "minecraft_version": "1.20.4", // or "auto" for automatic version detection
     "host": "testneopiti42.aternos.me", // or "localhost", "your.ip.address.here"
     "port": 57237, // set to -1 to automatically scan for open ports
     "auth": "offline", // or "microsoft"
@@ -45,7 +45,7 @@ const settings = {
     "allow_vision": false, // allows vision model to interpret screenshots as inputs
     "blocked_actions" : ["!checkBlueprint", "!checkBlueprintLevel", "!getBlueprint", "!getBlueprintLevel"] , // commands to disable and remove from docs. Ex: ["!setMode"]
     "code_timeout_mins": -1, // minutes code is allowed to run. -1 for no timeout
-    "relevant_docs_count": 5, // number of relevant code function docs to select for prompting. -1 for all
+    "relevant_docs_count": 5, // number of relevant code function docs to select for prompting
 
     "max_messages": 15, // max number of messages to keep in context
     "num_examples": 2, // number of examples to give to the model
@@ -55,7 +55,7 @@ const settings = {
     "chat_bot_messages": true, // publicly chat messages to other bots
 
     "spawn_timeout": 30, // num seconds allowed for the bot to spawn before throwing error. Increase when spawning takes a while.
-    "block_place_delay": 0, // delay between placing blocks (ms) if using newAction. helps avoid bot being kicked by anti-cheat mechanisms on servers.
+    "block_place_delay": 0, // delay between placing blocks (ms) if using newAction. helps avoid anti-cheat mechanisms on servers.
   
     "log_all_prompts": false, // log ALL prompts to file
 };
