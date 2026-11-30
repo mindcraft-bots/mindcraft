@@ -623,7 +623,7 @@ export function canShoot(bot) {
     return hasBow(bot);
 }
 
-// ---- (w4) what flies and shoots: ghasts and blazes ----
+// ---- what flies and shoots: ghasts and blazes ----
 // A sword does not reach them and they need no path to the bot, so the bow is the only answer. Before this the
 // bow was drawn for skeletons only, and a bot with a bow stood under a ghast until it died.
 const FLYERS = ['ghast', 'blaze'];
@@ -681,7 +681,7 @@ export async function shootFlyers(bot, retreat_health = 0) {
     return stop('done');
 }
 
-// ---- (w4) eating to heal ----
+// ---- eating to heal ----
 /** True when eating now would bring health back: hurt, not full, and something good to eat. */
 export function shouldEatToHeal(bot) {
     return bot.health <= 12 && bot.food < 18 && !!foodItem(bot);
@@ -1060,7 +1060,7 @@ export function outmatched(bot, enemy) {
     return RANGED_MOBS.includes(enemy.name) || !!archerInSight(bot, 16);
 }
 
-// ---- (w6) too many to fight on the ground: up a pillar, and fight from the top ----
+// ---- too many to fight on the ground: up a pillar, and fight from the top ----
 // What walks and hits, and how much one of them counts for. Three blocks up none of them reaches the bot, and
 // the ones that crowd the foot of the pillar are within its reach. Nothing here climbs, shoots, blows up or
 // stands taller than two blocks: against those a pillar is a place to be hit on.
@@ -1499,7 +1499,7 @@ export async function attackNearest(bot, mobType, kill=true) {
         bot.modes.pause('self_preservation'); // so it can go underwater. TODO: have an drowning mode so we don't turn off all self_preservation
     const mob = world.getNearbyEntities(bot, hasBow(bot) ? 48 : 40).find(entity => entity.name === mobType);
     if (mob) {
-        // (w4) a neutral mob that is attacked on purpose is an enemy from here on, so the fight is seen through
+        // a neutral mob that is attacked on purpose is an enemy from here on, so the fight is seen through
         mc.noteAggro(mob, 60000);
         return await attackEntity(bot, mob, kill);
     }
@@ -1884,7 +1884,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             .sort((a, b) => a.danger - b.danger || a.distance - b.distance).map(entry => entry.block);
 
         if (blocks.length === 0 && failed_before.size > 0) {
-            // nothing is left but what failed before: try them once more before giving up. (w4) not the ones
+            // nothing is left but what failed before: try them once more before giving up. not the ones
             // that failed in the last minute: a bot under glowstone it could not get up to tried it without end
             let again = 0;
             for (const [key, entry] of failed_before) {
@@ -2019,7 +2019,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             }
             else if (Date.now() - still_since > 12000) {
                 still_since = Date.now();
-                noteFailure(block.position); // (w4) or it is the first block tried again, every time
+                noteFailure(block.position); // or it is the first block tried again, every time
                 if (bot.collectBlock.collecting) bot.collectBlock.cancelTask().catch(() => {});
                 else bot.pathfinder.stop();
             }
@@ -3882,7 +3882,7 @@ export async function goToNearestBlock(bot, blockType,  min_distance=2, range=64
     else {
         // not one beside where the bot died a short while ago: it would walk into the same trap
         let left = 0;
-        // (w4) nor one beside a block that collecting has just failed on: the search led back to the same
+        // nor one beside a block that collecting has just failed on: the search led back to the same
         // cluster out of reach, time after time
         const failed = [...(bot.collect_failed ?? new Map())].filter(([, entry]) => Date.now() - entry.at < 180000)
             .map(([key]) => key.match(/-?\d+/g)?.map(Number)).filter(Boolean);

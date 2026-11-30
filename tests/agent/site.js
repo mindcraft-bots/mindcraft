@@ -6,6 +6,8 @@ import { Vec3 } from 'vec3';
 import settings from '../../settings.js';
 import { setSettings } from '../../src/agent/settings.js';
 import { initBot } from '../../src/utils/mcdata.js';
+import { watchAggro } from '../../src/agent/library/mobs.js';
+import { installReflexes } from '../../src/agent/reflexes.js';
 
 export const SITE_SIZE = 15;
 export const SITE_HEIGHT = 8;
@@ -34,6 +36,8 @@ export async function connect(options = {}) {
     const port = options.port ?? settings.port;
     setSettings({ ...settings, host, port });
     const bot = initBot(options.name ?? 'skill_tester');
+    watchAggro(bot);
+    installReflexes(bot);
     bot.output = '';
     bot.interrupt_code = false;
     const modes = { cheat: false };

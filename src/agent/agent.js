@@ -4,6 +4,8 @@ import { VisionInterpreter } from './vision/vision_interpreter.js';
 import { Prompter } from '../models/prompter.js';
 import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
+import { watchAggro } from './library/mobs.js';
+import { installReflexes } from './reflexes.js';
 import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
 import { SelfPrompter } from './self_prompter.js';
@@ -61,6 +63,8 @@ export class Agent {
 
         console.log(this.name, 'logging into minecraft...');
         this.bot = initBot(this.name);
+        watchAggro(this.bot);
+        installReflexes(this.bot);
         
         // Connection Handler
         const onDisconnect = (event, reason) => {
@@ -440,7 +444,7 @@ export class Agent {
             this.actions.cancelResume();
             this.actions.stop();
         });
-        // (w5) what the bot was doing in the seconds before it died, written to the log with its name: where it
+        // what the bot was doing in the seconds before it died, written to the log with its name: where it
         // was, what was running, what its controls were set to and what its modes last said. The log's other
         // lines carry no name, so a death could not be laid at any mode's door
         const box = [];

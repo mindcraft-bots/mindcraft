@@ -1,13 +1,13 @@
 import minecraftData from 'minecraft-data';
 import settings from '../agent/settings.js';
 import { createBot } from 'mineflayer';
-import { Vec3 } from 'vec3';
 import prismarine_items from 'prismarine-item';
 import { pathfinder } from 'mineflayer-pathfinder';
 import { plugin as pvp } from 'mineflayer-pvp';
 import { plugin as collectblock } from 'mineflayer-collectblock';
 import { plugin as autoEat } from 'mineflayer-auto-eat';
 import plugin from 'mineflayer-armor-manager';
+import { startTickPhase } from './tick.js';
 const armorManager = plugin;
 let mc_version = settings.minecraft_version;
 let mcdata = null;
@@ -67,8 +67,8 @@ export function initBot(username) {
     }
 
     const bot = createBot(options);
-    watchAggro(bot);
-    watchFireballs(bot); // (w6)
+    // what acts before the pathfinder and the other plugins in a tick: see tick.js
+    startTickPhase(bot, 'early');
 
     // Throttle position packets to avoid kicks on Paper/Spigot servers
     // Paper enforces stricter packet rate limits than vanilla, causing ECONNRESET
@@ -126,103 +126,8 @@ export function initBot(username) {
         bot.acceptResourcePack();
     });
 
-    // The lava guard. Whoever moves the bot (a skill by the controls, a current in shallow water, a mob's
-    // blow, a path that drifted), it is not carried into a cell that is lava or has lava under it with
-    // nothing solid between. Every tick, when the bot's side is within 0.2 of such a cell beside it, its
-    // speed toward that cell is turned into a small speed away — only when pushing away does not send the bot
-    // into another hazard block or off a narrow bridge/cliff. Left alone: a bot already in lava (it has to
-    // get out, any way); on dry ground while pathfinding, lava pits below (fy-1/fy-2) are trusted to the
-    // pathfinder (which may jump or bridge over them), while feet/head-level lava (fy/fy+1) is still guarded.
-    const HAZARD_NAMES = new Set(['lava', 'fire', 'soul_fire', 'cactus', 'magma_block', 'campfire', 'soul_campfire', 'sweet_berry_bush', 'wither_rose', 'powder_snow']);
-    const lavaGuard = () => {
-        const entity = bot.entity;
-        if (!entity || entity.isInLava || bot.game?.gameMode === 'creative') return;
-        const hasGoal = !!(bot.pathfinder?.goal || bot.pathfinder?.isMoving?.());
-        const dryPathing = !entity.isInWater && hasGoal;
-        const pos = entity.position;
-        const fx = Math.floor(pos.x), fy = Math.floor(pos.y + 0.5), fz = Math.floor(pos.z);
-        const typeAt = (x, y, z) => bot.world.getBlockType(new Vec3(x, y, z));
-        const lava = bot.registry.blocksByName.lava.id;
-        const open = (x, y, z) => { const block = bot.blockAt(new Vec3(x, y, z), false); return !block || block.boundingBox !== 'block'; };
-        const deadly = (x, z) => {
-            if (typeAt(x, fy, z) === lava || typeAt(x, fy + 1, z) === lava) return true;
-            if (dryPathing) return false;
-            if (!open(x, fy, z)) return false; // a wall
-            if (typeAt(x, fy - 1, z) === lava) return true;
-            return open(x, fy - 1, z) && typeAt(x, fy - 2, z) === lava;
-        };
-        const safePushTo = (tx, tz) => {
-            for (const dy of [-1, 0, 1]) {
-                const b = bot.blockAt(new Vec3(tx, fy + dy, tz), false);
-                if (b && HAZARD_NAMES.has(b.name)) return false;
-            }
-            if (!entity.isInWater) {
-                // never shove a bot off a narrow bridge or cliff
-                const floor1 = bot.blockAt(new Vec3(tx, fy - 1, tz), false);
-                const floor2 = bot.blockAt(new Vec3(tx, fy - 2, tz), false);
-                if (floor1?.boundingBox !== 'block' && floor2?.boundingBox !== 'block') return false;
-            }
-            return true;
-        };
-        const reach = 0.5; // from the bot's middle: its half width and 0.2
-        const off_x = pos.x - fx, off_z = pos.z - fz;
-        const push = 0.08;
-        let guarded = false;
-        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-            const near_x = dx === 0 || (dx > 0 ? 1 - off_x : off_x) < reach;
-            const near_z = dz === 0 || (dz > 0 ? 1 - off_z : off_z) < reach;
-            if (!near_x || !near_z) continue;
-            if (dx !== 0 && dz !== 0 && !open(fx + dx, fy, fz) && !open(fx, fy, fz + dz)) continue;
-            if (!deadly(fx + dx, fz + dz)) continue;
-            if (!safePushTo(fx - dx, fz - dz)) {
-                // still damp velocity toward the lava without pushing off the opposite edge
-                if (dx !== 0 && entity.velocity.x * dx > 0) entity.velocity.x = 0;
-                if (dz !== 0 && entity.velocity.z * dz > 0) entity.velocity.z = 0;
-                guarded = true;
-                continue;
-            }
-            if (dx !== 0 && entity.velocity.x * dx > -push) entity.velocity.x = -dx * push;
-            if (dz !== 0 && entity.velocity.z * dz > -push) entity.velocity.z = -dz * push;
-            guarded = true;
-        }
-        if (guarded) bot.lava_guarded = Date.now();
-    };
-    // Edge-sneak guard: when bridging, pathfinder sneaks 0.3 blocks past the block edge over empty air.
-    // If a path reset, place_error, or partial-search switch clears sneak before a block is placed beneath
-    // the bot, gravity immediately drops the bot into the void/lava. Keep sneak held until solid ground is
-    // back under the bot's center.
-    let wasSneaking = false;
-    const edgeSneakGuard = () => {
-        const entity = bot.entity;
-        if (!entity || bot.game?.gameMode === 'creative') { wasSneaking = false; return; }
-        const sneakingNow = bot.getControlState('sneak');
-        if (wasSneaking && !sneakingNow && entity.onGround && !entity.isInWater && !entity.isInLava && !bot.getControlState('jump')) {
-            const pos = entity.position;
-            const underCenter = bot.blockAt(pos.offset(0, -0.1, 0), false);
-            if (!underCenter || underCenter.boundingBox !== 'block') {
-                // Check whether there is a dangerous drop (>=3 blocks) or lava under the bot's center
-                const fx = Math.floor(pos.x), fy = Math.floor(pos.y), fz = Math.floor(pos.z);
-                let dangerous = true;
-                for (let dy = 1; dy <= 3; dy++) {
-                    const b = bot.blockAt(new Vec3(fx, fy - dy, fz), false);
-                    if (b?.name === 'lava' || b?.name === 'fire') { dangerous = true; break; }
-                    if (b && b.boundingBox === 'block') { dangerous = false; break; }
-                }
-                if (dangerous) {
-                    bot.setControlState('sneak', true);
-                    wasSneaking = true;
-                    return;
-                }
-            }
-        }
-        wasSneaking = bot.getControlState('sneak');
-    };
-    bot.on('physicsTick', () => {
-        try {
-            lavaGuard();
-            edgeSneakGuard();
-        } catch (err) { /* a chunk not loaded: nothing to guard against */ }
-    });
+    // what acts after the pathfinder and the other plugins have had their turn in a tick
+    startTickPhase(bot, 'late');
 
     // Minecraft sizes the player with floats, 0.6F wide and 1.8F tall, so the server's hitbox is a hair bigger than
     // the 0.3 and 1.8 that mineflayer's physics uses. A bot pressed against a wall or ceiling is then about 1e-8 of a
@@ -242,102 +147,14 @@ export function initBot(username) {
 }
 
 /** Loads the game data of a Minecraft version. Done when a bot logs in, and by tests that have no bot. */
+// Which mobs are enemies depends on what they have done to the bot, which is kept in mobs.js. The names stay here
+// for the many callers of mc.isHostile.
+export { isHuntable, isHostile, isNeutral, noteAggro } from '../agent/library/mobs.js';
+
 export function useVersion(version) {
     mc_version = version;
     mcdata = minecraftData(mc_version);
     Item = prismarine_items(mc_version);
-}
-
-export function isHuntable(mob) {
-    if (!mob || !mob.name) return false;
-    const animals = ['chicken', 'cow', 'llama', 'mooshroom', 'pig', 'rabbit', 'sheep'];
-    return animals.includes(mob.name.toLowerCase()) && !mob.metadata[16]; // metadata 16 is not baby
-}
-
-// ---- neutral mobs (w4) ----
-// A neutral mob is no enemy until it turns on the bot: a zombified piglin that is struck brings its whole group,
-// an enderman attacks when looked at, a piglin attacks a bot with no gold on. Striking one that is calm is how
-// most bots died in the nether. What the server tells the client, tried on a server:
-//   - who hurt the bot ("entityHurt" with its source): exact, and the surest sign
-//   - the "aggressive" bit of a mob's flags (metadata 15, bit 4): on while it runs at its target, but off again
-//     between its swings, so it is remembered for a while when seen
-//   - an enderman's "creepy" field (metadata 17): on for as long as it is angry
-// Never sent: whom a mob is after. An angry one near the bot is taken to be after the bot.
-const NEUTRAL = new Set(['zombified_piglin', 'enderman', 'piglin', 'wolf', 'bee', 'polar_bear', 'llama', 'trader_llama', 'panda', 'dolphin', 'goat']);
-const angry_until = new Map(); // entity id -> the time until which it counts as angry
-let wearing_gold = false; // piglins leave a bot with gold on alone
-
-/** Marks a mob as after the bot for a while: it hurt the bot, was seen charging, or the bot struck it. */
-export function noteAggro(entity, ms = 45000) {
-    if (entity?.id === undefined) return;
-    angry_until.set(entity.id, Math.max(angry_until.get(entity.id) ?? 0, Date.now() + ms));
-}
-
-function isAngry(mob) {
-    if ((angry_until.get(mob.id) ?? 0) > Date.now()) return true;
-    if ((Number(mob.metadata?.[15] ?? 0) & 4) !== 0) return true;
-    return mob.name === 'enderman' && mob.metadata?.[17] === true;
-}
-
-/** True for a mob that only fights when provoked. A piglin is one for a bot that wears gold. */
-export function isNeutral(mob) {
-    if (!mob || !NEUTRAL.has(mob.name)) return false;
-    return mob.name !== 'piglin' || wearing_gold;
-}
-
-/** Keeps track of which mobs have turned on the bot. Called once, when the bot is made. */
-// (w6) A ghast's fireball that is hit flies off the way the one who hit it is looking: a player bats it back.
-// The bot does the same. When one comes within seven blocks it stops, looks at it, and hits it as soon as it is
-// near enough. That is three or four ticks standing still, and the fireball goes back the way it came.
-export function watchFireballs(bot) {
-    const balls = new Map(); // entity id -> { entity, last distance }
-    bot.on('entitySpawn', (entity) => { if (entity?.name === 'fireball') balls.set(entity.id, { entity, last: Infinity }); });
-    bot.on('entityGone', (entity) => { if (entity) balls.delete(entity.id); });
-    bot.on('physicsTick', () => {
-        if (balls.size === 0 || !bot.entity || bot.health <= 0) return;
-        const eye = bot.entity.position.offset(0, 1.62, 0);
-        for (const [id, ball] of balls) {
-            const entity = ball.entity;
-            if (entity.isValid === false || !bot.entities[id]) { balls.delete(id); continue; }
-            const distance = entity.position.distanceTo(eye);
-            const coming = distance < ball.last;
-            ball.last = distance;
-            if (distance > 10 || !coming) continue;
-            for (const key of ['forward', 'back', 'left', 'right', 'sprint']) bot.setControlState(key, false);
-            bot.lookAt(entity.position, true).catch(() => {});
-            if (distance < 5.6) {
-                try { bot.attack(entity); } catch (err) { /* gone already */ }
-                if (!ball.hit) { ball.hit = true; console.log(`FIREBALL hit at ${distance.toFixed(1)} by ${bot.username}`); }
-            }
-            break;
-        }
-    });
-}
-
-export function watchAggro(bot) {
-    bot.on('entityHurt', (entity, source) => {
-        if (entity === bot.entity && source && source !== bot.entity && source.type !== 'player') noteAggro(source);
-    });
-    bot.on('entityUpdate', (entity) => {
-        if (NEUTRAL.has(entity?.name) && (Number(entity.metadata?.[15] ?? 0) & 4) !== 0) noteAggro(entity, 15000);
-    });
-    bot.on('entityGone', (entity) => angry_until.delete(entity?.id));
-    const gold = setInterval(() => {
-        const slots = bot.inventory?.slots;
-        wearing_gold = !!slots && [5, 6, 7, 8].some(slot => slots[slot]?.name?.startsWith('golden_'));
-    }, 2000);
-    bot.once('end', () => clearInterval(gold));
-}
-
-export function isHostile(mob) {
-    if (!mob || !mob.name) return false;
-    // whatever has hurt the bot is an enemy, a wolf or a llama too. not a golem: that fight is not won
-    const provoked = (angry_until.get(mob.id) ?? 0) > Date.now();
-    if (provoked && mob.type !== 'player' && mob.name !== 'iron_golem') return true;
-    if (!((mob.type === 'mob' || mob.type === 'hostile') && mob.name !== 'iron_golem' && mob.name !== 'snow_golem')) return false;
-    // a neutral mob is one only once it has turned on the bot
-    if (isNeutral(mob)) return isAngry(mob);
-    return true;
 }
 
 // blocks that don't work with collectBlock, need to be manually collected

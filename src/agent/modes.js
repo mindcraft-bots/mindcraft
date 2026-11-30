@@ -5,7 +5,7 @@ import settings from './settings.js'
 
 async function say(agent, message) {
     agent.bot.modes.behavior_log += message + '\n';
-    agent.bot._last_say = message; // (w5) for the record of what came before a death
+    agent.bot._last_say = message; // for the record of what came before a death
     if (agent.shut_up || !settings.narrate_behavior) return;
     agent.openChat(message);
 }
@@ -140,7 +140,7 @@ const modes_list = [
                 });
             }
             else if (skills.shouldEatToHeal(bot) && Date.now() - (this.ate_at ?? 0) > 6000 && !world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), 3.5)) {
-                // (w4) hurt, and not full enough for health to come back: eat at once, whatever is wasted. The
+                // hurt, and not full enough for health to come back: eat at once, whatever is wasted. The
                 // auto-eat waits for hunger to fall to where no food is lost, which is too late in a fight
                 this.ate_at = Date.now();
                 say(agent, 'Hurt. Eating to heal.');
@@ -267,7 +267,7 @@ const modes_list = [
                 return;
             }
 
-            // (w4) a ghast or a blaze in sight is shot at: a sword does not reach it, and it needs no way to the bot.
+            // a ghast or a blaze in sight is shot at: a sword does not reach it, and it needs no way to the bot.
             // an idle bot answers any within range, a busy one when it is hit or the thing is near
             const flyers = skills.canShoot(bot) ? skills.flyersInSight(bot, 48) : [];
             if (flyers.length && (agent.isIdle() || now - bot.lastDamageTime < 5000 || flyers[0].position.distanceTo(bot.entity.position) < 24)
@@ -280,7 +280,7 @@ const modes_list = [
                 return;
             }
 
-            // (w6) a pack of walkers, more than the bot should take on where it stands: three blocks up none of them
+            // a pack of walkers, more than the bot should take on where it stands: three blocks up none of them
             // reaches it, and it reaches them. A busy bot is taken off its work for this: two piglins take an
             // unarmoured bot from full health to dead in under a second, and it used to work on until it was hit
             if (now - (this.tower_at ?? 0) > 4000 && skills.shouldTower(bot)) {
