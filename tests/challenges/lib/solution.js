@@ -132,7 +132,7 @@ export class Solution {
         const settings = {
             profiles, host, port, minecraft_version: 'auto', auth: 'offline',
             mindserver_port: this.mindserver_port,
-            base_profile: 'survival', load_memory: false, init_message: '',
+            base_profile: 'survival', load_memory: false, init_message: '', listen_cooldown: 0,
             only_chat_with: [], chat_ingame: false, narrate_behavior: false, speak: false, language: 'en',
             render_bot_view: false, allow_vision: false, allow_insecure_coding: false,
             code_timeout_mins: -1, log_all_prompts: false, blocked_actions: [], show_command_syntax: 'none',

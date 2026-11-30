@@ -92,6 +92,7 @@ export async function startAgent(options) {
         allow_vision: false,
         allow_insecure_coding: true,
         load_memory: false,
+        listen_cooldown: 0, // a test's message is answered at once: some set a scene that an idle second would undo
         init_message: '',
         chat_ingame: false,
         narrate_behavior: true, // modes say what they are doing, which tests can wait for

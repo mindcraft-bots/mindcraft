@@ -27,6 +27,9 @@ export class Agent {
         this.bot_interrupted_by = {};
         this.prompts_started = 0;
         this.prompts_finished = 0;
+        // what players said within settings.listen_cooldown of each other, waiting to be answered together
+        this.player_messages = [];
+        this.player_message_timer = null;
         // timers the agent set for itself with !setTimer: {seconds, message, at, handle}. Saved with the memory
         this.timers = [];
         this._disconnectHandled = false;
@@ -151,7 +154,7 @@ export class Agent {
                 console.log(this.name, 'received message from', username, ':', message);
 
                 let translation = await handleEnglishTranslation(message);
-                this.handleMessage(username, translation);
+                this.gatherMessage(username, translation);
             } catch (error) {
                 console.error('Error handling message:', error);
             }
@@ -496,12 +499,37 @@ export class Agent {
     }
 
     /**
+     * Takes what a player said. The model is asked settings.listen_cooldown milliseconds after the first message,
+     * with everything said in that time before it as one prompt, so that several messages in a row cost one
+     * answer and not one each. A command a player typed (like !stop) is not held back, and with a cooldown of 0
+     * nothing is.
+     */
+    gatherMessage(source, message) {
+        const cooldown = settings.listen_cooldown ?? 1000;
+        if (!(cooldown > 0) || containsLegacyCommand(message)) return this.handleMessage(source, message);
+        this.player_messages.push({ source, message });
+        this.player_message_timer ??= setTimeout(async () => {
+            this.player_message_timer = null;
+            const messages = this.player_messages.splice(0);
+            const last = messages.pop();
+            if (!last) return;
+            try {
+                // the earlier ones go into the history as they were said, and the last one is what gets answered
+                for (const m of messages) await this.history.add(m.source, m.message);
+                await this.handleMessage(last.source, last.message);
+            } catch (error) {
+                console.error('Error handling message:', error);
+            }
+        }, cooldown);
+    }
+
+    /**
      * What this agent is doing, as other bots are told: 'acting' with the action's name, 'thinking' while the model
      * is writing its next turn, or 'idle', when nothing will prompt it again until something wakes it.
      * @returns {{status: string, action?: string}}
      */
     getStatus() {
-        if (!this.isIdle()) return { status: 'acting', action: this.actions.currentActionLabel || 'an action' };
+        if (!this.isIdle()) return { status: 'acting', action: (this.actions.currentActionLabel || 'an action').replace(/^(action|mode):/, '') };
         if (this.prompting > 0) return { status: 'thinking' };
         if (this.self_prompter.isActive()) return { status: 'acting', action: 'its goal' };
         return { status: 'idle' };

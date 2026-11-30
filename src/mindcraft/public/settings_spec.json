@@ -137,6 +137,11 @@
         "description": "Number of minutes to allow code execution. -1 for no timeout",
         "default": -1
     },
+    "listen_cooldown": {
+        "type": "number",
+        "description": "Milliseconds to wait after a player's message before answering, so that several messages sent in a row are answered together. 0 answers each at once.",
+        "default": 1000
+    },
     "spawn_timeout": {
         "type": "number",
         "description": "Number of seconds allowed for the bot to spawn before throwing an error. Increase when spawning takes a while.",

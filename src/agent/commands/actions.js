@@ -410,6 +410,25 @@ export const actionsList = [
             const res = await serverProxy.sendBotMessage(target, message, interrupt);
             if (res.error) return `Message not sent: ${res.error}`;
             if (res.recipients.length === 0) return 'Message not sent: there are no other bots in the game.';
+            if (res.recipients.length > 1) {
+                // to several bots: one short line for each state they are in, not a sentence for each bot
+                const groups = new Map();
+                for (const { name, status, action, refused } of res.recipients) {
+                    let state;
+                    if (status === 'offline' || status === 'no answer') state = 'Not in the game, did not get it';
+                    else if (interrupt && !refused) state = 'Reading it now';
+                    else if (refused === 'quiet') state = 'Not interrupted (told to be quiet)';
+                    else if (refused === 'turn') state = 'Not interrupted (no turn taken since your last interrupt)';
+                    else if (refused === 'cooldown') state = 'Not interrupted (you interrupted them a moment ago)';
+                    else if (status === 'acting' && action !== 'its goal') state = 'Busy, will see it when done';
+                    else if (status === 'idle') state = "Idle, won't see it until woken";
+                    else state = 'Will see it with their next prompt';
+                    groups.set(state, [...(groups.get(state) ?? []), name]);
+                }
+                const names = (list) => list.length > 6 ? `${list.slice(0, 6).join(', ')} and ${list.length - 6} more` : list.join(', ');
+                return `Message sent to ${res.recipients.length} bots${interrupt ? ' with interrupt' : ''}. `
+                    + [...groups].map(([state, list]) => `${state}: ${names(list)}.`).join(' ');
+            }
             const told = res.recipients.map(({ name, status, action, refused, wait }) => {
                 if (status === 'offline' || status === 'no answer') return `${name} is not in the game and did not get it`;
                 const doing = status === 'acting' ? `busy (${action})` : status;
