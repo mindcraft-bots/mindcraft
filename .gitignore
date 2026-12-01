@@ -30,3 +30,4 @@ src/mindcraft-py/__pycache__/
 # one-off probes and experiments, not part of the project
 scratch/
 bots/firehose*.jsonl
+sessions/

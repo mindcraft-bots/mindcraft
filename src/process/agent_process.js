@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { createWriteStream, mkdirSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { logoutAgent } from '../mindcraft/mindserver.js';
 
@@ -10,7 +11,7 @@ export class AgentProcess {
         this.port = port;
     }
 
-    start(load_memory=false, init_message=null) {
+    start(load_memory=false, init_message=null, note=null) {
         this.running = true;
 
         let args = [init_agent_path, this.name];
@@ -19,16 +20,27 @@ export class AgentProcess {
             args.push('-l', load_memory);
         if (init_message)
             args.push('-m', init_message);
+        if (note)
+            args.push('-q', note);
         args.push('-p', this.port);
 
-        const agentProcess = spawn(process.execPath, args, {
-            stdio: 'inherit',
-            stderr: 'inherit',
-        });
+        // what the agent prints goes to this console as before, and is added to bots/<name>/output.log, which is
+        // never cut short or written over here: each start and each exit gets a line of its own in it
+        const agentProcess = spawn(process.execPath, args, { stdio: ['inherit', 'pipe', 'pipe'] });
+        let output = null;
+        try {
+            mkdirSync(`./bots/${this.name}`, { recursive: true });
+            output = createWriteStream(`./bots/${this.name}/output.log`, { flags: 'a' });
+            output.on('error', () => { output = null; });
+            output.write(`\n---- ${new Date().toISOString()} started ----\n`);
+        } catch { output = null; }
+        agentProcess.stdout.on('data', (data) => { process.stdout.write(data); output?.write(data); });
+        agentProcess.stderr.on('data', (data) => { process.stderr.write(data); output?.write(data); });
         
         let last_restart = Date.now();
         agentProcess.on('exit', (code, signal) => {
             console.log(`Agent process exited with code ${code} and signal ${signal}`);
+            output?.end(`---- ${new Date().toISOString()} exited with code ${code} and signal ${signal} ----\n`);
             this.running = false;
             logoutAgent(this.name);
             
@@ -54,6 +66,16 @@ export class AgentProcess {
     stop() {
         if (!this.running) return;
         this.process.kill('SIGINT');
+    }
+
+    /** Stops the process and waits until it is gone, for at most this long. */
+    async stopAndWait(ms = 5000) {
+        if (!this.running) return;
+        await new Promise(resolve => {
+            const timer = setTimeout(resolve, ms);
+            this.process.once('exit', () => { clearTimeout(timer); resolve(); });
+            this.stop();
+        });
     }
 
     forceRestart() {

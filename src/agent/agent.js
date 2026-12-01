@@ -16,7 +16,13 @@ import { speak } from './speak.js';
 import { log, validateNameFormat, handleDisconnection } from './connection_handler.js';
 
 export class Agent {
-    async start(load_mem=false, init_message=null) {
+    /**
+     * @param {boolean} load_mem - take up the memory and history saved on disk.
+     * @param {string} init_message - a system message the agent is prompted with once it is in the game.
+     * @param {string} note - something the agent should know without being prompted for it: it is put in the
+     *     recent behaviors log, and reaches the agent with its next prompt, whenever that comes.
+     */
+    async start(load_mem=false, init_message=null, note=null) {
         // messages from other bots (!messageBot) that wait for this agent's next prompt, and the ones that wake it
         this.bot_messages = [];
         this.bot_interrupts = [];
@@ -119,7 +125,7 @@ export class Agent {
                 console.log(`${this.name} spawned.`);
                 this.clearBotLogs();
               
-                this._setupEventHandlers(save_data, init_message);
+                this._setupEventHandlers(save_data, init_message, note);
                 this.startEvents();
               
                 await new Promise((resolve) => setTimeout(resolve, 10000));
@@ -131,7 +137,7 @@ export class Agent {
         });
     }
 
-    async _setupEventHandlers(save_data, init_message) {
+    async _setupEventHandlers(save_data, init_message, note=null) {
         const ignore_messages = [
             "Set own game mode to",
             "Set the time to",
@@ -187,12 +193,11 @@ export class Agent {
             await this.self_prompter.handleLoad(save_data.self_prompt, save_data.self_prompting_state);
         }
         if (save_data?.timers?.length) this.restoreTimers(save_data.timers);
+        if (note) this.bot.modes.behavior_log += note + '\n';
         if (init_message) {
             await this.handleMessage('system', init_message, 2);
         }
-        else {
-            this.openChat("Hello world! I am "+this.name);
-        }
+        // with no message it says nothing, and waits to be spoken to
     }
 
     requestInterrupt() {
@@ -349,6 +354,9 @@ export class Agent {
             return command.error;
         }
         this.routeResponse(source, `*${source} used ${command.commandName.substring(1)}*`);
+        // the model does not see a command someone else runs on it. It is told with its next prompt, in the recent
+        // behaviors log, or it would not know why it is standing still or has stopped talking
+        this.bot.modes.behavior_log += `${source} ran the command ${formatCommand(command)} on you.\n`;
         if (command.commandName === '!newAction') {
             // the model only sees this one of the commands a player gives, since it writes the code from it
             this.history.add(source, message ?? command.params.prompt);

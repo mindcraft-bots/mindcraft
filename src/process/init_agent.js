@@ -24,6 +24,11 @@ const argv = yargs(args)
         type: 'string',
         description: 'automatically prompt the agent on startup'
     })
+    .option('note', {
+        alias: 'q',
+        type: 'string',
+        description: 'put in the agent\'s recent behaviors log on startup, without prompting it'
+    })
     .option('port', {
         alias: 'p',
         type: 'number',
@@ -38,7 +43,7 @@ const argv = yargs(args)
         console.log('Starting agent');
         const agent = new Agent();
         serverProxy.setAgent(agent);
-        await agent.start(argv.load_memory, argv.init_message);
+        await agent.start(argv.load_memory, argv.init_message, argv.note);
     } catch (error) {
         console.error('Failed to start agent process:');
         console.error(error.message);

@@ -17,7 +17,12 @@ export async function init(host_public=false, port=8080) {
     connected = true;
 }
 
-export async function createAgent(settings) {
+/**
+ * Registers an agent and starts its process. options.load_memory and options.init_message take the place of the
+ * settings' own for this start only, and are not kept in them: init_message null starts it without a prompt.
+ * options.note is put in its recent behaviors log, which it reads with its next prompt.
+ */
+export async function createAgent(settings, options = {}) {
     if (!settings.profile.name) {
         console.error('Agent name is required in profile');
         return {
@@ -28,8 +33,8 @@ export async function createAgent(settings) {
     settings = JSON.parse(JSON.stringify(settings));
     let agent_name = settings.profile.name;
     registerAgent(settings);
-    let load_memory = settings.load_memory || false;
-    let init_message = settings.init_message || null;
+    let load_memory = options.load_memory ?? (settings.load_memory || false);
+    let init_message = options.init_message !== undefined ? options.init_message : (settings.init_message || null);
 
     try {
         try {
@@ -46,7 +51,7 @@ export async function createAgent(settings) {
         }
 
         const agentProcess = new AgentProcess(agent_name, mindserver_port);
-        agentProcess.start(load_memory, init_message);
+        agentProcess.start(load_memory, init_message, options.note ?? null);
         agent_processes[settings.profile.name] = agentProcess;
     } catch (error) {
         console.error(`Error creating agent ${agent_name}:`, error);
@@ -86,6 +91,14 @@ export function destroyAgent(agentName) {
         agent_processes[agentName].stop();
         delete agent_processes[agentName];
     }
+}
+
+/** Stops an agent for good and waits for its process to be gone, so that its files are no longer written. */
+export async function destroyAgentAndWait(agentName) {
+    const agentProcess = agent_processes[agentName];
+    if (!agentProcess) return;
+    delete agent_processes[agentName];
+    await agentProcess.stopAndWait();
 }
 
 export function shutdown() {
