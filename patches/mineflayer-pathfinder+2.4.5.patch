@@ -1,5 +1,5 @@
 diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflayer-pathfinder/index.js
-index b38bd30..0391cc9 100644
+index b38bd30..d9cb7e9 100644
 --- a/node_modules/mineflayer-pathfinder/index.js
 +++ b/node_modules/mineflayer-pathfinder/index.js
 @@ -14,6 +14,7 @@ const interactableBlocks = require('./lib/interactable.json')
@@ -770,7 +770,7 @@ index b38bd30..0391cc9 100644
        }
        return
      }
-@@ -576,13 +1030,35 @@ function inject (bot) {
+@@ -576,13 +1030,40 @@ function inject (bot) {
      let dx = nextPoint.x - p.x
      const dy = nextPoint.y - p.y
      let dz = nextPoint.z - p.z
@@ -785,7 +785,12 @@ index b38bd30..0391cc9 100644
 +    // Down a step and then a drop: passing over the step in the air makes the two one fall, a block longer
 +    // than the search allowed, and that block is the one that hurts. Touch down on the step first.
 +    // (Not on a ladder: a bot hanging on one is not falling, and is never on the ground either.)
-+    const landFirst = path.length > 1 && path[1].y <= nextPoint.y - 2 && p.y > nextPoint.y + 0.1 &&
++    // A jump that ends beside farmland, with the path going on over it: a bot that counts the landing as reached
++    // while still in the air steers on and comes down on the farmland, from the top of its jump, and tramples it.
++    // Touch down where the search meant it to.
++    const ontoFragile = path.length > 1 && !!stateMovements.fragileFloors && path[1].y <= nextPoint.y &&
++      stateMovements.fragileFloors.has(bot.blockAt(new Vec3(path[1].x, path[1].y - 1, path[1].z), false)?.type)
++    const landFirst = path.length > 1 && (path[1].y <= nextPoint.y - 2 || ontoFragile) && p.y > nextPoint.y + 0.1 &&
 +      !bot.entity.onGround && !bot.entity.isInWater && !onLadder
 +    if (landFirst && Math.abs(dx) <= reach && Math.abs(dz) <= reach) {
 +      // (w5) over the step and still coming down: let go, or the bot lands a block past it. The step is often
@@ -807,7 +812,7 @@ index b38bd30..0391cc9 100644
        path.shift()
        if (path.length === 0) { // done
          // If the block the bot is standing on is not a full block only checking for the floored position can fail as
-@@ -604,33 +1080,110 @@ function inject (bot) {
+@@ -604,33 +1085,110 @@ function inject (bot) {
        dz = nextPoint.z - p.z
      }
  
@@ -1031,7 +1036,7 @@ index 0b8b9de..6ca1b9f 100644
          cleanup(error('NoPath', 'No path to the goal!'))
        } else if (results.status === 'timeout') {
 diff --git a/node_modules/mineflayer-pathfinder/lib/movements.js b/node_modules/mineflayer-pathfinder/lib/movements.js
-index a7e3505..761282f 100644
+index a7e3505..3cf563e 100644
 --- a/node_modules/mineflayer-pathfinder/lib/movements.js
 +++ b/node_modules/mineflayer-pathfinder/lib/movements.js
 @@ -23,11 +23,20 @@ class Movements {
@@ -1088,7 +1093,7 @@ index a7e3505..761282f 100644
  
      this.gravityBlocks = new Set()
      this.gravityBlocks.add(registry.blocksByName.sand.id)
-@@ -62,7 +90,13 @@ class Movements {
+@@ -62,7 +90,20 @@ class Movements {
  
      this.climbables = new Set()
      this.climbables.add(registry.blocksByName.ladder.id)
@@ -1100,10 +1105,17 @@ index a7e3505..761282f 100644
 +    if (registry.blocksByName.twisting_vines_plant) this.climbables.add(registry.blocksByName.twisting_vines_plant.id)
 +    if (registry.blocksByName.cave_vines) this.climbables.add(registry.blocksByName.cave_vines.id)
 +    if (registry.blocksByName.cave_vines_plant) this.climbables.add(registry.blocksByName.cave_vines_plant.id)
++    // (x1b) hollow blocks: open boxes that look like a block to stand on. What steps on to one drops inside it,
++    // to a floor a little above its bottom with walls round it, and from in there the cell the bot is in counts
++    // as solid, so no path starts. They are no floor and no way through: a path goes round one, or digs it out
++    this.hollowBlocks = new Set()
++    for (const name of ['composter', 'cauldron', 'water_cauldron', 'lava_cauldron', 'powder_snow_cauldron', 'hopper']) {
++      if (registry.blocksByName[name]) this.hollowBlocks.add(registry.blocksByName[name].id)
++    }
      this.emptyBlocks = new Set()
  
      this.replaceables = new Set()
-@@ -71,10 +105,23 @@ class Movements {
+@@ -71,10 +112,23 @@ class Movements {
      if (registry.blocksByName.void_air) this.replaceables.add(registry.blocksByName.void_air.id)
      this.replaceables.add(registry.blocksByName.water.id)
      this.replaceables.add(registry.blocksByName.lava.id)
@@ -1131,7 +1143,7 @@ index a7e3505..761282f 100644
  
      const Block = require('prismarine-block')(bot.registry)
      this.fences = new Set()
-@@ -92,13 +139,15 @@ class Movements {
+@@ -92,13 +146,15 @@ class Movements {
        }
      })
      registry.blocksArray.forEach(block => {
@@ -1149,7 +1161,24 @@ index a7e3505..761282f 100644
  
      this.exclusionAreasStep = []
      this.exclusionAreasBreak = []
-@@ -137,10 +186,29 @@ class Movements {
+@@ -107,6 +163,16 @@ class Movements {
+     this.maxDropDown = 4
+     this.infiniteLiquidDropdownDistance = true
+ 
++    // Farmland turns to dirt, and loses its crop, when something lands on it from more than half a block up: the
++    // chance is the height of the fall less a half. Walking over it and through its crops harms nothing, and
++    // neither does a jump up on to it. What does is a step or a drop down on to it, and a jump that comes down
++    // on it at the height it left from. Each such landing costs the search trampleCost, so that a level way
++    // round is taken where there is one within about that many steps. With neverTrample they are no moves at all
++    this.fragileFloors = new Set()
++    if (registry.blocksByName.farmland) this.fragileFloors.add(registry.blocksByName.farmland.id)
++    this.trampleCost = 60
++    this.neverTrample = false
++
+     this.entityIntersections = {}
+   }
+ 
+@@ -137,10 +203,29 @@ class Movements {
      return weight
    }
  
@@ -1179,7 +1208,7 @@ index a7e3505..761282f 100644
        for (const j in items) {
          const item = items[j]
          if (item.type === id) count += item.count
-@@ -149,9 +217,13 @@ class Movements {
+@@ -149,9 +234,13 @@ class Movements {
      return count
    }
  
@@ -1194,7 +1223,7 @@ index a7e3505..761282f 100644
        for (const j in items) {
          const item = items[j]
          if (item.type === id) return item
-@@ -230,31 +302,117 @@ class Movements {
+@@ -230,31 +319,119 @@ class Movements {
        }
      }
      b.climbable = this.climbables.has(b.type)
@@ -1216,6 +1245,8 @@ index a7e3505..761282f 100644
      b.canFall = this.gravityBlocks.has(b.type)
      b.openable = this.openable.has(b.type)
 +    b.avoid = this.blocksToAvoid.has(b.type)
++    // (x1b) a hollow block is not stood on, and not landed on
++    if (this.hollowBlocks.has(b.type)) { b.physical = false; b.avoid = true }
 +    // Water lying on lava (where obsidian forms) is as bad as the lava: a swimming bot bobs half a block
 +    // down, into it. Also with one more block of water between. Not while the bot is in lava and wants out.
 +    if (b.liquid && b.safe && b.type !== this.lavaId && this.blocksToAvoid.has(this.lavaId)) {
@@ -1317,7 +1348,7 @@ index a7e3505..761282f 100644
        // false if next to liquid
        if (this.getBlock(block.position, 0, 1, 0).liquid) return false
        if (this.getBlock(block.position, -1, 0, 0).liquid) return false
-@@ -265,7 +423,8 @@ class Movements {
+@@ -265,7 +442,8 @@ class Movements {
  
      if (this.dontMineUnderFallingBlock) {
        // TODO: Determine if there are other blocks holding the entity up
@@ -1327,7 +1358,7 @@ index a7e3505..761282f 100644
          return false
        }
      }
-@@ -279,12 +438,32 @@ class Movements {
+@@ -279,12 +457,32 @@ class Movements {
     * @param {[]} toBreak
     * @returns {number}
     */
@@ -1362,7 +1393,7 @@ index a7e3505..761282f 100644
      toBreak.push(block.position)
  
      if (block.physical) cost += this.getNumEntitiesAt(block.position, 0, 1, 0) * this.entityCost // Add entity cost if there is an entity above (a breakable block) that will fall
-@@ -330,7 +509,7 @@ class Movements {
+@@ -330,7 +528,7 @@ class Movements {
          }
          cost += this.exclusionPlace(blockD)
          toPlace.push({ x: node.x, y: node.y - 1, z: node.z, dx: dir.x, dy: 0, dz: dir.z, returnPos: new Vec3(node.x, node.y, node.z) })
@@ -1371,7 +1402,7 @@ index a7e3505..761282f 100644
        }
  
        if (!blockC.replaceable) {
-@@ -340,15 +519,14 @@ class Movements {
+@@ -340,15 +538,14 @@ class Movements {
        }
        cost += this.exclusionPlace(blockC)
        toPlace.push({ x: node.x + dir.x, y: node.y - 1, z: node.z + dir.z, dx: 0, dy: 1, dz: 0 })
@@ -1390,7 +1421,7 @@ index a7e3505..761282f 100644
      if (cost > 100) return
      cost += this.safeOrBreak(blockH, toBreak)
      if (cost > 100) return
-@@ -381,25 +559,62 @@ class Movements {
+@@ -381,25 +578,62 @@ class Movements {
        }
        cost += this.exclusionPlace(blockC)
        toPlace.push({ x: node.x, y: node.y - 1, z: node.z, dx: dir.x, dy: 0, dz: dir.z })
@@ -1457,7 +1488,7 @@ index a7e3505..761282f 100644
    getMoveDiagonal (node, dir, neighbors) {
      let cost = Math.SQRT2 // move cost
      const toBreak = []
-@@ -408,6 +623,7 @@ class Movements {
+@@ -408,6 +642,7 @@ class Movements {
      const y = blockC.physical ? 1 : 0
  
      const block0 = this.getBlock(node, 0, -1, 0)
@@ -1465,7 +1496,7 @@ index a7e3505..761282f 100644
  
      let cost1 = 0
      const toBreak1 = []
-@@ -427,6 +643,11 @@ class Movements {
+@@ -427,6 +662,11 @@ class Movements {
      cost2 += this.safeOrBreak(blockC2, toBreak2)
      if (blockD2.height - block0.height > 1.2) cost2 += this.safeOrBreak(blockD2, toBreak2)
  
@@ -1477,7 +1508,7 @@ index a7e3505..761282f 100644
      if (cost1 < cost2) {
        cost += cost1
        toBreak.push(...toBreak1)
-@@ -436,6 +657,19 @@ class Movements {
+@@ -436,6 +676,19 @@ class Movements {
      }
      if (cost > 100) return
  
@@ -1497,7 +1528,7 @@ index a7e3505..761282f 100644
      cost += this.safeOrBreak(this.getBlock(node, dir.x, y, dir.z), toBreak)
      if (cost > 100) return
      cost += this.safeOrBreak(this.getBlock(node, dir.x, y + 1, dir.z), toBreak)
-@@ -445,21 +679,30 @@ class Movements {
+@@ -445,21 +698,30 @@ class Movements {
  
      const blockD = this.getBlock(node, dir.x, -1, dir.z)
      if (y === 1) { // Case jump up by 1
@@ -1530,7 +1561,7 @@ index a7e3505..761282f 100644
      let blockLand = this.getBlock(node, dir.x, -2, dir.z)
      while (blockLand.position && blockLand.position.y > this.bot.game.minY) {
        if (blockLand.liquid && blockLand.safe) return blockLand
-@@ -530,7 +773,7 @@ class Movements {
+@@ -530,7 +792,7 @@ class Movements {
      let cost = 1 // move cost
      const toBreak = []
      const toPlace = []
@@ -1539,7 +1570,7 @@ index a7e3505..761282f 100644
      if (cost > 100) return
  
      if (!block1.climbable) {
-@@ -546,7 +789,7 @@ class Movements {
+@@ -546,7 +808,7 @@ class Movements {
  
        cost += this.exclusionPlace(block1)
        toPlace.push({ x: node.x, y: node.y - 1, z: node.z, dx: 0, dy: 1, dz: 0, jump: true })
@@ -1548,7 +1579,7 @@ index a7e3505..761282f 100644
      }
  
      if (cost > 100) return
-@@ -554,6 +797,46 @@ class Movements {
+@@ -554,6 +816,46 @@ class Movements {
      neighbors.push(new Move(node.x, node.y + 1, node.z, node.remainingBlocks - toPlace.length, cost, toBreak, toPlace))
    }
  
@@ -1595,7 +1626,7 @@ index a7e3505..761282f 100644
    // Jump up, down or forward over a 1 block gap
    getMoveParkourForward (node, dir, neighbors) {
      const block0 = this.getBlock(node, 0, -1, 0)
-@@ -562,6 +845,7 @@ class Movements {
+@@ -562,6 +864,7 @@ class Movements {
        !this.getBlock(node, dir.x, 0, dir.z).safe ||
        !this.getBlock(node, dir.x, 1, dir.z).safe) return
      if (this.getBlock(node, 0, 0, 0).liquid) return // cant jump from water
@@ -1603,7 +1634,7 @@ index a7e3505..761282f 100644
  
      let cost = 1
  
-@@ -576,7 +860,21 @@ class Movements {
+@@ -576,7 +879,21 @@ class Movements {
  
      const maxD = this.allowSprinting ? 4 : 2
  
@@ -1625,7 +1656,7 @@ index a7e3505..761282f 100644
        const dx = dir.x * d
        const dz = dir.z * d
        const blockA = this.getBlock(node, dx, 2, dz)
-@@ -587,17 +885,19 @@ class Movements {
+@@ -587,17 +904,19 @@ class Movements {
        if (blockC.safe) cost += this.getNumEntitiesAt(blockC.position, 0, 0, 0) * this.entityCost
  
        if (ceilingClear && blockB.safe && blockC.safe && blockD.physical) {
@@ -1647,7 +1678,7 @@ index a7e3505..761282f 100644
            break
          }
        } else if ((ceilingClear || d === 2) && blockB.safe && blockC.safe && blockD.safe && floorCleared) {
-@@ -606,7 +906,7 @@ class Movements {
+@@ -606,7 +925,7 @@ class Movements {
          if (blockE.physical) {
            cost += this.exclusionStep(blockD)
            cost += this.getNumEntitiesAt(blockD.position, 0, 0, 0) * this.entityCost
@@ -1656,7 +1687,7 @@ index a7e3505..761282f 100644
          }
          floorCleared = floorCleared && !blockE.physical
        } else if (!blockB.safe || !blockC.safe) {
-@@ -655,8 +955,49 @@ class Movements {
+@@ -655,8 +974,66 @@ class Movements {
  
      this.getMoveDown(node, neighbors)
      this.getMoveUp(node, neighbors)
@@ -1672,12 +1703,29 @@ index a7e3505..761282f 100644
 +      const failed = this.bot.pathfinder.costOfFailures(node, move)
 +      if (failed >= 100) return false
 +      move.cost += failed
++      if (this.tramples(node, move)) {
++        if (this.neverTrample) return false
++        move.cost += this.trampleCost
++        move.trampling = true // for whoever asked for the path: it can look for one that harms nothing
++      }
 +      if (this.hurtsAt(move, 0, -1, 0)) move.cost += this.hurtCost
 +      return !this.getBlock(move, 0, 0, 0).liquid || !this.nearAvoidedWhileSwimming(move)
 +    })
 +  }
  
 -    return neighbors
++  // Whether a move ends in a landing that breaks what it lands on: down on to farmland, or a jump across to
++  // farmland at the level it left from. By block types alone: the search asks this for every move.
++  tramples (node, move) {
++    if (this.fragileFloors.size === 0) return false
++    if (!(move.y < node.y || (move.parkour && move.y === node.y))) return false
++    const world = this.bot.world
++    if (!this.fragileFloors.has(world.getBlockType(new Vec3(move.x, move.y - 1, move.z)))) return false
++    // into water standing on it, or down a ladder or a vine: no fall to speak of
++    const at = world.getBlockType(new Vec3(move.x, move.y, move.z))
++    return !this.liquids.has(at) && !this.climbables.has(at)
++  }
++
 +  // A swimming bot floats with its head up in the block above its head node, and drifts up to
 +  // a third of a block off its node's center. A cobweb, fire or lava it brushes that way catches or burns it,
 +  // and a bot can't swim out of a cobweb.

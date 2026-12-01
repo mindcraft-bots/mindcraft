@@ -2672,6 +2672,221 @@ export async function consume(bot, itemName="") {
 }
 
 
+// ---- handing an item to somebody (x1a) ----
+//
+// A tossed item is a small box thrown from 0.3 under the eyes, at 0.3 a tick along the look, plus 0.1 upward, plus a
+// random part of up to 0.1 either way upward and 0.02 sideways. Where it comes to rest is worked out before it is
+// thrown, for the two ends of that random part and the middle, so that a toss is only made where every one of
+// them ends within the other's reach and none of them touches lava, fire or cactus on the way.
+
+const TOSS_DESTROYS = new Set(['lava', 'fire', 'soul_fire', 'cactus']);
+const TOSS_BAD_FLOOR = new Set(['lava', 'fire', 'soul_fire', 'cactus', 'magma_block', 'campfire', 'soul_campfire']);
+
+/** The blocks a toss can meet, looked up once each: null where the world is not loaded. */
+function tossCells(bot) {
+    const cells = new Map();
+    return (x, y, z) => {
+        const key = x + ',' + y + ',' + z;
+        let cell = cells.get(key);
+        if (cell === undefined) {
+            const block = bot.blockAt(new Vec3(x, y, z), false);
+            cell = !block ? null : {
+                destroys: TOSS_DESTROYS.has(block.name),
+                wet: isWaterBlock(block),
+                shapes: block.boundingBox === 'block' ? (block.shapes ?? [[0, 0, 0, 1, 1, 1]]) : [],
+            };
+            cells.set(key, cell);
+        }
+        return cell;
+    };
+}
+
+/** What an item with its foot at this point is touching. An item is a quarter of a block each way. */
+function tossTouch(cell, x, y, z) {
+    const touch = { solid: false, destroyed: false, wet: false, unknown: false };
+    for (let bx = Math.floor(x - 0.125); bx <= Math.floor(x + 0.125); bx++) {
+        for (let bz = Math.floor(z - 0.125); bz <= Math.floor(z + 0.125); bz++) {
+            // a fence stands half a block over its own cell, so the cell under is asked too
+            for (let by = Math.floor(y) - 1; by <= Math.floor(y + 0.25); by++) {
+                const c = cell(bx, by, bz);
+                if (c === null) { touch.unknown = true; continue; }
+                if (by >= Math.floor(y)) {
+                    if (c.destroys) touch.destroyed = true;
+                    if (c.wet) touch.wet = true;
+                }
+                for (const s of c.shapes) {
+                    if (x - 0.125 < bx + s[3] && x + 0.125 > bx + s[0] && y < by + s[4] && y + 0.25 > by + s[1] &&
+                        z - 0.125 < bz + s[5] && z + 0.125 > bz + s[2]) touch.solid = true;
+                }
+            }
+        }
+    }
+    return touch;
+}
+
+/**
+ * Where one toss ends: { x, y, z } at rest, with lost: true if it met something that destroys it or left the
+ * loaded world, and caught: true if it came within reach of the one it is for (a box: reach) once it can be
+ * picked up, which is two seconds after the toss. dir is the level direction of the look, pitch is up for
+ * positive, as mineflayer has it. In water an item does not sink: it rises to the top and glides on, far.
+ */
+function simulateToss(cell, from, dir_x, dir_z, pitch, speed, up_extra, side_x, side_z, reach) {
+    let { x, y, z } = from;
+    let vx = dir_x * Math.cos(pitch) * speed + side_x, vy = Math.sin(pitch) * speed + 0.1 + up_extra, vz = dir_z * Math.cos(pitch) * speed + side_z;
+    let wet = false;
+    for (let tick = 0; tick < 400; tick++) {
+        if (wet) { vx *= 0.99; vz *= 0.99; if (vy < 0.06) vy += 0.0005; }
+        else vy -= 0.04;
+        let on_ground = false;
+        let ny = y + vy;
+        if (tossTouch(cell, x, ny, z).solid) {
+            // down to where it touches: halfway steps between the last free height and the first blocked one
+            let free = y;
+            for (let i = 0; i < 6; i++) { const mid = (free + ny) / 2; if (tossTouch(cell, x, mid, z).solid) ny = mid; else free = mid; }
+            on_ground = vy < 0;
+            ny = free;
+            vy = 0;
+        }
+        y = ny;
+        if (tossTouch(cell, x + vx, y, z).solid) vx = 0; else x += vx;
+        if (tossTouch(cell, x, y, z + vz).solid) vz = 0; else z += vz;
+        const at = tossTouch(cell, x, y, z);
+        if (at.destroyed || at.unknown || y < -80) return { x, y, z, lost: true };
+        wet = at.wet;
+        if (tick >= 40 && Math.abs(x - reach.x) <= reach.side && Math.abs(z - reach.z) <= reach.side && y >= reach.low && y <= reach.high)
+            return { x, y, z, caught: true };
+        const drag = on_ground ? 0.588 : 0.98;
+        vx *= drag; vz *= drag; vy *= 0.98;
+        if ((on_ground || wet) && tick >= 40 && Math.hypot(vx, vz) < 0.003) return { x, y, z };
+    }
+    return { x, y, z };
+}
+
+/**
+ * The best way to toss an item to somebody from where the bot stands: { yaw, pitch, rest, in_reach, near }, or
+ * null when every pitch has a way to lose the item. in_reach is the share of the tosses tried that end where the
+ * other picks them up without moving, near the share that end within a few blocks of them at about their height.
+ * Each pitch is tried with the chance the game puts into a toss, and a little faster and slower than the game
+ * should make it: a pitch that is safe only if nothing is a hair off is not safe.
+ */
+function planToss(bot, target) {
+    const cell = tossCells(bot);
+    const me = bot.entity.position;
+    const from = { x: me.x, y: me.y + 1.62 - 0.3, z: me.z };
+    const to = target.position;
+    // a player takes what touches its box widened by one block each way, and half a block up and down
+    const reach = { x: to.x, z: to.z, side: 1.2, low: to.y - 0.6, high: to.y + 2.1 };
+    let dir_x = to.x - me.x, dir_z = to.z - me.z;
+    const flat = Math.hypot(dir_x, dir_z);
+    if (flat < 0.05) { dir_x = 1; dir_z = 0; } else { dir_x /= flat; dir_z /= flat; }
+    let best = null;
+    for (let degrees = -85; degrees <= 60; degrees += 5) {
+        const pitch = degrees * Math.PI / 180;
+        let lost = false, in_reach = 0, near = 0, tried = 0;
+        const rest = { x: 0, y: 0, z: 0 };
+        for (const side of [0, 0.02, -0.02]) {
+            for (const up_extra of [-0.1, 0, 0.1]) {
+                for (const speed of [0.27, 0.33]) {
+                    const end = simulateToss(cell, from, dir_x, dir_z, pitch, speed, up_extra, -dir_z * side, dir_x * side, reach);
+                    if (end.lost) { lost = true; break; }
+                    tried++;
+                    if (end.caught) in_reach++;
+                    if (end.caught || Math.hypot(end.x - to.x, end.z - to.z) <= 3.5 && Math.abs(end.y - to.y) <= 1.6) near++;
+                    rest.x += end.x; rest.y += end.y; rest.z += end.z;
+                }
+                if (lost) break;
+            }
+            if (lost) break;
+        }
+        if (lost) continue;
+        rest.x /= tried; rest.y /= tried; rest.z /= tried;
+        // of two that are as sure: the one that lands out of the thrower's own reach, then the one nearer the other
+        const score = in_reach / tried * 100 + near / tried * 10
+            + Math.min(2, Math.hypot(rest.x - me.x, rest.z - me.z)) - 0.3 * Math.hypot(rest.x - to.x, rest.z - to.z);
+        if (!best || score > best.score) best = { yaw: Math.atan2(-dir_x, -dir_z), pitch, rest, in_reach: in_reach / tried, near: near / tried, score };
+    }
+    return best;
+}
+
+/**
+ * Whether a step to this point is one to take: nothing there that burns or pricks, and no floor that does.
+ * 'floor' if there is ground to stand on there, at this height or one block down; 'edge' if there is none,
+ * which is a step to take only sneaking, when it is not taken at all.
+ */
+function tossFooting(bot, x, y, z) {
+    for (const up of [0.1, 1.1]) {
+        const block = bot.blockAt(new Vec3(x, y + up, z), false);
+        if (!block || TOSS_BAD_FLOOR.has(block.name)) return false;
+    }
+    for (const down of [0.5, 1.5]) {
+        const block = bot.blockAt(new Vec3(x, y - down, z), false);
+        if (!block) return false;
+        if (block.boundingBox === 'block') return TOSS_BAD_FLOOR.has(block.name) ? (down < 1 ? false : 'edge') : 'floor';
+        if (TOSS_BAD_FLOOR.has(block.name) || isWaterBlock(block)) return 'edge';
+    }
+    return 'edge';
+}
+
+/**
+ * Walks by the keys, sneaking, in a straight level line until done() says so, time is up, or it gets no further.
+ * Sneaking, a player does not step off an edge: so this is the way to the very edge of a drop, where no path
+ * goes, and the way to step back from a toss. Not in water, where there is no edge to hold it.
+ */
+async function sidleAlong(bot, dir_x, dir_z, done, ms) {
+    const began = Date.now();
+    if (!bot.entity.onGround || bot.entity.isInWater) return;
+    await bot.look(Math.atan2(-dir_x, -dir_z), 0, true);
+    let last = bot.entity.position.clone(), last_moved = Date.now();
+    try {
+        while (Date.now() - began < ms && !bot.interrupt_code && !done()) {
+            const pos = bot.entity.position;
+            const ahead = tossFooting(bot, pos.x + dir_x * 0.5, pos.y, pos.z + dir_z * 0.5);
+            if (bot.entity.isInWater || !ahead) break;
+            // sneaking wherever the ground ends within half a block: begun standing still, so that it holds
+            if (ahead === 'edge' && !bot.getControlState('sneak')) {
+                bot.setControlState('forward', false);
+                bot.setControlState('sneak', true);
+                await bot.waitForTicks(3);
+            }
+            if (pos.distanceTo(last) > 0.03) { last = pos.clone(); last_moved = Date.now(); }
+            else if (Date.now() - last_moved > 400) break;
+            bot.setControlState('forward', true);
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+    } finally {
+        bot.setControlState('forward', false);
+        await new Promise(resolve => setTimeout(resolve, 150));
+        bot.setControlState('sneak', false);
+    }
+}
+
+/**
+ * Gets two blocks away from a point by a path that breaks and builds nothing, if there is one, in the time given.
+ * For stepping back from a toss where walking by the keys is held back: beside lava the bot's own reflex keeps
+ * it half a block off the edge, on a bridge as well.
+ */
+async function stepClear(bot, point, kept_item, ms) {
+    const usual = bot.pathfinder.movements;
+    const careful = Object.assign(Object.create(Object.getPrototypeOf(usual)), usual);
+    careful.canDig = false;
+    careful.scafoldingBlocks = [];
+    careful.allow1by1towers = false;
+    careful.allowParkour = false;
+    let timer;
+    try {
+        bot.pathfinder.setMovements(careful);
+        const walk = bot.pathfinder.goto(new pf.goals.GoalInvert(new pf.goals.GoalNear(point.x, point.y, point.z, 2)));
+        walk.catch(() => {});
+        await Promise.race([walk, new Promise(resolve => { timer = setTimeout(resolve, ms); })]);
+    } catch (err) {
+        // no such place, or no way to it: the bot stays where it is
+    } finally {
+        clearTimeout(timer);
+        bot.pathfinder.setGoal(null);
+        bot.pathfinder.setMovements(usual);
+    }
+}
+
 export async function giveToPlayer(bot, itemType, username, num=1) {
     /**
      * Give one of the specified item to the specified player
@@ -2687,60 +2902,110 @@ export async function giveToPlayer(bot, itemType, username, num=1) {
         log(bot, `You cannot give items to yourself.`);
         return false;
     }
-    let player = bot.players[username].entity
+    const player = bot.players[username]?.entity;
     if (!player) {
         log(bot, `Could not find ${username}.`);
         return false;
     }
-    await goToPlayer(bot, username, 3);
-    // if we are 2 below the player
-    log(bot, bot.entity.position.y, player.position.y);
-    if (bot.entity.position.y < player.position.y - 1) {
-        await goToPlayer(bot, username, 1);
+    if (!bot.inventory.findInventoryItem(itemType)) {
+        log(bot, `You do not have any ${itemType} to give.`);
+        return false;
     }
-    // if we are too close, make some distance
-    if (bot.entity.position.distanceTo(player.position) < 2) {
-        let too_close = true;
-        let start_moving_away = Date.now();
-        await moveAwayFromEntity(bot, player, 2);
-        while (too_close && !bot.interrupt_code) {
-            await new Promise(resolve => setTimeout(resolve, 500));
-            too_close = bot.entity.position.distanceTo(player.position) < 5;
-            if (too_close) {
-                await moveAwayFromEntity(bot, player, 5);
+    // (x1a) The toss is planned before it is made (see planToss). From where the bot stands if that is sure to
+    // reach; else from nearer, a step at a time: three blocks off, two, one, and after each the few steps
+    // straight at the other, sneaking, as far as an edge that no path goes to. Walking up is not tried when it
+    // is not needed: the pathfinder digs and builds its way to somebody it has no path to, out of a room it
+    // shares with them too. What is being given is kept out of what the pathfinder builds with on the way.
+    const sure = (plan) => !!plan && plan.in_reach === 1;
+    const flatGap = () => Math.hypot(player.position.x - bot.entity.position.x, player.position.z - bot.entity.position.z);
+    if (!bot.reserved_blocks) bot.reserved_blocks = new Map();
+    const kept_before = bot.reserved_blocks.get(itemType);
+    bot.reserved_blocks.set(itemType, Date.now() + 120000);
+    let plan = planToss(bot, player);
+    try {
+        let no_way = false;
+        for (const closeness of [3, 2, 1]) {
+            if (sure(plan) || bot.interrupt_code) break;
+            if (!no_way && bot.entity.position.distanceTo(player.position) > closeness + 0.3) {
+                try {
+                    await goToPlayer(bot, username, closeness);
+                } catch (err) {
+                    log(bot, `There is no way to walk up to ${username}.`);
+                    no_way = true;
+                }
+                plan = planToss(bot, player);
+                if (sure(plan) || bot.interrupt_code) break;
             }
-            if (Date.now() - start_moving_away > 3000) {
-                break;
+            const gap = flatGap();
+            if (gap > 1.2 && gap < 6) {
+                const me = bot.entity.position;
+                let asked = 0;
+                await sidleAlong(bot, (player.position.x - me.x) / gap, (player.position.z - me.z) / gap, () => {
+                    if (flatGap() < 1.2) return true;
+                    if (Date.now() - asked < 250) return false;
+                    asked = Date.now();
+                    return sure(planToss(bot, player));
+                }, 4000);
+                plan = planToss(bot, player);
             }
+            if (no_way) break;
         }
-        if (too_close) {
-            log(bot, `Failed to give ${itemType} to ${username}, too close.`);
-            return false;
-        }
+    } finally {
+        if (kept_before) bot.reserved_blocks.set(itemType, kept_before); else bot.reserved_blocks.delete(itemType);
+    }
+    if (bot.interrupt_code) return false;
+    if (!plan || plan.near < 1) {
+        log(bot, `Did not give ${itemType} to ${username}: from here every way to toss it would lose it, or leave it where they can not get it. You still have it. Get next to them first.`);
+        return false;
     }
 
-    await bot.lookAt(player.position);
-    if (await discard(bot, itemType, num)) {
-        let given = false;
-        bot.once('playerCollect', (collector, collected) => {
-            console.log(collected.name);
-            if (collector.username === username) {
-                log(bot, `${username} received ${itemType}.`);
-                given = true;
-            }
-        });
-        let start = Date.now();
-        while (!given && !bot.interrupt_code) {
-            await new Promise(resolve => setTimeout(resolve, 500));
-            if (given) {
-                return true;
-            }
-            if (Date.now() - start > 3000) {
-                break;
+    // the look is forced and given three ticks to reach the server. A look that is only awaited ends when the
+    // turn is done, with the tilt still on its way, and the toss went off level: over the other's head
+    bot.pathfinder.setGoal(null);
+    await bot.look(plan.yaw, plan.pitch, true);
+    // and it is held until the item is out of the hand: whatever else turns the head in between, turns it back
+    const holdAim = () => {
+        if (Math.abs(bot.entity.pitch - plan.pitch) > 0.02 || Math.abs(Math.sin((bot.entity.yaw - plan.yaw) / 2)) > 0.01) bot.look(plan.yaw, plan.pitch, true);
+    };
+    bot.on('physicsTick', holdAim);
+    let given = false, taken_back = false;
+    const onCollect = (collector) => {
+        if (collector?.username === username) given = true;
+        else if (collector === bot.entity) taken_back = true;
+    };
+    bot.on('playerCollect', onCollect);
+    try {
+        await bot.waitForTicks(3);
+        const tossed = await discard(bot, itemType, num);
+        await bot.waitForTicks(1);
+        bot.removeListener('physicsTick', holdAim);
+        if (!tossed) return false;
+        // nobody can pick it up for two seconds. In that time the bot gets out of its reach, if it is in it, so
+        // that it is the other who takes it. Reach is a box, so one block and a half along one axis is enough:
+        // the axis it is furthest along already, then the other
+        const apart = () => Math.max(Math.abs(plan.rest.x - bot.entity.position.x), Math.abs(plan.rest.z - bot.entity.position.z));
+        if (apart() < 1.6) {
+            const dx = bot.entity.position.x - plan.rest.x, dz = bot.entity.position.z - plan.rest.z;
+            const along_x = [Math.sign(dx) || Math.sign(Math.sin(plan.yaw)) || 1, 0], along_z = [0, Math.sign(dz) || Math.sign(Math.cos(plan.yaw)) || 1];
+            for (const [away_x, away_z] of Math.abs(dx) >= Math.abs(dz) ? [along_x, along_z] : [along_z, along_x]) {
+                if (apart() >= 1.6 || given || bot.interrupt_code) break;
+                await sidleAlong(bot, away_x, away_z, () => apart() >= 1.7 || given, 1200);
             }
         }
+        if (apart() < 1.5 && !given && !bot.interrupt_code) await stepClear(bot, plan.rest, itemType, 2500);
+        const tossed_at = Date.now();
+        while (!given && !taken_back && !bot.interrupt_code && Date.now() - tossed_at < 6000)
+            await new Promise(resolve => setTimeout(resolve, 100));
+    } finally {
+        bot.removeListener('playerCollect', onCollect);
+        bot.removeListener('physicsTick', holdAim);
     }
-    log(bot, `Failed to give ${itemType} to ${username}, it was never received.`);
+    if (given) {
+        log(bot, `${username} received ${itemType}.`);
+        return true;
+    }
+    if (taken_back) log(bot, `Failed to give ${itemType} to ${username}: you picked it up again before they did.`);
+    else log(bot, `Tossed ${itemType} to ${username}, but they have not picked it up yet${plan.in_reach < 1 ? ': it lies near them, where they have to walk to it' : ''}.`);
     return false;
 }
 
@@ -3149,7 +3414,28 @@ export async function goToGoal(bot, goal) {
     const intactMovements = new pf.Movements(bot);
     intactMovements.canDig = false;
     intactMovements.placeCost = 2;
-    if (!bot.entity.isInWater && (await searchPath(bot, intactMovements, goal, pathfind_timeout / 2)).status === 'success') {
+    // this search is the scout: it only marks its landings on farmland. Charging for them here makes it look
+    // all over a field for a cheaper way and run out of its half second, and then the next search digs
+    intactMovements.trampleCost = 0;
+    // and where that way comes down on farmland, which breaks it and its crop, a way that leaves no trace:
+    // nothing dug, nothing placed, no landing on farmland. Such a way is often a long one, round by a gate or
+    // a ladder, where one bed jumped off would be shorter. Asked for only by a path that would trample:
+    // looking round for farmland before every walk held the bot up long enough for lava to reach it
+    const traceless = new pf.Movements(bot);
+    traceless.canDig = false;
+    traceless.neverTrample = true;
+    traceless.scafoldingBlocks = [];
+    traceless.allow1by1towers = false;
+    const intact = bot.entity.isInWater ? null : await searchPath(bot, intactMovements, goal, pathfind_timeout / 2);
+    // (or by one that crosses farmland at all: the search may have put a block down in the field to step on)
+    const over_farmland = intact?.status === 'success' && intact.path.some(move => move.trampling ||
+        bot.blockAt(new Vec3(move.x, move.y - 1, move.z), false)?.name === 'farmland');
+    if (over_farmland &&
+        (await searchPath(bot, traceless, goal, pathfind_timeout)).status === 'success') {
+        final_movements = traceless;
+        log(bot, `Found a path that leaves everything as it is.`);
+    }
+    else if (intact?.status === 'success') {
         final_movements = intactMovements;
         log(bot, `Found a path that breaks no blocks.`);
     }
@@ -5414,6 +5700,125 @@ export async function useToolOn(bot, toolName, targetName) {
     return true;
  }
 
+// ---- (x1b) filling a bucket ----
+// The server decides what a bucket fills from by a ray from the eyes: the first thing it meets within reach, a
+// block's outline or a SOURCE of liquid. Running water it passes through. So the bot has to stand still, with a
+// clear line from its eyes to the source, and look along it at the moment it uses the bucket. It used to walk to
+// within two blocks by any way, which in a channel is into the current: the water carried it on while it equipped
+// the bucket, the look it had taken no longer pointed at the source, and "Used bucket on water" was reported with
+// the bucket empty. Beside a rim one block high the line to the middle of the water grazed the rim's top.
+
+/** Whether a ray from the eyes to a point is clear of every block but liquid, up to the cell of the source itself. */
+function clearLineTo(bot, eye, aim, source_pos) {
+    const steps = Math.ceil(eye.distanceTo(aim) / 0.08);
+    for (let i = 1; i < steps; i++) {
+        const p = eye.plus(aim.minus(eye).scaled(i / steps)).floored();
+        if (p.equals(source_pos)) return true;
+        const block = bot.blockAt(p, false);
+        // anything with an outline stops the ray, a flower as well as a wall. Liquid does not, source or running
+        if (block && block.name !== 'air' && block.name !== 'cave_air' && block.name !== 'water' && block.name !== 'lava' && block.name !== 'bubble_column') return false;
+    }
+    return true;
+}
+
+/** Where on a source to look, best first: the middle of its surface, its middle, and points toward its edges. */
+function sourceAims(source_pos) {
+    const aims = [[0.5, 0.8, 0.5], [0.5, 0.5, 0.5], [0.25, 0.8, 0.25], [0.75, 0.8, 0.25], [0.25, 0.8, 0.75], [0.75, 0.8, 0.75], [0.5, 0.2, 0.5]];
+    return aims.map(([x, y, z]) => source_pos.offset(x, y, z));
+}
+
+const BUCKET_REACH = 4.3; // a hair inside the 4.5 the server allows
+
+/** The points of a source that eyes at this place can look at with nothing in the way, best first. */
+function aimsFrom(bot, eye, source_pos) {
+    return sourceAims(source_pos).filter(aim => eye.distanceTo(aim) <= BUCKET_REACH && clearLineTo(bot, eye, aim, source_pos));
+}
+
+/** The best of them, or null. */
+function aimFrom(bot, eye, source_pos) {
+    return aimsFrom(bot, eye, source_pos)[0] ?? null;
+}
+
+/**
+ * The places to stand to fill a bucket from a source, best first: on solid ground, away from what hurts, with a
+ * clear line from the eyes to the source within reach. A place the source is seen well from comes before one it
+ * is only just seen from (the bot does not stop on the middle of its block, and a line that grazes a rim is lost
+ * a quarter of a block to the side). Then the nearer. Beside lava comes later, and so does a floor with shallow
+ * running water on it, where the bot is pushed along: that is for when the water has covered every dry place.
+ */
+function bucketVantages(bot, source_pos) {
+    const HURTS = ['fire', 'soul_fire', 'lava', 'water', 'bubble_column', 'sweet_berry_bush', 'wither_rose', 'powder_snow', 'cobweb', 'cactus'];
+    const BAD_FLOOR = ['magma_block', 'cactus', 'campfire', 'soul_campfire'];
+    const open = (block) => block && block.boundingBox === 'empty' && !HURTS.includes(block.name) && block._properties?.waterlogged !== true;
+    // water that runs over a floor: not a source, and not falling (level 8 and over)
+    const shallow = (block) => block && block.name === 'water' && block.metadata > 0 && block.metadata < 8;
+    const found = [];
+    for (let dx = -4; dx <= 4; dx++) for (let dz = -4; dz <= 4; dz++) for (let dy = -3; dy <= 4; dy++) {
+        const feet = source_pos.offset(dx, dy, dz);
+        if (feet.equals(source_pos)) continue;
+        const floor = bot.blockAt(feet.offset(0, -1, 0), false);
+        if (!floor || floor.boundingBox !== 'block' || BAD_FLOOR.includes(floor.name)) continue;
+        // a whole block to stand on: a fence, a wall or an open box like a composter is no place for this
+        if (!floor.shapes?.length || floor.shapes.some(s => s[4] > 1) || !floor.shapes.some(s => s[0] <= 0.01 && s[2] <= 0.01 && s[3] >= 0.99 && s[5] >= 0.99 && s[4] >= 0.99)) continue;
+        const at_feet = bot.blockAt(feet, false);
+        const wet = shallow(at_feet);
+        if ((!open(at_feet) && !wet) || !open(bot.blockAt(feet.offset(0, 1, 0), false))) continue;
+        const eye = feet.offset(0.5, 1.62, 0.5);
+        const seen = aimsFrom(bot, eye, source_pos).length;
+        if (seen === 0) continue;
+        const by_lava = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([x, z]) => [0, -1].some(y => bot.blockAt(feet.offset(x, y, z), false)?.name === 'lava'));
+        const cost = (7 - seen) * 1.5 + feet.offset(0.5, 0, 0.5).distanceTo(bot.entity.position) * 0.5 + (by_lava ? 4 : 0) + (wet ? 6 : 0);
+        found.push({ feet, cost });
+    }
+    return found.sort((a, b) => a.cost - b.cost).map(f => f.feet);
+}
+
+/**
+ * Fills a bucket from a source of water or lava: stands where the source can be seen, looks at it, uses the
+ * bucket, and sees whether it came away full. Tries up to three places.
+ * @returns {Promise<boolean | null>} true when the bucket is full, false when it is not, null when no place to
+ *   stand was found at all and the plain way should be tried.
+ */
+async function fillBucketFrom(bot, source) {
+    const liquid = source.name;
+    const full_name = `${liquid}_bucket`;
+    const full = () => bot.inventory.items().filter(item => item.name === full_name).reduce((sum, item) => sum + item.count, 0);
+    const before = full();
+    const eyes = () => bot.entity.position.offset(0, 1.62, 0);
+    const useIt = async (aim) => {
+        if (!await equip(bot, 'bucket')) return false;
+        await bot.lookAt(aim, true);
+        await bot.waitForTicks(2); // the look has reached the server before the bucket is used
+        // carried off or pushed since: the line has to hold now, not when it was chosen
+        const now_aim = aimFrom(bot, eyes(), source.position);
+        if (!now_aim) return false;
+        if (!now_aim.equals(aim)) { await bot.lookAt(now_aim, true); await bot.waitForTicks(1); }
+        bot.activateItem();
+        for (let i = 0; i < 12 && full() <= before && !bot.interrupt_code; i++) await new Promise(resolve => setTimeout(resolve, 100));
+        bot.deactivateItem();
+        return full() > before;
+    };
+    // from where it stands, if the line is clear and it is not being carried along
+    const standing_dry = !bot.entity.isInWater && !bot.entity.isInLava && bot.entity.onGround;
+    const here = standing_dry ? aimFrom(bot, eyes(), source.position) : null;
+    if (here && await useIt(here)) { log(bot, `Filled a bucket with ${liquid}.`); return true; }
+
+    const places = bucketVantages(bot, source.position);
+    if (places.length === 0) return null;
+    for (const feet of places.slice(0, 3)) {
+        if (bot.interrupt_code) return false;
+        await goToPosition(bot, feet.x + 0.5, feet.y, feet.z + 0.5, 0.3);
+        if (bot.interrupt_code) return false;
+        const aim = aimFrom(bot, eyes(), source.position);
+        if (aim && await useIt(aim)) { log(bot, `Filled a bucket with ${liquid}.`); return true; }
+        // the source may be gone: somebody else took it, or it was never one
+        const still = bot.blockAt(source.position);
+        if (!still || still.name !== liquid || still.metadata !== 0) break;
+    }
+    log(bot, `The bucket came away empty from the ${liquid} at ${source.position.x}, ${source.position.y}, ${source.position.z}.`);
+    return false;
+}
+
  export async function useToolOnBlock(bot, toolName, block) {
     /**
      * Use a tool on a specific block.
@@ -5422,6 +5827,20 @@ export async function useToolOn(bot, toolName, targetName) {
      * @param {Block} block - the block reference to use the tool on.
      * @returns {Promise<boolean>} true if action succeeded
      */
+
+    // (x1b) an empty bucket on a source of liquid: see fillBucketFrom
+    const filling = toolName === 'bucket' && (block.name === 'water' || block.name === 'lava');
+    if (filling) {
+        if (!bot.inventory.items().some(item => item.name === 'bucket')) {
+            log(bot, 'You do not have an empty bucket.');
+            return false;
+        }
+        const filled = await fillBucketFrom(bot, block);
+        if (filled !== null) return filled;
+        // nowhere to stand with a clear line was found (a source at the bottom of a deep shaft): the plain way, below
+    }
+    const full_name = `${block.name}_bucket`;
+    const full_before = filling ? bot.inventory.items().filter(item => item.name === full_name).length : 0;
 
     const distance = toolName === 'water_bucket' && block.name !== 'lava' ? 1.5 : 2;
     await goToPosition(bot, block.position.x, block.position.y, block.position.z, distance);
@@ -5460,6 +5879,14 @@ export async function useToolOn(bot, toolName, targetName) {
     }
     else {
         await bot.activateBlock(block);
+    }
+    if (filling) {
+        // (x1b) it is only filled if a full one is in the inventory after
+        for (let i = 0; i < 12 && bot.inventory.items().filter(item => item.name === full_name).length <= full_before; i++) await new Promise(resolve => setTimeout(resolve, 100));
+        if (bot.inventory.items().filter(item => item.name === full_name).length <= full_before) {
+            log(bot, `Used ${toolName} on ${block.name}, but the bucket came away empty.`);
+            return false;
+        }
     }
     log(bot, `Used ${toolName} on ${block.name}.`);
     return true;

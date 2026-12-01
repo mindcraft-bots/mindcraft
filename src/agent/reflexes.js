@@ -8,6 +8,48 @@ import { onTick } from '../utils/tick.js';
 export function installReflexes(bot) {
     watchFireballs(bot);
     watchHazards(bot);
+    watchHollows(bot);
+}
+
+// (x1b) Out of a hollow block. A composter, a cauldron and a hopper are open boxes: a bot that walks or falls on
+// to one is inside it, on a floor a little above its bottom, with walls it can not walk through. The pathfinder
+// does not plan a step on to one any more, but a bot can still be knocked or dropped into one, or start in one.
+// Whenever its feet are in one it jumps and walks out over the side that is open, whatever else is steering it.
+// Nearly always this returns at its first test: one block type looked up a tick.
+const HOLLOW = ['composter', 'cauldron', 'water_cauldron', 'lava_cauldron', 'powder_snow_cauldron', 'hopper'];
+function watchHollows(bot) {
+    let hollow_ids = null;
+    let way_out = null; // { x, z } the cell it is leaving by, while it is getting out
+    const cell = new Vec3(0, 0, 0);
+    const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    onTick(bot, 'hollow blocks', () => {
+        const entity = bot.entity;
+        if (!entity || !bot.registry) return;
+        hollow_ids ??= new Set(HOLLOW.map(name => bot.registry.blocksByName[name]?.id).filter(id => id !== undefined));
+        const pos = entity.position;
+        cell.set(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
+        if (!hollow_ids.has(bot.world.getBlockType(cell))) {
+            if (way_out) { way_out = null; bot.setControlState('jump', false); bot.setControlState('forward', false); }
+            return;
+        }
+        if (bot.game?.gameMode === 'creative' || bot.game?.gameMode === 'spectator') return;
+        if (!way_out) {
+            // a side with room over it for the bot, and nothing bad to come down in
+            const free = (x, y, z) => { const block = bot.blockAt(new Vec3(x, y, z), false); return !block || block.boundingBox !== 'block'; };
+            const bad = (x, y, z) => { const name = bot.blockAt(new Vec3(x, y, z), false)?.name; return name === 'lava' || name === 'fire' || HOLLOW.includes(name); };
+            const side = SIDES.find(([dx, dz]) => free(cell.x + dx, cell.y + 1, cell.z + dz) && free(cell.x + dx, cell.y + 2, cell.z + dz) && free(cell.x, cell.y + 2, cell.z) &&
+                !bad(cell.x + dx, cell.y, cell.z + dz) && !bad(cell.x + dx, cell.y - 1, cell.z + dz));
+            if (!side) return;
+            way_out = { x: cell.x + side[0] + 0.5, z: cell.z + side[1] + 0.5 };
+        }
+        // the yaw that faces the way out: mineflayer's 0 looks toward -z, and it turns to the left
+        bot.look(Math.atan2(pos.x - way_out.x, pos.z - way_out.z), 0, true);
+        bot.setControlState('sneak', false);
+        bot.setControlState('sprint', false);
+        bot.setControlState('back', false);
+        bot.setControlState('jump', true);
+        bot.setControlState('forward', true);
+    });
 }
 
 // A ghast's fireball that is hit flies off the way the one who hit it is looking: a player bats it back.
