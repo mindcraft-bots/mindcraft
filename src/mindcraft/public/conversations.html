@@ -34,7 +34,13 @@
         header h1 { font-size: 16px; font-weight: 650; margin: 0; }
         header a { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 6px; }
         header a:hover { background: var(--panel-3); color: var(--text); }
-        .status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-left: auto; }
+        /* the pages of the records, in the same order on each of them */
+        .tabs { display: flex; gap: 2px; background: var(--panel); border-radius: 8px; padding: 2px; }
+        .tabs a { padding: 4px 12px; }
+        .tabs a[aria-current="page"] { background: var(--panel-3); color: var(--text); font-weight: 650; }
+        .status { display: flex; align-items: center; margin-left: auto; }
+        #sessionPick { font: inherit; font-size: 13px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; max-width: 28ch; }
+        #sessionPick.unsaved { color: var(--amber); }
         .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
         .dot.on { background: var(--green); }
 
@@ -84,9 +90,13 @@
 <body>
     <header>
         <a href="./" title="Back to the agents">← Agents</a>
-        <h1>Conversations</h1>
-        <a href="firehose.html" title="Everything the bots say, as they say it">Firehose</a>
-        <span class="status"><span class="dot" id="dot"></span><span id="statusText">connecting</span></span>
+        <h1>Records</h1>
+        <nav class="tabs">
+            <a href="conversations.html" aria-current="page" title="What the bots have sent each other">Conversations</a>
+            <a href="firehose.html" title="Everything the bots say, as they say it">Firehose</a>
+        </nav>
+        <select id="sessionPick" aria-label="Session"><option value="">Unsaved</option></select>
+        <span class="status"><span class="dot" id="dot" title="connecting"></span></span>
     </header>
     <main>
         <nav class="groups" id="groups"><div class="none">loading…</div></nav>
@@ -104,6 +114,43 @@
         const socket = io({ path: base + 'socket.io' });
         const byId = (id) => document.getElementById(id);
         const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+        // which records are shown: the MindServer's own as they grow (''), or those of a saved session, read from
+        // its save without loading it. The choice is in the address, so the other tab opens on the same one
+        let viewing = new URLSearchParams(location.search).get('session') || '';
+        let sessionsKey = '';
+        function linkTabs() {
+            const query = viewing ? '?session=' + encodeURIComponent(viewing) : '';
+            for (const a of document.querySelectorAll('.tabs a')) a.href = a.getAttribute('href').split('?')[0] + query;
+            history.replaceState(null, '', location.pathname + query + location.hash);
+        }
+        function showSessions() {
+            socket.emit('get-sessions', (res) => {
+                if (!res || res.error) return;
+                const current = res.current?.name || '';
+                const was = viewing;
+                if (viewing === current || !res.sessions.some(s => s.name === viewing)) viewing = '';
+                const key = JSON.stringify([current, viewing, res.sessions.map(s => s.name)]);
+                if (key !== sessionsKey) {
+                    sessionsKey = key;
+                    const pick = byId('sessionPick');
+                    pick.innerHTML = '';
+                    pick.add(new Option(current || 'Unsaved', '', false, !viewing));
+                    for (const s of res.sessions) if (s.name !== current) pick.add(new Option(s.name, s.name, false, s.name === viewing));
+                    pick.classList.toggle('unsaved', !current && !viewing);
+                    pick.title = viewing ? 'A saved session, as it was last saved' : current ? 'The session in use, as it happens' : 'What is happening now, not saved to a session';
+                }
+                linkTabs();
+                if (was !== viewing) { selected = null; records = {}; load(); }
+            });
+        }
+        byId('sessionPick').addEventListener('change', () => {
+            viewing = byId('sessionPick').value;
+            sessionsKey = '';
+            showSessions();
+            { selected = null; records = {}; load(); }
+        });
+        socket.on('session-status', showSessions);
 
         const USER_COLORS = ['#5fa8e0', '#c58be0', '#e08bb0', '#5fc8c0', '#e0c05f', '#8f9be8'];
         function userColor(who) {
@@ -208,7 +255,9 @@
         });
 
         function load() {
-            socket.emit('get-bot-messages', (res) => {
+            const mine = viewing;
+            const got = (res) => {
+                if (mine !== viewing) return;
                 records = res || {};
                 // the first time: open the conversation that spoke last
                 if (!selected) {
@@ -216,10 +265,12 @@
                     if (latest) return select(latest);
                 }
                 draw();
-            });
+            };
+            if (!viewing) socket.emit('get-bot-messages', got);
+            else socket.timeout(4000).emit('get-saved-bot-messages', viewing, (err, res) => got(err ? {} : res?.records));
         }
-        socket.on('connect', () => { byId('dot').classList.add('on'); byId('statusText').textContent = 'connected'; load(); });
-        socket.on('disconnect', () => { byId('dot').classList.remove('on'); byId('statusText').textContent = 'MindServer not reachable'; });
+        socket.on('connect', () => { byId('dot').classList.add('on'); byId('dot').title = 'MindServer online'; load(); });
+        socket.on('disconnect', () => { byId('dot').classList.remove('on'); byId('dot').title = 'MindServer not reachable'; });
         setInterval(() => { if (socket.connected) load(); }, 2000);
         draw(true);
     </script>

@@ -33,6 +33,8 @@
             color: var(--text);
             font-size: 14px;
             min-height: 100vh;
+            display: flex;
+            flex-direction: column;
         }
         button {
             font: inherit;
@@ -109,28 +111,63 @@
         .header-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
         .username { width: 150px; }
 
-        main { padding: 12px 14px 16px; }
+        main { padding: 12px 14px 16px; flex: 1; }
+        /* always at the bottom of the window: saving on the left, a new agent on the right */
+        footer {
+            position: sticky;
+            bottom: 0;
+            z-index: 10;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 8px 20px;
+            background: rgba(20, 21, 23, 0.92);
+            backdrop-filter: blur(6px);
+            border-top: 1px solid var(--line);
+        }
         /* columns of cards, each its own stack: a card that grows only pushes down the ones under it. layoutColumns() fills them */
         #agents { display: flex; gap: 10px; align-items: flex-start; }
         .agent-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
         /* controls for all the agents at once, or all the ones the search leaves */
-        .group-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+        dialog.small { width: min(400px, calc(100vw - 32px)); }
+        /* the session, on the left of the footer: where the agents are, save and load, autosave, and its name */
+        .session { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+        .session .autosave { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
+        .session .session-name { font-size: 13px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 32ch; }
+        .session .session-name.unsaved { color: var(--amber); }
+        .session .autosave.off { opacity: 0.45; cursor: default; }
+        .session .session-saved { font-size: 12px; color: var(--muted); white-space: nowrap; }
+        .form-rows { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; align-items: center; }
+        .form-rows > label { color: var(--muted); font-size: 13px; }
+        .form-rows input:not([type="checkbox"]), .form-rows select { font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-width: 0; width: 100%; }
+        .form-rows .inline { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); min-width: 0; }
+        .form-rows .meta { grid-column: 2; font-size: 12px; color: var(--muted); margin-top: -4px; overflow-wrap: anywhere; }
+        .form-rows .meta:empty { display: none; }
+        .warn { color: var(--amber); font-size: 13px; margin: 10px 0 0; }
+        .warn:empty { display: none; }
+        /* the filter: a long button over the row of controls, that opens into a box to type in */
+        .filter-bar { flex: 1 1 0; min-width: 160px; } /* a third of the room the buttons leave, and the message box the rest */
+        .filter-toggle { width: 100%; color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 6px; }
+        .filter-icon { display: flex; color: var(--muted); flex: none; }
+        .filter-bar.on .filter-icon { color: var(--amber); }
+        .filter-toggle:hover:not(:disabled) { color: var(--text); }
+        .filter-open { display: flex; align-items: center; gap: 8px; }
+        .filter-open[hidden], .filter-toggle[hidden] { display: none; }
+        .group-bar .filter-open input { flex: 1 1 auto; font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-width: 0; }
+        .filter-bar.on input { border-color: var(--amber); }
+        /* with a filter on there is a box, a note and a button to fit: it takes the room for them, and the row wraps if it must */
+        .filter-bar.on { flex-basis: 360px; }
+        .group-bar .filter-open input { min-width: 90px; }
+        .filter-note { color: var(--amber); font-weight: 650; font-size: 13px; white-space: nowrap; }
+        .filter-note:empty { display: none; }
+        /* while a filter is on, the controls that act on what it leaves are marked as well */
+        .group-bar.filtered > button, .group-bar.filtered .message-all > button { box-shadow: inset 0 -2px 0 var(--amber); }
+        .group-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; } /* the filter on the left, the buttons that act on what it leaves, a message to them on the right */
+        .group-bar .message-all { display: flex; gap: 6px; flex: 2 1 0; min-width: 220px; }
+        .group-bar .message-all input { flex: 1 1 auto; }
         .group-bar input { flex: 0 1 240px; font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-width: 0; }
-        .group-bar .first { margin-left: auto; } /* the search on the left, the buttons on the right */
         .agent[hidden] { display: none; }
-        .agent-stub {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 8px;
-            min-height: 42px;
-            background: transparent;
-            border: 1px dashed var(--line);
-            border-radius: var(--radius);
-            color: var(--muted);
-        }
-        .agent-stub:hover:not(:disabled) { background: var(--panel); color: var(--text); border-color: var(--faint); }
-        .agent-stub span { font-size: 18px; line-height: 1; }
         .nav-link { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 6px; }
         .nav-link:hover { background: var(--panel-3); color: var(--text); }
         .username-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
@@ -276,11 +313,7 @@
         .history-wrap[hidden] { display: none; }
         .history-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 0 8px 5px; font-size: 12px; color: var(--muted); }
         .history-bar label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
-        .history-bar .seg { margin-left: auto; display: flex; background: var(--panel); border-radius: 6px; padding: 2px; gap: 2px; }
-        .history-bar .seg button { padding: 2px 9px; font-size: 12px; background: transparent; border-color: transparent; color: var(--muted); }
-        .history-bar .seg button[aria-pressed="true"] { background: var(--panel-3); color: var(--text); }
         .turn .cmd { font-style: italic; color: var(--blue); }
-        .prompt-text { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--text); }
         .history .none { color: var(--faint); }
         /* text message bubbles: the agent's own on the right, everyone else's on the left under their name */
         .history { gap: 6px; }
@@ -290,6 +323,9 @@
         .turn.assistant .who { display: none; }
         .turn.assistant .cmd { color: #bcdcf7; }
         .turn.system { color: var(--muted); font-size: 12px; }
+        .turn.prompt { align-self: stretch; max-width: none; border-radius: 6px; background: transparent; border: 1px dashed var(--line); color: var(--muted); font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
+        .turn.prompt .who { font: 650 11px system-ui, sans-serif; color: var(--amber); cursor: pointer; margin: 0; display: list-item; }
+        .turn.prompt[open] .who { margin-bottom: 4px; }
         .turn.system { color: var(--muted); font-size: 12px; }
         .turn.system .who { color: var(--amber); }
         .turn.assistant .who { color: var(--green); }
@@ -406,6 +442,13 @@
             cursor: help;
         }
         .setting input[type="text"], .setting input[type="number"], .setting select { flex: 1 1 50%; padding: 4px 7px; min-width: 0; }
+        .create-main { max-width: 460px; }
+        .create-main .inline input[type="text"] { flex: 1 1 auto; min-width: 0; }
+        .create-main .inline .port { flex: 0 0 90px; width: 90px; }
+        details.advanced { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+        details.advanced summary { cursor: pointer; color: var(--muted); font-size: 13px; user-select: none; }
+        details.advanced[open] summary { margin-bottom: 10px; }
+        details.advanced .settings-form + .settings-form { margin-top: 6px; }
         .tabs { display: flex; gap: 2px; margin-left: 14px; }
         .dialog-head .tabs button { margin-left: 0; }
         .tabs button[aria-selected="true"] { background: var(--panel-3); color: var(--text); }
@@ -464,6 +507,7 @@
         @media (max-width: 640px) {
             header { padding: 10px 12px; flex-wrap: wrap; }
             main { padding: 12px; }
+            footer { padding: 8px 12px; }
         }
     </style>
 </head>
@@ -473,27 +517,114 @@
             <canvas id="brain" width="16" height="14"></canvas>
             <h1>mindcraft</h1>
         </button>
-        <span class="server-status"><span class="dot wait" id="serverDot"></span><span id="serverText">connecting</span></span>
+        <span class="server-status" id="serverStatus" title="connecting"><span class="dot wait" id="serverDot"></span></span>
+        <button class="danger" onclick="confirmShutdown()">Shut down</button>
         <div class="header-actions">
-            <a class="nav-link" href="conversations.html" title="What the bots have sent each other">Conversations</a>
-            <a class="nav-link" href="firehose.html" title="Everything the bots say, as they say it">Firehose</a>
             <label class="username-label" title="Messages and commands from this page are sent under this name">username
                 <input type="text" id="username" class="username" placeholder="ADMIN" maxlength="16" spellcheck="false" autocomplete="off">
             </label>
-            <button class="danger" onclick="confirmShutdown()">Shut down</button>
+            <a class="nav-link" href="conversations.html" title="What the bots have said: their conversations with each other, and the firehose of everything">Records →</a>
         </div>
     </header>
 
     <main>
-        <div class="group-bar">
-            <input type="search" id="agentSearch" placeholder="Search agents" spellcheck="false" autocomplete="off" oninput="layoutColumns()">
-            <button class="first" onclick="connectAllAgents()">Connect all</button>
-            <button onclick="disconnectAllAgents()">Disconnect all</button>
-            <button id="hideAllBtn" onclick="toggleHideAll()">Hide all</button>
-            <button id="spectateAllBtn" onclick="toggleSpectateAll()">Spectate all</button>
+        <div class="group-bar" id="groupBar">
+            <div class="filter-bar" id="filterBar">
+                <button class="filter-toggle" id="filterBtn" onclick="openFilter()"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.5 10 19 14 21 14 12.5 22 3"/></svg>Filter agents</button>
+                <div class="filter-open" id="filterOpen" hidden>
+                    <span class="filter-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.5 10 19 14 21 14 12.5 22 3"/></svg></span>
+                    <input type="search" id="agentSearch" placeholder="Filter agents by name" spellcheck="false" autocomplete="off" oninput="layoutColumns()">
+                    <span class="filter-note" id="filterNote"></span>
+                    <button class="quiet" onclick="closeFilter()" title="Show every agent again">Clear</button>
+                </div>
+            </div>
+            <button id="stayAllBtn" onclick="stayAllAgents()" title="Stop and stay quiet until spoken to. Clears goals and timers.">Stay all</button>
+            <button id="connectAllBtn" onclick="connectAllAgents()">Connect all</button>
+            <button id="disconnectAllBtn" onclick="disconnectAllAgents()">Disconnect all</button>
+            <button id="removeAllBtn" class="danger" onclick="removeAllAgents()">Remove all</button>
+            <div class="message-all">
+                <input type="text" id="messageAll" placeholder="Message all as ADMIN" autocomplete="off" onkeydown='if (event.key === "Enter") sendToAll()'>
+                <button class="primary" id="messageAllBtn" onclick="sendToAll()">Send</button>
+            </div>
         </div>
         <div id="agents"></div>
     </main>
+
+    <footer>
+        <div class="session">
+            <span class="session-name" id="sessionText"></span>
+            <button id="saveBtn" onclick="openSaveDialog()">Save</button>
+            <button id="loadBtn" onclick="openLoadDialog()">Load</button>
+            <button id="endBtn" onclick="openEndDialog()" title="Stop saving to this session">End</button>
+            <label class="autosave" id="autosaveLabel"><span class="switch"><input type="checkbox" id="autosaveBox" onchange="toggleAutosave(this)"><span></span></span>Autosave</label>
+            <span class="session-saved" id="savedText"></span>
+        </div>
+        <button class="primary" onclick="openCreateDialog()">+ New agent</button>
+    </footer>
+
+    <dialog id="saveDialog" class="small">
+        <div class="dialog-head">
+            <h2>Save session</h2>
+            <button class="quiet" onclick="saveDialog.close()">Close</button>
+        </div>
+        <div class="dialog-body">
+            <div class="form-rows">
+                <label for="saveName">Name</label><input type="text" id="saveName" maxlength="64" spellcheck="false" autocomplete="off">
+                <label for="saveHost">Host</label><input type="text" id="saveHost" spellcheck="false" autocomplete="off">
+                <label for="savePort">Port</label><input type="number" id="savePort">
+                <label for="saveVersion">Version</label><input type="text" id="saveVersion" spellcheck="false" autocomplete="off">
+                <label for="saveAuth">Auth</label><select id="saveAuth"><option>offline</option><option>microsoft</option></select>
+            </div>
+            <p class="warn" id="saveWarn"></p>
+        </div>
+        <div class="dialog-foot">
+            <span class="status" id="saveStatus"></span>
+            <button class="primary" id="saveGo" onclick="saveSession()">Save</button>
+        </div>
+    </dialog>
+
+    <dialog id="endDialog" class="small">
+        <div class="dialog-head">
+            <h2 id="endTitle">End session</h2>
+            <button class="quiet" onclick="endDialog.close()">Close</button>
+        </div>
+        <div class="dialog-body">
+            <div class="form-rows">
+                <label for="endSave" title="Save the session once more before it ends">One Last save</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="endSave" checked><span></span></span></span>
+                <label for="endRemove" title="Stop every agent and take it off this page, after the save">Remove all bots</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="endRemove"><span></span></span></span>
+            </div>
+        </div>
+        <div class="dialog-foot">
+            <span class="status" id="endStatus"></span>
+            <button class="primary" id="endGo" onclick="endSession()">End Session</button>
+        </div>
+    </dialog>
+
+    <dialog id="loadDialog" class="small">
+        <div class="dialog-head">
+            <h2>Load session</h2>
+            <button class="quiet" onclick="loadDialog.close()">Close</button>
+        </div>
+        <div class="dialog-body">
+            <div class="form-rows">
+                <label for="loadName">Session</label><select id="loadName" onchange="fillLoadWorld()"></select>
+                <span class="meta" id="loadMeta"></span>
+                <label for="loadHost">Host</label><input type="text" id="loadHost" spellcheck="false" autocomplete="off">
+                <label for="loadPort">Port</label><input type="number" id="loadPort">
+                <label for="loadVersion">Version</label><input type="text" id="loadVersion" spellcheck="false" autocomplete="off">
+                <label for="loadAuth">Auth</label><select id="loadAuth"><option>offline</option><option>microsoft</option></select>
+                <label for="loadCopy" title="Load a copy under a new name, and leave this save as it is. Off: saves go over it">New copy</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="loadCopy" checked onchange="fillLoadWorld(true)"><span></span></span><span id="loadCopyName"></span></span>
+            </div>
+            <p class="warn" id="loadWarn"></p>
+        </div>
+        <div class="dialog-foot">
+            <span class="status" id="loadStatus"></span>
+            <button class="primary" id="loadGo" onclick="loadSession()">Load</button>
+        </div>
+    </dialog>
 
     <dialog id="createDialog">
         <div class="dialog-head">
@@ -501,12 +632,32 @@
             <button class="quiet" onclick="createDialog.close()">Close</button>
         </div>
         <div class="dialog-body">
-            <div class="settings-form" id="createForm"></div>
+            <div class="form-rows create-main">
+                <label for="new-name">Name</label>
+                <input type="text" id="new-name" maxlength="16" spellcheck="false" autocomplete="off" title="The agent's name in game">
+                <label for="new-model">Model</label>
+                <input type="text" id="new-model" spellcheck="false" autocomplete="off" title='The chat model: a name like "claude-code/opus", or an object like {"api": "openai", "model": "gpt-5"}'>
+                <label for="create-host">Server</label>
+                <span class="inline"><input type="text" id="create-host" spellcheck="false" autocomplete="off" title="The Minecraft server's address">
+                    <input type="number" id="create-port" class="port" title="The Minecraft server's port. -1 to find it"></span>
+                <label for="create-base_profile">Base profile</label>
+                <select id="create-base_profile" title="The prompts and behaviors the agent starts from"></select>
+                <label for="create-allow_vision" title="The model can look at pictures of what the bot sees">Vision</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="create-allow_vision"><span></span></span></span>
+                <label for="create-allow_insecure_coding" title="The model can write code and run it on this computer (newAction). Sandboxed, but not without risk">Write code</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="create-allow_insecure_coding"><span></span></span></span>
+            </div>
+            <details class="advanced" id="createAdvanced">
+                <summary>Advanced</summary>
+                <div class="settings-form" id="createForm"></div>
+                <div class="settings-form" id="createProfileFields"></div>
+                <div class="prompts" id="createPrompts"></div>
+            </details>
             <input type="file" id="profileFileInput" accept=".json,application/json" hidden>
         </div>
         <div class="dialog-foot">
-            <span class="status" id="createStatus">No profile</span>
-            <button id="uploadProfileBtn">Choose profile</button>
+            <span class="status" id="createStatus"></span>
+            <button id="uploadProfileBtn" title="Fill this in from a profile file">Upload profile</button>
             <button class="primary" id="createBtn" disabled>Create</button>
         </div>
     </dialog>
@@ -631,7 +782,10 @@
         // ---- server status ----
         function setServerStatus(state) {
             byId('serverDot').className = 'dot ' + (state === 'online' ? 'on' : state === 'offline' ? 'off' : 'wait');
-            byId('serverText').textContent = state === 'online' ? 'mindserver online' : state === 'offline' ? 'mindserver offline' : 'connecting';
+            // only the dot shows: what it means is said on hover, and to a screen reader
+            const text = state === 'online' ? 'mindserver online' : state === 'offline' ? 'mindserver offline' : 'connecting';
+            byId('serverStatus').title = text;
+            byId('serverDot').setAttribute('aria-label', text);
         }
         socket.on('connect', () => {
             setServerStatus('online');
@@ -684,6 +838,7 @@
 
         const svg = (paths) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
         const ICON = {
+            hand: svg('<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>'),
             gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
             restart: svg('<path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>'),
             pause: svg('<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>'),
@@ -735,7 +890,7 @@
             const q = esc(JSON.stringify(agent.name));
             const state = agent.in_game ? 'on' : agent.socket_connected ? 'wait' : 'off';
             const connectBtn = agent.in_game
-                ? `<button class="quiet icon" title="Disconnect" aria-label="Disconnect" onclick='disconnectAgent(${q})'>${ICON.pause}</button>`
+                ? `<button class="quiet icon" title="Disconnect" aria-label="Disconnect" onclick='disconnectAgent(${q})'>${ICON.stop}</button>`
                 : `<button class="quiet icon" ${agent.socket_connected ? 'disabled' : ''} title="${agent.socket_connected ? 'Joining…' : 'Connect'}" aria-label="Connect" onclick='startAgent(${q}, this)'>${ICON.play}</button>`;
             const disabled = agent.in_game ? '' : 'disabled';
             const open = inventoryOpen[agent.name] === true;
@@ -748,7 +903,7 @@
                         <span class="agent-name">${n}</span>
                         <span class="pill" data-part="action">${agent.in_game ? 'idle' : agent.socket_connected ? 'joining' : 'offline'}</span>
                         <div class="actions">
-                            <button class="quiet icon" title="Stop the current action" aria-label="Stop the current action" ${disabled} onclick='sendCommand(${q}, "stop")'>${ICON.stop}</button>
+                            <button class="quiet icon" title="Stop and stay quiet until spoken to. Clears goals and timers." aria-label="Stay" ${disabled} onclick='stayAgent(${q})'>${ICON.hand}</button>
                             <button class="quiet icon" title="Settings" aria-label="Settings" onclick='openAgentSettings(${q})'>${ICON.gear}</button>
                             <button class="quiet icon" title="Restart" aria-label="Restart" ${disabled} onclick='restartAgent(${q})'>${ICON.restart}</button>
                             ${connectBtn}
@@ -767,6 +922,7 @@
                                 <dl class="facts">
                                     <dt>position</dt><dd data-part="pos">–</dd>
                                     <dt>biome</dt><dd data-part="biome">–</dd>
+                                    <dt>time</dt><dd data-part="time">–</dd>
                                     <dt>mode</dt><dd data-part="mode">–</dd>
                                 </dl>
                             </div>
@@ -807,10 +963,6 @@
                         <div class="history-wrap" data-part="historyWrap" ${historyOpen[agent.name] ? '' : 'hidden'}>
                             <div class="history-bar">
                                 <label title="Show the commands the agent ran as short lines, not as the blocks it wrote"><span class="switch"><input type="checkbox" class="readable-box" ${readableCommands ? 'checked' : ''} onchange="setReadable(this.checked)"><span></span></span>Readable commands</label>
-                                <div class="seg" data-part="historyViews">
-                                    <button aria-pressed="${historyView[agent.name] !== 'prompt'}" data-view="messages" onclick='setHistoryView(${q}, "messages")'>Messages</button>
-                                    <button aria-pressed="${historyView[agent.name] === 'prompt'}" data-view="prompt" onclick='setHistoryView(${q}, "prompt")'>System prompt</button>
-                                </div>
                             </div>
                             <div class="history" data-part="history"><span class="none">loading…</span></div>
                         </div>
@@ -828,19 +980,12 @@
         const CARD_MIN = 560, CARD_GAP = 10;
         function layoutColumns() {
             const all = currentAgents.map(a => agentsEl.querySelector(`[data-agent="${CSS.escape(a.name)}"]`)).filter(Boolean);
-            if (!all.length) return;
+            if (!all.length) { updateGroupBar(); return; }
             // the search leaves the cards whose name has its text. the rest are hidden, and parked after the shown ones
             const shown = new Set(shownAgents().map(a => a.name));
             all.forEach(card => { card.hidden = !shown.has(card.dataset.agent); });
             const cards = all.filter(card => !card.hidden);
             updateGroupBar();
-            // after the last agent, an empty card that makes a new one
-            let stub = agentsEl.querySelector('.agent-stub');
-            if (!stub) {
-                stub = Object.assign(document.createElement('button'), { className: 'agent-stub', innerHTML: '<span>+</span> New agent' });
-                stub.addEventListener('click', openCreateDialog);
-            }
-            cards.push(stub);
             const count = Math.max(1, Math.min(cards.length, Math.floor((agentsEl.clientWidth + CARD_GAP) / (CARD_MIN + CARD_GAP))));
             let cols = [...agentsEl.querySelectorAll(':scope > .agent-col')];
             while (cols.length < count) cols.push(agentsEl.appendChild(Object.assign(document.createElement('div'), { className: 'agent-col' })));
@@ -853,7 +998,7 @@
         }
 
         // ---- all the agents at once ----
-        // these act on the agents the search shows
+        // these act on the agents the filter leaves
         function shownAgents() {
             const text = byId('agentSearch').value.trim().toLowerCase();
             return currentAgents.filter(a => !text || a.name.toLowerCase().includes(text));
@@ -862,35 +1007,55 @@
         function connectAllAgents() {
             shownAgents().filter(a => !a.in_game && !a.socket_connected).forEach(a => startAgent(a.name));
         }
-        // minimizes every card, or brings them all back when they already are
-        function toggleHideAll() {
+        // every shown agent in the game stops what it is doing and stands still, as the hand on its card does
+        function stayAllAgents() { shownAgents().filter(a => a.in_game).forEach(a => stayAgent(a.name)); }
+        function disconnectAllAgents() { shownAgents().forEach(a => socket.emit('stop-agent', a.name)); }
+        function removeAllAgents() {
             const agents = shownAgents();
-            const hide = agents.some(a => !minimized[a.name]);
-            agents.forEach(a => { if (!!minimized[a.name] !== hide) toggleMinimized(a.name); });
-            updateGroupBar();
+            if (!agents.length) return;
+            const what = filterText() ? `${agents.length} agent${agents.length === 1 ? '' : 's'} (${agents.map(a => a.name).join(', ')})` : `all ${agents.length} agents`;
+            if (confirm(`Remove ${what}? Their processes stop and they leave this page.`)) agents.forEach(a => socket.emit('destroy-agent', a.name));
         }
-        // every agent in game shows its view, full. stopping turns off the views this turned on, since each one costs its agent CPU
-        const spectateTurnedOn = new Set();
-        const spectating = () => { const a = shownAgents().filter(x => x.in_game); return a.length > 0 && a.every(x => x.view_on && fullView[x.name]); };
-        function toggleSpectateAll() {
-            const agents = shownAgents().filter(a => a.in_game);
-            const stop = spectating();
-            for (const a of agents) {
-                if (stop) {
-                    if (fullView[a.name]) toggleFull(a.name);
-                    if (spectateTurnedOn.delete(a.name) && a.view_on) toggleView(a.name);
-                } else {
-                    if (minimized[a.name]) toggleMinimized(a.name);
-                    if (!a.view_on) { toggleView(a.name); spectateTurnedOn.add(a.name); }
-                    if (!fullView[a.name]) toggleFull(a.name);
-                }
-            }
-            updateGroupBar();
+        // one message to every agent in the game that the filter leaves
+        function sendToAll() {
+            const input = byId('messageAll');
+            if (!input.value.trim()) return;
+            shownAgents().filter(a => a.in_game).forEach(a => sendMessage(a.name, input.value));
+            input.value = '';
         }
+
+        // ---- the filter ----
+        // A long button that opens into a box to type in. While it has text, only the agents whose name has that text
+        // are shown, and the controls of the row under it say how many agents they act on.
+        const filterText = () => byId('agentSearch').value.trim().toLowerCase();
+        function openFilter() {
+            byId('filterBtn').hidden = true;
+            byId('filterOpen').hidden = false;
+            byId('agentSearch').focus();
+        }
+        function closeFilter() {
+            byId('agentSearch').value = '';
+            byId('filterOpen').hidden = true;
+            byId('filterBtn').hidden = false;
+            layoutColumns();
+        }
+        // left empty, the box closes again when it is clicked away from
+        byId('agentSearch').addEventListener('blur', () => { if (!filterText()) closeFilter(); });
+        byId('agentSearch').addEventListener('keydown', (event) => { if (event.key === 'Escape') closeFilter(); });
+
         function updateGroupBar() {
-            const agents = shownAgents();
-            byId('hideAllBtn').textContent = agents.length && agents.every(a => minimized[a.name]) ? 'Show all' : 'Hide all';
-            byId('spectateAllBtn').textContent = spectating() ? 'Stop spectating' : 'Spectate all';
+            const filtered = !!filterText();
+            const shown = shownAgents().length, total = currentAgents.length;
+            const count = filtered ? String(shown) : 'all';
+            byId('filterNote').textContent = filtered ? `Only seeing ${shown} of ${total} agent${total === 1 ? '' : 's'}` : '';
+            byId('filterBar').classList.toggle('on', filtered);
+            byId('groupBar').classList.toggle('filtered', filtered);
+            byId('stayAllBtn').textContent = `Stay ${count}`;
+            byId('connectAllBtn').textContent = `Connect ${count}`;
+            byId('disconnectAllBtn').textContent = `Disconnect ${count}`;
+            byId('removeAllBtn').textContent = `Remove ${count}`;
+            byId('messageAll').placeholder = `Message ${filtered ? `${shown} agent${shown === 1 ? '' : 's'}` : 'all'} as ${cleanName(byId('username').value) || 'ADMIN'}`;
+            for (const id of ['stayAllBtn', 'connectAllBtn', 'disconnectAllBtn', 'removeAllBtn', 'messageAllBtn']) byId(id).disabled = !shown;
         }
         new ResizeObserver(layoutColumns).observe(agentsEl);
         window.addEventListener('resize', layoutColumns);
@@ -935,7 +1100,160 @@
         socket.on('agents-status', async (agents) => {
             await Promise.all(agents.filter(a => !agentSettings[a.name]).map(a => fetchAgentSettings(a.name)));
             renderAgents(agents);
+            drawSession();
         });
+
+        // ---- the session ----
+        // The agents and all they have on disk, saved under a name and loaded again later. The MindServer does the
+        // saving: this is the footer's controls and the two windows.
+        let sessionState = { name: null, saved: null, autosave: false, busy: false };
+        let sessionList = [];
+        const WORLD_KEYS = [['Host', 'host'], ['Port', 'port'], ['Version', 'minecraft_version'], ['Auth', 'auth']];
+        const sameName = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase(); // folders on Windows do not tell case apart
+
+        function drawSession() {
+            // autosave saves over the session in use: with none, there is nothing for it to do
+            byId('autosaveBox').checked = !!sessionState.autosave && !!sessionState.name;
+            byId('autosaveBox').disabled = !sessionState.name || !!sessionState.busy;
+            byId('autosaveLabel').classList.toggle('off', !sessionState.name);
+            byId('autosaveLabel').title = sessionState.name ? 'Keep saving over the session, every 30 seconds' : 'Save a session first';
+            byId('saveBtn').disabled = !!sessionState.busy || !currentAgents.length;
+            byId('loadBtn').disabled = !!sessionState.busy;
+            byId('endBtn').disabled = !!sessionState.busy || !sessionState.name;
+            const name = byId('sessionText');
+            name.textContent = sessionState.name ? `Session: ${sessionState.name}` : 'Unsaved Session';
+            name.classList.toggle('unsaved', !sessionState.name);
+            name.title = sessionState.name ? '' : 'Nothing here is saved yet';
+            byId('savedText').textContent = sessionState.name && sessionState.saved ? `saved ${new Date(sessionState.saved).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
+        }
+        socket.on('session-status', (state) => { sessionState = state; drawSession(); });
+
+        const readWorld = (prefix) => ({
+            host: byId(prefix + 'Host').value.trim(),
+            port: Number(byId(prefix + 'Port').value) || undefined,
+            minecraft_version: byId(prefix + 'Version').value.trim(),
+            auth: byId(prefix + 'Auth').value,
+        });
+        function fillWorld(prefix, world) {
+            for (const [label, key] of WORLD_KEYS) byId(prefix + label).value = world?.[key] ?? '';
+            if (!byId(prefix + 'Auth').value) byId(prefix + 'Auth').value = 'offline';
+        }
+
+        function openSaveDialog() {
+            const first = agentSettings[currentAgents[0]?.name] ?? {};
+            byId('saveName').value = sessionState.name ?? '';
+            fillWorld('save', first);
+            byId('saveStatus').textContent = '';
+            byId('saveStatus').classList.remove('error');
+            socket.emit('get-sessions', (res) => { sessionList = res?.sessions ?? []; drawSaveWarn(); });
+            drawSaveWarn();
+            saveDialog.showModal();
+            byId('saveName').focus();
+        }
+        function drawSaveWarn() {
+            const name = byId('saveName').value.trim();
+            const over = sessionList.some(s => sameName(s.name, name)) && !sameName(name, sessionState.name);
+            const worlds = new Set(currentAgents.map(a => `${a.host}:${a.port}`));
+            byId('saveWarn').textContent = [
+                over ? `Overwrites ${name}.` : '',
+                worlds.size > 1 ? `Servers differ. Using ${currentAgents[0].name}'s.` : '',
+            ].filter(Boolean).join(' ');
+            byId('saveGo').textContent = over ? 'Overwrite' : 'Save';
+            byId('saveGo').disabled = !name;
+        }
+        byId('saveName').addEventListener('input', drawSaveWarn);
+        byId('saveName').addEventListener('keydown', (event) => { if (event.key === 'Enter') saveSession(); });
+        function saveSession() {
+            const name = byId('saveName').value.trim();
+            if (!name) return;
+            const status = byId('saveStatus');
+            status.classList.remove('error');
+            status.textContent = 'Saving…';
+            // a save is only written over when this window said it would be: the button read Overwrite
+            const overwrite = byId('saveGo').textContent === 'Overwrite';
+            socket.emit('save-session', { name, world: readWorld('save'), overwrite }, (res) => {
+                if (res?.exists) {
+                    // one this page had not heard of: say so, and let the button be pressed again
+                    sessionList.push({ name, agents: [], saved: 0 });
+                    status.textContent = '';
+                    drawSaveWarn();
+                    return;
+                }
+                if (!res?.success) { status.textContent = res?.error || 'Not saved.'; status.classList.add('error'); return; }
+                saveDialog.close();
+            });
+        }
+        saveDialog.addEventListener('close', drawSession);
+
+        function toggleAutosave(box) {
+            if (!sessionState.name) { box.checked = false; return; }
+            socket.emit('set-autosave', box.checked);
+        }
+
+        function openEndDialog() {
+            if (!sessionState.name) return;
+            byId('endTitle').textContent = `End ${sessionState.name}`;
+            byId('endSave').checked = true;
+            byId('endRemove').checked = false;
+            byId('endStatus').textContent = '';
+            byId('endStatus').classList.remove('error');
+            endDialog.showModal();
+        }
+        function endSession() {
+            const status = byId('endStatus');
+            status.classList.remove('error');
+            status.textContent = 'Ending…';
+            byId('endGo').disabled = true;
+            socket.emit('end-session', { save: byId('endSave').checked, remove: byId('endRemove').checked }, (res) => {
+                byId('endGo').disabled = false;
+                if (!res?.success) { status.textContent = res?.error || 'Not ended.'; status.classList.add('error'); return; }
+                endDialog.close();
+            });
+        }
+
+        function openLoadDialog() {
+            byId('loadStatus').textContent = '';
+            byId('loadStatus').classList.remove('error');
+            byId('loadName').innerHTML = '';
+            byId('loadGo').disabled = true;
+            fillLoadWorld();
+            loadDialog.showModal();
+            socket.emit('get-sessions', (res) => {
+                sessionList = res?.sessions ?? [];
+                byId('loadName').innerHTML = sessionList.map(s => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('');
+                if (sessionState.name && sessionList.some(s => s.name === sessionState.name)) byId('loadName').value = sessionState.name;
+                byId('loadGo').disabled = !sessionList.length;
+                if (!sessionList.length) byId('loadStatus').textContent = res?.error || 'No sessions yet.';
+                fillLoadWorld();
+            });
+        }
+        // the name a copy would get: the session's with the next free count after it, as the MindServer names it
+        function copyName(name) {
+            const stem = name.replace(/_\d+$/, '');
+            for (let count = 2; ; count++) if (!sessionList.some(s => sameName(s.name, `${stem}_${count}`))) return `${stem}_${count}`;
+        }
+        function fillLoadWorld(keep_world = false) {
+            const chosen = sessionList.find(s => s.name === byId('loadName').value);
+            if (!keep_world) fillWorld('load', chosen?.world);
+            byId('loadMeta').textContent = chosen ? `${chosen.agents.join(', ') || 'no agents'} · ${new Date(chosen.saved).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : '';
+            byId('loadCopyName').textContent = chosen && byId('loadCopy').checked ? `→ ${copyName(chosen.name)}` : chosen ? `saves go over ${chosen.name}` : '';
+            byId('loadWarn').textContent = chosen && currentAgents.length ? 'Replaces the current agents.' : '';
+        }
+        function loadSession() {
+            const name = byId('loadName').value;
+            if (!name) return;
+            const status = byId('loadStatus');
+            status.classList.remove('error');
+            status.textContent = 'Loading…';
+            byId('loadGo').disabled = true;
+            socket.emit('load-session', { name, world: readWorld('load'), copy: byId('loadCopy').checked }, (res) => {
+                byId('loadGo').disabled = false;
+                if (!res?.success) { status.textContent = res?.error || 'Not loaded.'; status.classList.add('error'); return; }
+                if (res.failed?.length) { status.textContent = `Not started: ${res.failed.join('; ')}`; status.classList.add('error'); return; }
+                loadDialog.close();
+            });
+        }
+
 
         socket.on('bot-output', (name, message) => {
             lastMessage[name] = message;
@@ -1004,37 +1322,24 @@
             currentAgents.forEach(a => { if (historyOpen[a.name]) loadHistory(a.name); });
         }
 
-        // which of the two the open section shows: the messages, or the system prompt the last request was sent with
-        const historyView = {};
-        function setHistoryView(n, view) {
-            historyView[n] = view;
-            agentEl(n, 'historyViews')?.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
-            loadHistory(n);
-        }
-
+        // the system prompt the last request was sent with is the first thing in the scroll, and the turns follow it
+        const promptOpen = {}; // folded until opened, and it stays as it was left when the history refreshes
         function loadHistory(n) {
-            const view = historyView[n] === 'prompt' ? 'prompt' : 'messages';
-            socket.emit('get-history', n, { system_prompt: view === 'prompt' }, res => {
+            socket.emit('get-history', n, { system_prompt: true }, res => {
                 const box = agentEl(n, 'history');
-                if (!box || view !== (historyView[n] === 'prompt' ? 'prompt' : 'messages')) return;
-                const key = JSON.stringify([view, readableCommands, res?.error ?? (view === 'prompt' ? res?.system_prompt : res?.turns)]);
+                if (!box) return;
+                const key = JSON.stringify([readableCommands, res?.error ?? [res?.system_prompt, res?.turns]]);
                 if (box.dataset.key === key) return;
-                const sameView = box.dataset.view === view;
+                const first = box.dataset.key === undefined;
                 box.dataset.key = key;
-                box.dataset.view = view;
                 if (res?.error || !res?.turns) { box.innerHTML = `<span class="none">${esc(res?.error || 'no history')}</span>`; return; }
-                if (view === 'prompt') {
-                    // refreshed in place: the place being read is kept
-                    const top = box.scrollTop;
-                    box.innerHTML = res.system_prompt ? `<div class="prompt-text">${esc(res.system_prompt)}</div>`
-                        : '<span class="none">nothing sent to the model yet</span>';
-                    box.scrollTop = sameView ? top : 0;
-                    return;
-                }
-                const atEnd = !sameView || box.scrollHeight - box.scrollTop - box.clientHeight < 30;
-                box.innerHTML = res.turns.length ? res.turns.map(t => turnHTML(n, t)).join('')
-                    : '<span class="none">nothing in context yet</span>';
-                if (atEnd) box.scrollTop = box.scrollHeight; // stays on the newest unless scrolled up to read
+                // stays on the newest unless scrolled up to read, and then stays where it was read from the end
+                const fromEnd = box.scrollHeight - box.scrollTop;
+                const atEnd = first || fromEnd - box.clientHeight < 30;
+                const prompt = res.system_prompt ? `<details class="turn prompt" ${promptOpen[n] ? 'open' : ''} ontoggle='promptOpen[${esc(JSON.stringify(n))}] = this.open'><summary class="who">system prompt</summary>${esc(res.system_prompt)}</details>` : '';
+                box.innerHTML = prompt + (res.turns.length ? res.turns.map(t => turnHTML(n, t)).join('')
+                    : '<span class="none">nothing in context yet</span>');
+                box.scrollTop = atEnd ? box.scrollHeight : box.scrollHeight - fromEnd;
             });
         }
         function toggleHistory(n) {
@@ -1083,6 +1388,13 @@
             if (gp.position) set('pos', `${gp.position.x}, ${gp.position.y}, ${gp.position.z}`);
             if (gp.biome) set('biome', pretty(gp.biome));
             if (gp.gamemode) set('mode', gp.gamemode);
+            if (Number.isFinite(gp.timeOfDay)) {
+                // the game's clock: a day is 24000 ticks and starts at six in the morning
+                const minutes = Math.floor(((gp.timeOfDay + 6000) % 24000) * 0.06);
+                const hour = Math.floor(minutes / 60);
+                const clock = `${hour % 12 || 12}:${String(minutes % 60).padStart(2, '0')} ${hour < 12 ? 'am' : 'pm'}`;
+                set('time', clock);
+            }
 
             const action = agentEl(name, 'action');
             if (action && st.action) {
@@ -1194,8 +1506,10 @@
             if (clean !== usernameInput.value) usernameInput.value = clean;
             try { localStorage.setItem('mindcraft_username', clean); } catch { /* storage blocked */ }
             document.querySelectorAll('input[data-part="input"][data-agent]').forEach(box => { box.placeholder = messagePlaceholder(box.dataset.agent); });
+            updateGroupBar();
         });
         const username = () => cleanName(usernameInput.value) || 'ADMIN';
+        updateGroupBar();
         // the message box says who the message goes to and under which name. A function declaration, so that the
         // agent cards can use it wherever they are drawn from
         function messagePlaceholder(agentName) {
@@ -1217,7 +1531,6 @@
         function removeAgent(n) {
             if (confirm(`Remove ${n}? Its process stops and it leaves this page.`)) socket.emit('destroy-agent', n);
         }
-        function disconnectAllAgents() { socket.emit('stop-all-agents'); }
         function confirmShutdown() {
             if (confirm('Shut down? This stops all agents and the mindserver.')) socket.emit('shutdown');
         }
@@ -1228,6 +1541,13 @@
         // runs a command the same way the Commands panel does. what it reports shows as the agent's last message
         function sendCommand(n, name, params = {}) {
             socket.emit('run-command', n, { name, params, from: username() });
+        }
+        // The hand: the agent is quieted first, which also drops a reply it is still waiting for (the command in that
+        // reply would otherwise take over a moment later), and then stays where it is, whatever happens, without end.
+        // Speaking to it lets it act again.
+        function stayAgent(n) {
+            sendCommand(n, 'stfu');
+            sendCommand(n, 'stay', { seconds: -1, strict: true });
         }
         function sendFromInput(n) {
             const input = agentEl(n, 'input');
@@ -1383,10 +1703,10 @@
         }
 
         // builds one field per setting. values: current values, or the defaults
-        function buildForm(form, values, prefix, onChange) {
+        function buildForm(form, values, prefix, onChange, skip = null) {
             form.innerHTML = '';
             for (const [key, cfg] of Object.entries(settingsSpec)) {
-                if (key === 'profile') continue;
+                if (key === 'profile' || skip?.has(key)) continue;
                 const value = values?.[key] ?? cfg.default;
                 const row = document.createElement('div');
                 row.className = 'setting';
@@ -1434,43 +1754,131 @@
             return out;
         }
 
-        // new agent
+        // new agent: the few things that matter up top, the rest under Advanced with the prompts last.
+        // a profile file fills the form in, and what it holds that the form does not show (examples, modes) is kept
         const createDialog = byId('createDialog');
-        let profileData = null;
-        function openCreateDialog() {
-            buildForm(byId('createForm'), null, 'create-');
-            createDialog.showModal();
-        }
-        byId('uploadProfileBtn').addEventListener('click', () => byId('profileFileInput').click());
+        const CREATE_MAIN = new Set(['host', 'port', 'base_profile', 'allow_vision', 'allow_insecure_coding']);
+        const createFields = () => PROFILE_FIELDS.filter(f => f.key !== 'name');
+        let createProfile = {};
+        let createDefaults = {};
         function setCreateStatus(text, error = false) {
             const el = byId('createStatus');
             el.textContent = text;
             el.classList.toggle('error', error);
         }
+        function onCreateInput() {
+            for (const p of PROFILE_PROMPTS) {
+                const custom = byId('new-' + p.key).value !== asText(createDefaults[p.key]);
+                byId(`new-${p.key}-state`).textContent = custom ? 'custom' : 'default';
+                byId(`new-${p.key}-reset`).hidden = !custom;
+            }
+            const name = byId('new-name').value.trim();
+            const model = byId('new-model').value.trim() || createDefaults.model;
+            byId('createBtn').disabled = !name || !model;
+            byId('createBtn').title = !name ? 'Needs a name' : !model ? 'Needs a model' : '';
+        }
+        function resetCreatePrompt(key) {
+            byId('new-' + key).value = asText(createDefaults[key]);
+            onCreateInput();
+        }
+        // the defaults of the base profile: shown where a field is empty, and as each prompt that was not changed
+        async function loadCreateDefaults() {
+            const res = await new Promise(resolve => socket.emit('get-profile-defaults', byId('create-base_profile').value, resolve));
+            const before = createDefaults;
+            createDefaults = res?.defaults || {};
+            for (const f of createFields()) byId('new-' + f.key).placeholder = asText(createDefaults[f.key]);
+            if (!createDefaults.model) byId('new-model').placeholder = 'claude-code/opus';
+            for (const p of PROFILE_PROMPTS) {
+                const input = byId('new-' + p.key);
+                if (input.value === '' || input.value === asText(before[p.key])) input.value = asText(createProfile[p.key] ?? createDefaults[p.key]);
+            }
+            onCreateInput();
+        }
+        function fillCreateProfile(profile) {
+            createProfile = profile;
+            byId('new-name').value = asText(profile.name);
+            for (const f of createFields()) byId('new-' + f.key).value = asText(profile[f.key]);
+            for (const p of PROFILE_PROMPTS) byId('new-' + p.key).value = asText(profile[p.key] ?? createDefaults[p.key]);
+            onCreateInput();
+        }
+        function readCreateProfile() {
+            const profile = JSON.parse(JSON.stringify(createProfile));
+            profile.name = byId('new-name').value.trim();
+            for (const f of createFields()) {
+                const text = byId('new-' + f.key).value.trim();
+                if (text === '') { delete profile[f.key]; continue; }
+                if (f.type === 'number') profile[f.key] = Number(text);
+                else if (text.startsWith('{')) { try { profile[f.key] = JSON.parse(text); } catch { profile[f.key] = text; } }
+                else profile[f.key] = text;
+            }
+            for (const p of PROFILE_PROMPTS) {
+                const value = byId('new-' + p.key).value;
+                if (value === asText(createDefaults[p.key])) delete profile[p.key];
+                else profile[p.key] = value;
+            }
+            return profile;
+        }
+        async function openCreateDialog() {
+            createProfile = {};
+            createDefaults = {};
+            // a new agent joins the server the first agent here is on, unless told otherwise
+            const like = currentAgents[0];
+            const like_settings = like ? await fetchAgentSettings(like.name) : null;
+            const world = like ? { host: like.host ?? like_settings?.host, port: like.port ?? like_settings?.port,
+                auth: like_settings?.auth, minecraft_version: like_settings?.minecraft_version } : {};
+            const value = (key) => world[key] ?? settingsSpec[key].default;
+            byId('new-name').value = '';
+            byId('new-model').value = '';
+            byId('create-host').value = value('host');
+            byId('create-port').value = value('port');
+            const base = byId('create-base_profile');
+            base.innerHTML = '';
+            for (const option of settingsSpec.base_profile.options) base.add(new Option(option, option, false, option === settingsSpec.base_profile.default));
+            byId('create-allow_vision').checked = settingsSpec.allow_vision.default === true;
+            byId('create-allow_insecure_coding').checked = settingsSpec.allow_insecure_coding.default === true;
+            buildForm(byId('createForm'), world, 'create-', null, CREATE_MAIN);
+            byId('createProfileFields').innerHTML = createFields().filter(f => f.key !== 'model').map(f => {
+                const id = 'new-' + f.key;
+                return `<div class="setting"><label for="${id}" title="${esc(f.description)}">${esc(f.key)}</label>` +
+                    `<input type="${f.type === 'number' ? 'number' : 'text'}" id="${id}" title="${esc(f.description)}" spellcheck="false" autocomplete="off"></div>`;
+            }).join('');
+            byId('createPrompts').innerHTML = PROFILE_PROMPTS.map(p => {
+                const id = 'new-' + p.key;
+                return `<div class="prompt">
+                    <div class="prompt-head"><label for="${id}" title="${esc(p.description)}">${esc(p.key)}</label><span class="state" id="${id}-state"></span>
+                        <button type="button" class="quiet" id="${id}-reset" onclick='resetCreatePrompt(${esc(JSON.stringify(p.key))})'>Use default</button></div>
+                    <textarea id="${id}" spellcheck="false" title="${esc(p.description)}"></textarea>
+                </div>`;
+            }).join('');
+            for (const el of createDialog.querySelectorAll('#new-name, #new-model, #createProfileFields input, #createPrompts textarea')) el.oninput = onCreateInput;
+            base.onchange = loadCreateDefaults;
+            byId('createAdvanced').open = false;
+            setCreateStatus('');
+            await loadCreateDefaults();
+            createDialog.showModal();
+            byId('new-name').focus();
+        }
+        byId('uploadProfileBtn').addEventListener('click', () => byId('profileFileInput').click());
         byId('profileFileInput').addEventListener('change', e => {
             const file = e.target.files[0];
             if (!file) return;
             const reader = new FileReader();
             reader.onload = ev => {
                 try {
-                    profileData = JSON.parse(ev.target.result);
-                    setCreateStatus(`Profile: ${profileData.name || file.name}`);
+                    const profile = JSON.parse(ev.target.result);
+                    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) throw new Error('not an object');
+                    fillCreateProfile(profile);
+                    setCreateStatus(`From ${file.name}`);
                 } catch (err) {
-                    profileData = null;
                     setCreateStatus('Invalid profile JSON: ' + err.message, true);
                 }
-                byId('createBtn').disabled = !profileData;
             };
             reader.readAsText(file);
             e.target.value = '';
         });
         byId('createBtn').addEventListener('click', () => {
-            if (!profileData) return;
-            socket.emit('create-agent', { profile: profileData, ...readForm('create-') }, res => {
+            socket.emit('create-agent', { profile: readCreateProfile(), ...readForm('create-') }, res => {
                 if (!res.success) return setCreateStatus(res.error || 'Could not create the agent', true);
-                profileData = null;
-                byId('createBtn').disabled = true;
-                setCreateStatus('No profile');
                 createDialog.close();
             });
         });
