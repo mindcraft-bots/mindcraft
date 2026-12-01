@@ -1,8 +1,14 @@
 diff --git a/node_modules/prismarine-viewer/viewer/lib/entities.js b/node_modules/prismarine-viewer/viewer/lib/entities.js
-index 459e3f3..65474e5 100644
+index 459e3f3..3d10772 100644
 --- a/node_modules/prismarine-viewer/viewer/lib/entities.js
 +++ b/node_modules/prismarine-viewer/viewer/lib/entities.js
-@@ -37,6 +37,9 @@ function getEntityMesh (entity, scene) {
+@@ -33,10 +33,14 @@ function getEntityMesh (entity, scene) {
+       }
+       return e.mesh
+     } catch (err) {
+-      console.log(err)
++      // a model that can not be built is drawn as a box below. Printing the error filled the console: one for
++      // every such entity that came into view
      }
    }
  
@@ -13,10 +19,20 @@ index 459e3f3..65474e5 100644
    geometry.translate(0, entity.height / 2, 0)
    const material = new THREE.MeshBasicMaterial({ color: 0xff00ff })
 diff --git a/node_modules/prismarine-viewer/viewer/lib/entity/Entity.js b/node_modules/prismarine-viewer/viewer/lib/entity/Entity.js
-index 8945452..926f404 100644
+index 8945452..b9691e1 100644
 --- a/node_modules/prismarine-viewer/viewer/lib/entity/Entity.js
 +++ b/node_modules/prismarine-viewer/viewer/lib/entity/Entity.js
-@@ -195,6 +195,7 @@ function getMesh (texture, jsonModel) {
+@@ -168,7 +168,8 @@ function getMesh (texture, jsonModel) {
+ 
+   const rootBones = []
+   for (const jsonBone of jsonModel.bones) {
+-    if (jsonBone.parent) bones[jsonBone.parent].add(bones[jsonBone.name])
++    // some models (piglins, pillagers, witches, vexes) name a parent bone they do not have: such a bone is a root
++    if (jsonBone.parent && bones[jsonBone.parent]) bones[jsonBone.parent].add(bones[jsonBone.name])
+     else rootBones.push(bones[jsonBone.name])
+   }
+ 
+@@ -195,6 +196,7 @@ function getMesh (texture, jsonModel) {
      texture.wrapS = THREE.RepeatWrapping
      texture.wrapT = THREE.RepeatWrapping
      material.map = texture
@@ -24,7 +40,7 @@ index 8945452..926f404 100644
    })
  
    return mesh
-@@ -203,7 +204,7 @@ function getMesh (texture, jsonModel) {
+@@ -203,7 +205,7 @@ function getMesh (texture, jsonModel) {
  class Entity {
    constructor (version, type, scene) {
      const e = entities[type]
@@ -55,6 +71,19 @@ index 9f8938e..7517058 100644
      }
  
      const minx = element.from[0]
+diff --git a/node_modules/prismarine-viewer/viewer/lib/utils.js b/node_modules/prismarine-viewer/viewer/lib/utils.js
+index 382c057..bbd9664 100644
+--- a/node_modules/prismarine-viewer/viewer/lib/utils.js
++++ b/node_modules/prismarine-viewer/viewer/lib/utils.js
+@@ -22,7 +22,7 @@ function loadTexture (texture, cb) {
+     loadImage(path.resolve(__dirname, '../../public/' + texture)).then(image => {
+       textureCache[texture] = new THREE.CanvasTexture(image)
+       cb(textureCache[texture])
+-    })
++    }).catch(() => {}) // a texture that is not there leaves the model untextured, without an unhandled rejection
+   }
+ }
+ 
 diff --git a/node_modules/prismarine-viewer/viewer/lib/viewer.js b/node_modules/prismarine-viewer/viewer/lib/viewer.js
 index db02d90..b2a4c53 100644
 --- a/node_modules/prismarine-viewer/viewer/lib/viewer.js
