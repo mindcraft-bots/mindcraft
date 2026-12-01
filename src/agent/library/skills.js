@@ -4448,10 +4448,16 @@ export async function moveAwayFromEntity(bot, entity, distance=16) {
      * @param {number} distance, the distance to move away.
      * @returns {Promise<boolean>} true if the bot moved away, false otherwise.
      **/
-    let goal = new pf.goals.GoalFollow(entity, distance);
-    let inverted_goal = new pf.goals.GoalInvert(goal);
+    // Measured from where the entity is to the middle of a cell, not from the cell the entity's feet are in:
+    // on a dirt path, farmland or a slab the feet are in the block's own cell and the search starts one above
+    // it, so an inverted GoalFollow counted the bot as already away, and it never moved.
+    const goal = new pf.goals.Goal();
+    const apart = (node) => Math.hypot(node.x + 0.5 - entity.position.x, node.z + 0.5 - entity.position.z);
+    goal.isEnd = (node) => apart(node) > distance || Math.abs(node.y - entity.position.y) > distance + 1;
+    goal.heuristic = (node) => Math.max(0, distance - apart(node));
+    goal.hasChanged = () => false;
     bot.pathfinder.setMovements(new pf.Movements(bot));
-    await bot.pathfinder.goto(inverted_goal);
+    await bot.pathfinder.goto(goal);
     return true;
 }
 
