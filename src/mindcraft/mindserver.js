@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import * as mindcraft from './mindcraft.js';
 import { readFileSync } from 'fs';
 import { profileDefaults } from '../utils/profiles.js';
+import { startFirehose, logEvent, firehosePage } from './firehose.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Mindserver is:
@@ -58,6 +59,7 @@ export function createMindServer(host_public = false, port = 8080) {
     const app = express();
     server = http.createServer(app);
     io = new Server(server);
+    startFirehose(port);
 
     // Serve static files
     const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -395,6 +397,14 @@ export function createMindServer(host_public = false, port = 8080) {
 
         socket.on('bot-output', (agentName, message) => {
             io.emit('bot-output', agentName, message);
+            // and into the firehose: the log of all that the agents say, which its page follows as it grows
+            io.emit('firehose', logEvent(agentName, message));
+        });
+
+        // a page of the firehose, going back from an event: see firehosePage
+        socket.on('get-firehose', (options, callback) => {
+            try { callback?.(firehosePage(options ?? {})); }
+            catch (err) { callback?.({ error: err.message }); }
         });
 
         socket.on('listen-to-agents', () => {
