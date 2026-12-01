@@ -35,13 +35,12 @@ export const queryList = [
             // light properties are bugged, they are not accurate
 
 
-            if (bot.time.timeOfDay < 6000) {
-                res += '\n- Time: Morning';
-            } else if (bot.time.timeOfDay < 12000) {
-                res += '\n- Time: Afternoon';
-            } else {
-                res += '\n- Time: Night';
-            }
+            // the clock, where tick 0 of the day is 6:00 am, and the part of the day after it
+            const ticks = bot.time.timeOfDay;
+            const minutes = Math.floor(((ticks + 6000) % 24000) * 0.06);
+            const hour = Math.floor(minutes / 60);
+            const clock = `${hour % 12 || 12}:${String(minutes % 60).padStart(2, '0')} ${hour < 12 ? 'am' : 'pm'}`;
+            res += `\n- Time: ${clock} (${ticks < 6000 ? 'Morning' : ticks < 12000 ? 'Afternoon' : 'Night'})`;
 
             // get the bot's current action
             let action = agent.actions.currentActionLabel;
