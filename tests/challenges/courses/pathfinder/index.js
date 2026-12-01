@@ -1003,7 +1003,9 @@ export const courses = [
             // on. The long way is level: round the end of each ridge
             field(33, 0, 48, 14, 0);
             /** A bed of farmland raised by this many blocks, with its crop on top. Farmland under a block turns to dirt, so it stands on dirt. */
+            const raised = new Set();
             const bed = (x, z, high) => {
+                raised.add(`${x},${z}`);
                 b.fill(x, 0, z, x, high - 1, z, 'dirt');
                 b.set(x, high, z, 'farmland[moisture=7]');
                 b.set(x, high + 1, z, CROPS[(x + z) % CROPS.length]);
@@ -1018,7 +1020,7 @@ export const courses = [
             const level_way = (x, z) => (z >= 11 && x <= 39) || (x >= 38 && x <= 39) || (z <= 3 && x >= 38 && x <= 44) || (x >= 43 && x <= 44) || (z >= 10 && x >= 43) || x >= 47;
             for (let i = 0; i < 10; i++) {
                 const x = rng.int(33, 46), z = rng.int(0, 14);
-                if (!level_way(x, z)) bed(x, z, 1);
+                if (!level_way(x, z) && !raised.has(`${x},${z}`)) bed(x, z, 1); // never over a bed that is there: its crop would be left standing on a crop
             }
 
             // things a farm has standing in it, off the ways. The composters are a trap that was found by accident and
