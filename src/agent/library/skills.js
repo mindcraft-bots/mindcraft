@@ -3393,11 +3393,17 @@ export async function goToGoal(bot, goal) {
     nonDestructiveMovements.digCost = 10;
 
     const destructiveMovements = new pf.Movements(bot);
+    // the blocks a search wanted to dig and could not, for want of a tool, and how often: said when no path is found
+    const no_tool = new Map();
 
     // don't plan to dig through blocks the bot has no tool to harvest, it would only stop in front of them
     if (bot.game.gameMode !== 'creative') {
         const held_types = bot.inventory.items().map(item => item.type);
-        const canHarvest = (block) => !block.harvestTools || held_types.some(type => block.harvestTools[type]);
+        const canHarvest = (block) => {
+            if (!block.harvestTools || held_types.some(type => block.harvestTools[type])) return true;
+            no_tool.set(block.name, (no_tool.get(block.name) ?? 0) + 1);
+            return false;
+        };
         for (const movements of [nonDestructiveMovements, destructiveMovements]) {
             const safeToBreak = movements.safeToBreak.bind(movements);
             movements.safeToBreak = (block, ...rest) => safeToBreak(block, ...rest) && canHarvest(block);
@@ -3447,7 +3453,9 @@ export async function goToGoal(bot, goal) {
         log(bot, `Found destructive path.`);
     }
     else {
-        log(bot, `Path not found, but attempting to navigate anyway using destructive movements.`);
+        const blocked = [...no_tool].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([name]) => name);
+        log(bot, `Path not found, but attempting to navigate anyway using destructive movements.` +
+            (blocked.length ? ` You have no tool that can mine ${blocked.join(', ')}, so no path digs through ${blocked.length > 1 ? 'them' : 'it'}.` : ''));
     }
 
     const doorCheckInterval = startDoorInterval(bot);
@@ -3939,6 +3947,7 @@ async function digDownToward(bot, x, y, z, stop_above = 3) {
     const sides = [new Vec3(0, 1, 0), new Vec3(0, -1, 0), new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)];
     const horizSides = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)];
     // may this cell be opened: nothing liquid against it, and a block the bot's tools can take in reasonable time
+    const no_tool = new Set(); // what this step could not open for want of a tool
     const canOpen = (position) => {
         const block = bot.blockAt(position);
         if (!block || isLiquid(block)) return false;
@@ -3946,7 +3955,9 @@ async function digDownToward(bot, x, y, z, stop_above = 3) {
         if (block.boundingBox !== 'block') return true;
         if (!block.diggable || block.hardness < 0 || block.hardness > 10) return false; // bedrock, obsidian in the way
         const types = held_types();
-        return !block.harvestTools || types.some(type => block.harvestTools[type]);
+        if (!block.harvestTools || types.some(type => block.harvestTools[type])) return true;
+        no_tool.add(block.name);
+        return false;
     };
     // what is under a cell: how far a bot standing in it would fall, or -1 when that is not onto safe ground
     const dropUnder = (position, max_drop) => {
@@ -4039,6 +4050,7 @@ async function digDownToward(bot, x, y, z, stop_above = 3) {
     while (!bot.interrupt_code) {
         const feet = bot.entity.position.floored();
         if (feet.y <= y + stop_above) break;
+        no_tool.clear();
         if (isLiquid(bot.blockAt(feet)) || isLiquid(bot.blockAt(feet.offset(0, 1, 0)))) {
             // in cave water or a flooded shaft, a shaft can not be dug. get out of the water first:
             // surface -> dry ground -> bank -> dig a dry alcove above the water surface
@@ -4102,6 +4114,7 @@ async function digDownToward(bot, x, y, z, stop_above = 3) {
         // not here: one block over, preferring a column that can go down right away, avoiding wet roofs and visited cells
         if (sidesteps >= 24) {
             reason = 'no safe way further down was found from here';
+            if (no_tool.size) reason += `, and you have no tool that can mine ${[...no_tool].join(', ')}`;
             break;
         }
         const scoreDir = (dir) => {
@@ -4128,7 +4141,7 @@ async function digDownToward(bot, x, y, z, stop_above = 3) {
             if (bot.interrupt_code) break;
         }
         if (!moved) {
-            reason = 'lava, water or a drop is on every side';
+            reason = no_tool.size ? `you have no tool that can mine ${[...no_tool].join(', ')}` : 'lava, water or a drop is on every side';
             break;
         }
         sidesteps = bot.entity.position.y < feet.y ? 0 : sidesteps + 1;

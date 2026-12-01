@@ -357,6 +357,18 @@ export const tests = [
         }
     },
     {
+        name: 'goToPosition says which blocks it has no tool to dig through, in survival',
+        run: async ({ bot, at, command, teleport, expectBlock, gamemode }) => {
+            const a = at(8, 0, 8);
+            await command(`/fill ${a.x} ${a.y} ${a.z} ${a.x + 2} ${a.y + 3} ${a.z + 2} stone hollow`);
+            await expectBlock(8, 0, 8, 'stone');
+            await teleport(2, 0, 2);
+            await gamemode('survival');
+            assert.equal(await skills.goToPosition(bot, a.x + 1, a.y + 1, a.z + 1, 0), false, bot.output);
+            assert.match(bot.output, /no tool that can mine stone/);
+        }
+    },
+    {
         name: 'goToPosition stops the bot when it gives up, in survival',
         run: async ({ bot, at, command, teleport, expectBlock, gamemode }) => {
             // the pathfinder walks the best path it found even when it can't get all the way,
