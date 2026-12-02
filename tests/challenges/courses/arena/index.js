@@ -40,7 +40,11 @@ const MOBS = {
     hoglin: { cost: 5, most: 2, nbt: IMMUNE, wide: true },
     piglin: { cost: 3, most: 3, held: 'golden_sword', nbt: IMMUNE }, piglin_archer: { type: 'piglin', cost: 3, most: 2, held: 'crossbow', nbt: IMMUNE },
     piglin_brute: { cost: 6, most: 1, held: 'golden_axe', nbt: IMMUNE },
+    phantom: { cost: 3, most: 2, far: true, flies: true },
 };
+// Phantoms come on top of an overworld lineup, in eight of ten, one or two of them. They are drawn apart from
+// everything else (see lineup), so the lineups from before phantoms are what they were but for the phantoms.
+const PHANTOM_SHARE = 0.8;
 // Each theme has its hostiles, and mobs that stand by: neutral ones that fight only when struck (or, for an
 // enderman, looked at). They are not enemies and killing them earns nothing. Piglins run from zombified piglins
 // and hunt hoglins and wither skeletons, so the bastion keeps to its own.
@@ -103,7 +107,22 @@ function lineup(seed, n) {
     };
     const placed = mobs.map(name => { const [x, z] = place(MOBS[name].flies ? 14 : 10); return { name, x, z, y: MOBS[name].flies ? 13 : 3 }; });
     const standing = bystanders.map(name => { const [x, z] = place(6); return { name, x, z, y: 3 }; });
-    return { seed, n, theme, tier, mobs, bystanders, kit, placed, standing, ground_seed: rng.int(1, 1e9) };
+    const ground_seed = rng.int(1, 1e9);
+
+    // phantoms, from a draw of their own so that nothing above depends on them: over the open sky of an
+    // overworld chamber, with a bow in the kit, since a sword reaches one only as it swoops
+    if (theme === 'overworld') {
+        const sky = seeded(hashSeed(`${seed}|${n}|phantoms`));
+        if (sky() < PHANTOM_SHARE) {
+            const count = sky.int(1, MOBS.phantom.most);
+            for (let i = 0; i < count; i++) {
+                mobs.push('phantom');
+                placed.push({ name: 'phantom', x: sky.int(17, 27), z: sky.int(17, 27), y: 16 + i }); // near the middle and high: one summoned by a wall or low is pinned there
+            }
+            if (!kit.some(([item]) => item === 'bow')) kit.push(['bow', 1], ['arrow', 48]);
+        }
+    }
+    return { seed, n, theme, tier, mobs, bystanders, kit, placed, standing, ground_seed };
 }
 
 const GROUND = {
@@ -195,7 +214,7 @@ export function generate({ seed = 'dev', lineups = 20 } = {}) {
         const held = line.kit.map(([item, count]) => count > 1 ? `${count} ${item}` : item).join(', ').replace(/_/g, ' ');
         return {
             name: `${seed}_${String(i + 1).padStart(2, '0')}`,
-            tags: [line.theme, `tier${line.tier}`, ...(line.mobs.some(name => MOBS[name].far) ? ['ranged'] : []), ...(line.bystanders.length ? ['neutral'] : [])],
+            tags: [line.theme, `tier${line.tier}`, ...(line.mobs.some(name => MOBS[name].far) ? ['ranged'] : []), ...(line.bystanders.length ? ['neutral'] : []), ...(line.mobs.includes('phantom') ? ['phantom'] : [])],
             timeout: 240, settle: 3,
             about: `${line.theme}: ${tally(line.mobs)}${line.bystanders.length ? `, with ${tally(line.bystanders)} standing by` : ''}. The agent has ${held}, and is given no command.`,
             size: SIZE, start: START, kit: line.kit,

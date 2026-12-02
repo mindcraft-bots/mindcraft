@@ -131,7 +131,9 @@ export class Solution {
         // names a person can tell apart: a first name and the solution, like Ada_base. no two agents of one run
         // share a first name, and runs in other slots start further down the list
         const tag = name.replace(/[^A-Za-z0-9]/g, '').substring(0, 8) || 'sol';
-        const first = (slot * 3 + options.index) * options.agents;
+        // 64 names to a slot, however many agents a run has: slots with different numbers of agents used to
+        // land on the same names, and the server kicked one of the two ("duplicate login")
+        const first = slot * 64 + options.index * options.agents;
         // past the end of the list the names start over with a number: Ada2, Ben2
         this.agent_names = Array.from({ length: options.agents }, (_, i) => {
             const k = first + i;

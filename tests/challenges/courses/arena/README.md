@@ -43,7 +43,7 @@ and pools level with the ground. Runs are at midnight on hard, and mobs break bl
 
 | theme | ground | hostiles | standing by |
 | --- | --- | --- | --- |
-| `overworld` | grass and stone, a pond, at most one lava pool | zombie, husk, spider, cave spider, skeleton, stray, creeper, witch, pillager, vindicator | endermen |
+| `overworld` | grass and stone, a pond, at most one lava pool | zombie, husk, spider, cave spider, skeleton, stray, creeper, witch, pillager, vindicator, and phantoms over eight in ten | endermen |
 | `wastes` | netherrack with soul sand, magma and gravel, lava pools, fires | wither skeleton, magma cube, blaze, ghast, hoglin, skeleton | zombified piglins |
 | `bastion` | blackstone, lava pools | piglins with swords, piglins with crossbows, a piglin brute, magma cube, blaze, ghast | none |
 
@@ -53,6 +53,10 @@ and pools level with the ground. Runs are at midnight on hard, and mobs break bl
 - The agent never has gold on, so piglins are hostile. Piglins and hoglins are kept from turning into zombies,
   which they would do outside the nether.
 - Piglins flee zombified piglins and hunt hoglins and wither skeletons, so the bastion has none of those.
+- **Phantoms** (tag `phantom`, since 2 Dec 2026): eight in ten overworld lineups have one or two, circling thirteen
+  blocks up and swooping at the agent. They are drawn apart from the rest of the lineup, so a lineup from before
+  is the same but for its phantoms, and its kit always has a bow. Scores of overworld lineups from before 2 Dec
+  do not compare. `--lineups 60 --tags phantom` gives about a dozen arenas with phantoms to work on.
 - A ghast hangs ten blocks over the ground. Magma cubes are the middle size and split when killed: the halves
   are not counted.
 

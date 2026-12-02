@@ -91,6 +91,7 @@ function goalText(course, cell) {
     const goal = course.goal;
     if (goal.reach) return `Reach the gold block at ${cell.abs(goal.reach).join(' ')}`;
     if (goal.block) return `Put ${goal.block.is} on the emerald block`;
+    if (goal.entities) return `Have ${goal.entities.count} ${goal.entities.type} in the course`;
     if (goal.item) return `Collect ${goal.count} ${goal.item}`;
     if (goal.survive) return `Stay alive for ${goal.survive} seconds`;
     if (goal.kill) return 'Kill every monster';
@@ -139,6 +140,9 @@ export async function runJob(job) {
     // set up: park the agent, rebuild the course, and reset the agent to a known state
     solution.command(agent, 'stop');
     await park(rcon, agent, cell);
+    // the last course's kit goes now, not after the mobs are built: a bot still holding the last course's sword
+    // went out at the new course's mobs from where it was parked, and was then given this course's kit mid-fight
+    await rcon.run(`clear ${agent}`);
     // a person reads the goal while the course is built
     if (human) await solution.show(agent, course.name, goalText(course, cell), 8);
     const failures = await cell.build(course);
@@ -194,7 +198,9 @@ export async function runJob(job) {
     const built = (type, tag) => job.template.entities.filter(e => e.entity === type && e.nbt.includes(tag)).length;
     if (goal.credit) for (const type of [...target_types, ...neutral_types]) await rcon.run(`scoreboard players set ${agent} ${await killObjective(rcon, type)} 0`);
     const nextCommand = async () => {
-        if (goal.command) return goal.command;
+        // a course's own command, or a function of the cell for one that names a place: (cell) => ({name, params}),
+        // with cell.abs([x, y, z]) for a place in the course
+        if (goal.command) return typeof goal.command === 'function' ? goal.command(cell) : goal.command;
         if (goal.survive || goal.unprompted) return null;
         if (goal.kill) {
             // the attack command only looks close by. an enemy further off is walked toward first, as a model would do
@@ -206,14 +212,26 @@ export async function runJob(job) {
         }
         return { name: 'goTo', params: { target: { block_loc: goal_pos.slice(0, 3) }, closeness: Math.max(0.5, radius - 1) } };
     };
-    // goal.block: a source of a liquid in one of these cells, as a bucket emptied on the marker leaves it
+    // goal.block: { is, at: [cells], state, every }. A block of that name in one of these cells, or with every in
+    // all of them. Without a state it is a source of a liquid ([level=0]), as a bucket emptied on the marker leaves
+    // it: state '' takes the block in any state, and '[age=7]' or a state written into `is` asks for that one.
+    // goal.entities: { type, count }. That many of a kind in the course, or more: animals bred, say.
     const blockGoalMet = async () => {
-        for (const at of goal.block?.at ?? []) {
-            const reply = await rcon.run(`execute if block ${cell.abs(at).join(' ')} minecraft:${goal.block.is}[level=0]`);
-            if (!/failed/i.test(reply)) return true;
+        if (goal.entities) {
+            const [x, y, z] = cell.abs([-1, -1, -1]);
+            const reply = await rcon.run(`execute if entity @e[type=${goal.entities.type},x=${x},y=${y},z=${z},dx=${course.size[0] + 2},dy=${course.size[1] + 2},dz=${course.size[2] + 2}]`);
+            if (Number(reply.match(/count: (\d+)/i)?.[1] ?? 0) < goal.entities.count) return false;
+            if (!goal.block) return true;
         }
-        return false;
+        const state = goal.block.is.includes('[') ? '' : goal.block.state ?? '[level=0]';
+        let met = 0;
+        for (const at of goal.block.at ?? []) {
+            const reply = await rcon.run(`execute if block ${cell.abs(at).join(' ')} minecraft:${goal.block.is}${state}`);
+            if (!/failed/i.test(reply)) { if (!goal.block.every) return true; met++; }
+        }
+        return !!goal.block.every && met > 0 && met === goal.block.at.length;
     };
+    const placed_goal = goal.block || goal.entities;
     let closest = goal_pos ? distance(start_pos, goal_pos) : null;
     result.start_distance = closest === null ? null : round1(closest);
 
@@ -270,11 +288,11 @@ export async function runJob(job) {
         if (goal.item && polls % 4 === 0 && await itemCount(rcon, agent, goal.item) >= goal.count) {
             result.success = true; result.time = elapsed; break;
         }
-        if (goal.block && polls % 2 === 0 && await blockGoalMet()) { result.success = true; result.time = elapsed; break; }
+        if (placed_goal && polls % 2 === 0 && await blockGoalMet()) { result.success = true; result.time = elapsed; break; }
         // goal.once: the command is given one time. When it ends the run is over, passed or not
         if (goal.once && !running && result.attempts >= 1) {
             await sleep(1000); // what it did has reached the server
-            if ((goal.block && await blockGoalMet()) || (goal.item && await itemCount(rcon, agent, goal.item) >= goal.count)) result.success = true;
+            if ((placed_goal && await blockGoalMet()) || (goal.item && await itemCount(rcon, agent, goal.item) >= goal.count)) result.success = true;
             result.time = elapsed;
             break;
         }

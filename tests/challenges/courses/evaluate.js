@@ -19,6 +19,9 @@
 //
 // Results go to results/<name>/: summary.md and combined.json for the whole evaluation, and a folder for each
 // suite with what run.js writes.
+//
+// The unit tests of each solution run first (a few seconds) and are in the table as passed/all: unit.json and
+// unit.<solution>.log in the results folder. A solution that fails one is not a solution to hand in.
 
 import { spawnSync } from 'child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
@@ -27,7 +30,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
-import { challenge_root, readOrigin } from '../lib/solution.js';
+import { challenge_root, readOrigin, solutionDir } from '../lib/solution.js';
 import { suiteNames, loadSuite } from '../lib/suite.js';
 
 const argv = yargs(hideBin(process.argv))
@@ -79,7 +82,29 @@ const listening = (port) => new Promise(resolve => {
     for (const event of ['error', 'timeout']) socket.on(event, () => { socket.destroy(); resolve(false); });
 });
 
+// The unit tests of every solution, on its own code: a solution carries its own copy of tests/unit (fork.js gives
+// it one). They are no part of the score: a solution that fails any is marked in the table, whatever it scored.
+function unitTests(solution) {
+    const dir = solutionDir(solution);
+    if (!existsSync(path.join(dir, 'tests', 'unit'))) return { missing: true };
+    const run = spawnSync(process.execPath, ['--test', 'tests/unit/*.test.js'], { cwd: dir, encoding: 'utf8', timeout: 600000 });
+    const output = (run.stdout ?? '') + (run.stderr ?? '');
+    const count = (word) => Number(output.match(new RegExp(`^. ${word} (\\d+)`, 'm'))?.[1] ?? NaN);
+    const failed = [...output.matchAll(/^\s*(?:✖|not ok \d+ -) (.+?)(?: \([\d.]+ms\))?$/gm)].map(match => match[1]);
+    return { pass: count('pass'), fail: count('fail'), ok: run.status === 0, failed: [...new Set(failed)], output };
+}
+
 if (!argv.report) {
+    mkdirSync(out_dir, { recursive: true });
+    console.log('\n===== unit tests =====');
+    const unit = {};
+    for (const solution of solutions.filter(s => s !== 'human')) {
+        const { output, ...result } = unitTests(solution);
+        unit[solution] = result;
+        if (output !== undefined) writeFileSync(path.join(out_dir, `unit.${solution}.log`), output);
+        console.log(`${solution}: ${result.missing ? 'no tests/unit in the solution' : `${result.pass} passed, ${result.fail} failed${result.ok ? '' : '   <-- FAILING'}`}`);
+    }
+    writeFileSync(path.join(out_dir, 'unit.json'), JSON.stringify(unit, null, 1));
     // every server is checked before anything runs, so a long evaluation does not stop half way for a missing one
     for (const suite of suites) {
         for (const [what, port] of [['Minecraft', SERVERS[suite][0]], ['RCON', SERVERS[suite][1]]])
@@ -113,6 +138,8 @@ const exits = (suite, solution) => {
     const log = path.join(out_dir, suite, 'logs', `${solution}.log`);
     return existsSync(log) ? (readFileSync(log, 'utf8').match(/Agent process exited/g) ?? []).length : null;
 };
+const unit_file = path.join(out_dir, 'unit.json');
+const unit_of = existsSync(unit_file) ? JSON.parse(readFileSync(unit_file, 'utf8')) : {};
 const combined = order.map(solution => {
     const per_suite = {};
     for (const suite of suites) {
@@ -125,7 +152,7 @@ const combined = order.map(solution => {
     const scores = suites.map(suite => per_suite[suite]?.score ?? null);
     const origin = solution === 'human' ? null : readOrigin(solution);
     return {
-        solution, suites: per_suite,
+        solution, suites: per_suite, unit_tests: unit_of[solution] ?? null,
         // only a solution with results on every suite gets the one number, or it would not compare with the others
         score: scores.includes(null) ? null : mean(scores),
         parent: origin?.parent ?? null, repo_commit: origin?.repo_commit ?? null,
@@ -133,12 +160,13 @@ const combined = order.map(solution => {
 });
 combined.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
 
-const header = ['solution', 'score', ...suites.flatMap(suite => [`${suite} score`, `${suite} runs won`]), 'deaths', 'agent exits', 'forked from'];
+const header = ['solution', 'score', ...suites.flatMap(suite => [`${suite} score`, `${suite} runs won`]), 'deaths', 'agent exits', 'unit tests', 'forked from'];
 const body = combined.map(row => [
     row.solution, fmt(row.score),
     ...suites.flatMap(suite => { const s = row.suites[suite]; return s ? [fmt(s.score), `${s.successes}/${s.runs}`] : ['-', '-']; }),
     suites.reduce((sum, suite) => sum + (row.suites[suite]?.deaths ?? 0), 0),
     suites.reduce((sum, suite) => sum + (row.suites[suite]?.agent_exits ?? 0), 0),
+    !row.unit_tests ? '-' : row.unit_tests.missing ? 'none' : `${row.unit_tests.pass}/${row.unit_tests.pass + row.unit_tests.fail}${row.unit_tests.ok ? '' : ' FAILING'}`,
     row.parent ? `${row.parent}${row.repo_commit ? ` at ${row.repo_commit.substring(0, 7)}` : ''}` : '',
 ]);
 const widths = header.map((h, i) => Math.max(h.length, ...body.map(row => String(row[i]).length)));
@@ -149,6 +177,8 @@ const summary = [
     `Score is the mean of the suite scores (${suites.join(', ')}), each suite counting the same. A suite's score is the mean score of its runs, 0 to 100.`,
     `${argv.report ? 'Read from finished runs' : `Runs of each course: ${suites.map(suite => `${suite} ${repeatsOf(suite)}`).join(', ')}`}. Each suite's own summary, with every course and failed run, is in its folder here.`, '',
     table, '',
+    ...combined.filter(row => row.unit_tests && !row.unit_tests.missing && !row.unit_tests.ok).map(row => `${row.solution} fails unit tests: ${row.unit_tests.failed.join('; ') || `see unit.${row.solution}.log`}`),
+    ...(combined.some(row => row.unit_tests?.missing) ? [`No tests/unit in: ${combined.filter(row => row.unit_tests?.missing).map(row => row.solution).join(', ')}. Copy the repository's tests/unit, tests/agent and tests/talk.js into the solution.`] : []), '',
 ].join('\n');
 mkdirSync(out_dir, { recursive: true });
 writeFileSync(path.join(out_dir, 'summary.md'), summary);

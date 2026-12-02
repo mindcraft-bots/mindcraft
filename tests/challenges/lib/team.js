@@ -56,7 +56,8 @@ export async function runTeam({ course, repeat, cell, entrants }) {
         for (const [what, how_many, slot] of role.kit)
             await rcon.run(slot ? `item replace entity ${role.agent} ${slot} with ${what} ${how_many}` : `give ${role.agent} ${what} ${how_many}`);
         await rcon.run(`spawnpoint ${role.agent} ${start[0]} ${start[1]} ${start[2]}`);
-        await teleport(rcon, role.agent, `${start[0] + 0.5} ${start[1]} ${start[2] + 0.5}`);
+        // with a facing, as a single agent's start has: without one the look is what the course before left
+        await teleport(rcon, role.agent, `${start[0] + 0.5} ${start[1]} ${start[2] + 0.5} -90 0`);
         await rcon.run(`effect give ${role.agent} minecraft:instant_health 1 20 true`);
         await rcon.run(`effect give ${role.agent} minecraft:saturation 1 20 true`);
     }

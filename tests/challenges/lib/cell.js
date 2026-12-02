@@ -120,6 +120,12 @@ export class Cell {
 
     async killEntities(size, type = '!player') {
         const [x, y, z] = this.abs([-this.margin, -4, -this.margin]);
+        if (type === '!player') {
+            // a killed slime or magma cube leaves its smaller ones, tags and all: made smallest first, it leaves none
+            const box = `x=${x},y=${y},z=${z},dx=${size[0] + 2 * this.margin},dy=${size[1] + 12},dz=${size[2] + 2 * this.margin}`;
+            for (const splitter of ['slime', 'magma_cube'])
+                await this.rcon.run(`execute as @e[type=${splitter},${box}] run data merge entity @s {Size:0}`);
+        }
         await this.rcon.run(`kill @e[type=${type},x=${x},y=${y},z=${z},dx=${size[0] + 2 * this.margin},dy=${size[1] + 12},dz=${size[2] + 2 * this.margin}]`);
     }
 

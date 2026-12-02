@@ -5,6 +5,7 @@
 // The copy gets the framework's source and its own copies of the packages a bot's body is made of, so those can
 // be edited too:
 //   solutions/<name>/src/                              the agent code (skills, modes, ...)
+//   solutions/<name>/tests/                            the unit and in-world tests, which then test this code
 //   solutions/<name>/node_modules/mineflayer-pathfinder  and -collectblock, -pvp, mineflayer itself and
 //                                                      prismarine-physics, with this repository's patches applied
 // Everything else is still loaded from the repository's node_modules: a package in the solution's node_modules
@@ -36,6 +37,12 @@ cpSync(path.join(source, 'src'), path.join(target, 'src'), { recursive: true, fi
 cpSync(path.join(source, 'profiles', 'defaults'), path.join(target, 'profiles', 'defaults'), { recursive: true });
 mkdirSync(path.join(target, 'bots'), { recursive: true });
 for (const file of ['execTemplate.js', 'lintTemplate.js']) cpSync(path.join(source, 'bots', file), path.join(target, 'bots', file));
+// the tests come along, so they test the solution's code and a solution that changes what a command takes changes
+// its test with it: evaluate.js runs the unit tests of every solution
+for (const tests of ['tests/unit', 'tests/agent', 'tests/talk.js']) {
+    const own = path.join(source, tests);
+    cpSync(existsSync(own) ? own : path.join(repo_root, tests), path.join(target, tests), { recursive: true });
+}
 for (const pkg of PACKAGES) {
     // a solution's own copy if it has one, else the repository's
     const own = path.join(source, 'node_modules', pkg);
