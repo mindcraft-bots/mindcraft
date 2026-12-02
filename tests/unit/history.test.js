@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync } from 'fs';
+import { rmSync, readFileSync } from 'fs';
 import { setSettings } from '../../src/agent/settings.js';
 import { History } from '../../src/agent/history.js';
 
@@ -50,4 +50,19 @@ test('an empty summary leaves the old memory alone', async () => {
     history.memory = 'what I knew before';
     await history.summarizeMemories([]);
     assert.equal(history.memory, 'what I knew before');
+});
+
+test('a turn is stored with the time it was added, and the model gets it without', async () => {
+    const history = historyWithSummary(100, { max_messages: 6 });
+    let summarized = null;
+    history.agent.prompter.promptMemSaving = async (turns) => { summarized = turns; return 'summary'; };
+    history.agent.self_prompter = { state: 0, isStopped: () => true };
+    const before = Date.now();
+    await history.add('someone', 'hello');
+    assert.ok(history.turns[0].time >= before);
+    assert.deepEqual(history.getHistory(), [{ role: 'user', content: 'someone: hello' }]);
+    for (let i = 0; i < 5; i++) await history.add(i % 2 ? 'someone' : name, 'turn ' + i);
+    assert.ok(summarized.length > 0 && summarized.every(turn => !('time' in turn)), 'the summary is asked for without times');
+    const stored = JSON.parse(readFileSync(history.full_history_fp, 'utf8'));
+    assert.ok(stored.length > 0 && stored.every(turn => Number.isFinite(turn.time)), 'and the file keeps them');
 });

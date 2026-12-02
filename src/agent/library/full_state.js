@@ -42,9 +42,13 @@ export function getFullState(agent) {
 
     // Richer activity than a bare "Idle": a bot counts as idle (no action executing) even while
     // chatting, deciding its next move, or stopped. Surface those so the dashboard is meaningful.
+    // thinking: a request to the model is out and its answer has not come. That can be while an action runs too
+    const thinking = agent.prompting > 0;
     let activity;
     if (!agent.isIdle()) {
         activity = { current: agent.actions.currentActionLabel || 'Acting', kind: 'acting' };
+    } else if (thinking) {
+        activity = { current: 'Thinking', kind: 'thinking' };
     } else if (agent.self_prompter.isStopped()) {
         activity = { current: 'Stopped', kind: 'stopped' };   // self-prompter OFF: won't act on its own
     } else if (agent.self_prompter.isActive()) {
@@ -69,6 +73,7 @@ export function getFullState(agent) {
         action: {
             current: activity.current,
             kind: activity.kind,
+            thinking,
             isIdle: agent.isIdle()
         },
         surroundings: {
