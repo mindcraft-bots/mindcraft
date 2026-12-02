@@ -20,7 +20,8 @@ export async function init(host_public=false, port=8080) {
 /**
  * Registers an agent and starts its process. options.load_memory and options.init_message take the place of the
  * settings' own for this start only, and are not kept in them: init_message null starts it without a prompt.
- * options.note is put in its recent behaviors log, which it reads with its next prompt.
+ * options.note is put in its recent behaviors log, which it reads with its next prompt. options.start false registers
+ * it without starting its process: it is on the page as a stopped agent, and starts when it is connected there.
  */
 export async function createAgent(settings, options = {}) {
     if (!settings.profile.name) {
@@ -35,6 +36,11 @@ export async function createAgent(settings, options = {}) {
     registerAgent(settings);
     let load_memory = options.load_memory ?? (settings.load_memory || false);
     let init_message = options.init_message !== undefined ? options.init_message : (settings.init_message || null);
+
+    if (options.start === false) {
+        agent_processes[agent_name] = new AgentProcess(agent_name, mindserver_port);
+        return { success: true, error: null };
+    }
 
     try {
         try {

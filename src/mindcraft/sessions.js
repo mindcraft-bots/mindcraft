@@ -6,6 +6,7 @@ import path from 'path';
 //   bots/                the working copy. Agents write here as they run, and it is what a load replaces
 //   sessions/<name>/     a save. Nothing writes here but a save of that name
 //     session.json       its name, when it was saved, the Minecraft world it was in, and every agent's settings
+//                        and whether it was connected
 //     bots/<agent>/      each agent's folder as it was: memory, histories, code, profile, program output
 //     firehose.jsonl     all the agents said
 //     conversations.json what they sent each other
@@ -29,6 +30,7 @@ const sessionDir = (name) => {
 };
 export const sessionExists = (name) => validName(name) && existsSync(path.join(sessionDir(name), 'session.json'));
 export const sessionFirehose = (name) => path.join(sessionDir(name), 'firehose.jsonl');
+export const sessionBots = (name) => path.join(sessionDir(name), 'bots');
 
 /**
  * Makes to the same as from, touching only what differs: a file is copied when its size or the time it was last
@@ -107,11 +109,12 @@ function writeJson(file, value) {
 
 /**
  * Saves a session, over the one of that name if there is one.
- *   agents         [{name, settings}]: every agent and the settings the MindServer holds for it
+ *   agents         [{name, settings, connected}]: every agent, the settings the MindServer holds for it, and
+ *                  whether it is connected, which is anything but false
  *   world          {host, port, minecraft_version, auth}: the Minecraft server the session is in
  *   conversations  the bot messages, as the MindServer keeps them
  *   firehose       {file, id}: the working firehose log, and the id of the log it is
- *   meta           anything else to keep in session.json
+ *   meta           anything else to keep in session.json, like {autosave}: whether the session saves itself
  * Returns the session as it is now in session.json.
  */
 export function saveSession({ name, agents = [], world = null, conversations = {}, firehose = null, meta = {} }) {
@@ -136,7 +139,7 @@ export function saveSession({ name, agents = [], world = null, conversations = {
         saved: Date.now(),
         world,
         firehose_id: firehose?.id ?? null,
-        agents: agents.map(agent => ({ name: agent.name, settings: agent.settings })),
+        agents: agents.map(agent => ({ name: agent.name, settings: agent.settings, connected: agent.connected !== false })),
     };
     writeJson(path.join(dir, 'session.json'), session);
     return session;

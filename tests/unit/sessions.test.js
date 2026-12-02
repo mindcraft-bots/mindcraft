@@ -188,6 +188,11 @@ test('the MindServer saves the agents it holds, with their settings as they are 
     const saved = await ask('save-session', { name: 'run' });
     assert.equal(saved.success, true, saved.error);
     assert.equal(status.name, 'run');
+    // a new session autosaves, until that is switched off for it, which it remembers
+    assert.equal(status.autosave, true);
+    assert.equal(sessions.readSession('run').autosave, true);
+    assert.equal((await ask('set-autosave', false)).autosave, false);
+    assert.equal(sessions.readSession('run').autosave, false);
     const session = sessions.readSession('run');
     assert.deepEqual(session.agents.map(agent => agent.name), ['dee', 'eli']);
     assert.equal(session.world.port, 25565, 'the world is the first agent\'s');
@@ -247,7 +252,7 @@ test('loading stops the agents there are and starts the saved ones from their sa
 
 test('loading as a new copy leaves the session it came from as it was', async () => {
     const before = read('sessions/run/session.json');
-    const loaded = await ask('load-session', { name: 'run' });
+    const loaded = await ask('load-session', { name: 'run', copy: true });
     assert.equal(loaded.success, true, loaded.error);
     assert.equal(loaded.name, 'run_2');
     assert.equal(status.name, 'run_2');
@@ -256,7 +261,7 @@ test('loading as a new copy leaves the session it came from as it was', async ()
     assert.match(read('sessions/run_2/bots/dee/memory.json'), /in the copy/);
     assert.match(read('sessions/run/bots/dee/memory.json'), /dee before/);
     assert.equal(read('sessions/run/session.json'), before);
-    assert.equal((await ask('load-session', { name: 'run' })).name, 'run_3');
+    assert.equal((await ask('load-session', { name: 'run', copy: true })).name, 'run_3');
 });
 
 test('an agent that does not start is reported, and the others are loaded', async () => {
@@ -293,6 +298,7 @@ test('ending a session saves it a last time if asked, and leaves the agents runn
 test('ending without a save writes nothing, and removing the bots leaves nothing running', async () => {
     assert.equal((await ask('save-session', { name: 'partly' })).success, false, 'a session that was ended is another session again: its name is taken');
     assert.equal((await ask('save-session', { name: 'ending' })).success, true);
+    assert.equal((await ask('set-autosave', false)).autosave, false, 'on for a new session, and off for this test');
     socket.emit('bot-output', 'dee', 'said in the session that ends');
     write('bots/dee/memory.json', JSON.stringify({ memory: 'dee, never saved' }));
     await sleep(50);
@@ -344,4 +350,116 @@ test('a saved session\'s firehose and conversations are read without loading it'
     // and nothing changed for what is running
     assert.equal(status.name, 'partly');
     assert.deepEqual(await ask('get-firehose', {}), before);
+});
+
+test('bot histories are read a page at a time, from the working folders or from a save', async () => {
+    const turn = (i, time) => ({ role: i % 2 ? 'assistant' : 'user', content: 'turn ' + i, ...(time ? { time } : {}) });
+    write('bots/dee/histories/one.json', '[]');
+    write('bots/dee/histories/12-1-2026_6-11-50PM.json', JSON.stringify([turn(0), turn(1), turn(2)]));
+    const early = new Date(Date.now() - 60000);
+    utimesSync('bots/dee/histories/12-1-2026_6-11-50PM.json', early, early);
+    write('bots/dee/histories/12-1-2026_7-00-00PM.json', JSON.stringify([turn(3, 1000), turn(4, 2000)]));
+    write('bots/dee/memory.json', JSON.stringify({ memory: 'dee', turns: [turn(5, 3000), turn(6, 4000)] }));
+
+    const all = await ask('get-bot-history', '', { bot: 'dee' });
+    assert.equal(all.error, undefined, all.error);
+    assert.equal(all.bots.find(bot => bot.name === 'dee').total, 7);
+    assert.deepEqual(all.turns.map(t => t.content), [0, 1, 2, 3, 4, 5, 6].map(i => 'turn ' + i), 'the files in the order written, then what is in context');
+    assert.deepEqual(all.turns.map(t => t.live), [false, false, false, false, false, true, true]);
+    assert.deepEqual(all.turns.map(t => t.time), [null, null, null, 1000, 2000, 3000, 4000]);
+    assert.equal(new Date(all.turns[0].opens).getHours(), 18, 'a file says when it was started');
+    assert.ok(all.turns[3].opens > all.turns[0].opens && all.turns[1].opens === undefined && all.turns[5].opens === undefined);
+    assert.equal(all.next, 0);
+
+    const last = await ask('get-bot-history', '', { bot: 'dee', limit: 3 });
+    assert.deepEqual(last.turns.map(t => t.n), [4, 5, 6]);
+    assert.equal(last.next, 4);
+    const earlier = await ask('get-bot-history', '', { bot: 'dee', limit: 3, before: last.next });
+    assert.deepEqual(earlier.turns.map(t => t.n), [1, 2, 3]);
+    assert.equal(earlier.turns[2].opens > 0, true);
+    // no bot named, or one that is not there: the first
+    assert.equal((await ask('get-bot-history', '', { bot: '../../etc' })).bot, all.bots[0].name);
+
+    // a save is read as it was saved, without loading it
+    assert.equal((await ask('save-session', { name: 'told' })).success, true);
+    write('bots/dee/memory.json', JSON.stringify({ memory: 'dee', turns: [turn(5, 3000), turn(6, 4000), turn(7, 5000)] }));
+    assert.equal((await ask('end-session', { save: false })).success, true);
+    assert.equal((await ask('get-bot-history', 'told', { bot: 'dee' })).total, 7);
+    assert.equal((await ask('get-bot-history', '', { bot: 'dee' })).total, 8);
+    assert.match((await ask('get-bot-history', 'never_saved', {})).error, /no session/);
+    assert.match((await ask('get-bot-history', '../bots', {})).error, /name/);
+});
+
+test('autosave is on for a session unless it was saved with it off, and loading keeps the choice', async () => {
+    assert.equal((await ask('save-session', { name: 'auto' })).success, true);
+    assert.equal(status.autosave, true, 'on for a new session');
+    assert.equal((await ask('end-session', { save: false })).success, true);
+    assert.equal(status.autosave, false, 'nothing to save to');
+    assert.equal(sessions.readSession('auto').autosave, true, 'ending does not switch it off for the session');
+    assert.equal((await ask('load-session', { name: 'auto', copy: false })).success, true);
+    assert.equal(status.autosave, true, 'loads as it was saved');
+
+    assert.equal((await ask('set-autosave', false)).autosave, false);
+    assert.equal(sessions.readSession('auto').autosave, false, 'switching it off is kept with the session');
+    assert.equal((await ask('end-session', { save: true })).success, true);
+    const loaded = await ask('load-session', { name: 'auto', copy: true });
+    assert.equal(loaded.name, 'auto_2');
+    assert.equal(status.autosave, false, 'and so loads off, in a copy too');
+    // saving over a session that was saved with it off leaves it off
+    assert.equal((await ask('end-session', { save: false })).success, true);
+    assert.equal((await ask('save-session', { name: 'auto', overwrite: true })).success, true);
+    assert.equal(status.autosave, false);
+});
+
+test('a mode an agent switches itself is kept in its settings, and so in a save', async () => {
+    const { io } = await import('socket.io-client');
+    const as_agent = io(`http://localhost:${PORT}`);
+    await new Promise(resolve => as_agent.on('connect', resolve));
+    // from a socket that is no agent's, nothing is taken
+    as_agent.emit('modes-changed', [{ name: 'elbow_room', on: false }]);
+    await sleep(50);
+    assert.equal((await ask('get-settings', 'dee')).settings.profile?.modes, undefined);
+    as_agent.emit('login-agent', 'dee');
+    await sleep(50);
+    as_agent.emit('modes-changed', [{ name: 'elbow_room', on: false }, { name: 'hunting', on: true }]);
+    await sleep(50);
+    assert.deepEqual((await ask('get-settings', 'dee')).settings.profile.modes, { elbow_room: false, hunting: true });
+    assert.equal((await ask('save-session', { name: status.name })).success, true);
+    const saved = sessions.readSession(status.name).agents.find(agent => agent.name === 'dee');
+    assert.deepEqual(saved.settings.profile.modes, { elbow_room: false, hunting: true });
+    as_agent.close();
+});
+
+test('a stopped agent is saved as not connected and loads stopped, and only the connected are woken', async () => {
+    assert.equal((await ask('end-session', { save: false, remove: true })).success, true);
+    botFiles('fay'); botFiles('gus');
+    mindserver.registerAgent(settingsFor('fay'));
+    mindserver.registerAgent(settingsFor('gus'));
+    socket.emit('stop-agent', 'gus');
+    await sleep(50);
+    assert.equal((await ask('save-session', { name: 'woken' })).success, true);
+    assert.deepEqual(sessions.readSession('woken').agents.map(agent => [agent.name, agent.connected]), [['fay', true], ['gus', false]]);
+
+    // loaded as it is by default: over itself, and nobody is prompted
+    control.created.length = 0;
+    const quiet = await ask('load-session', { name: 'woken' });
+    assert.equal(quiet.name, 'woken', 'no copy unless one is asked for');
+    assert.deepEqual(control.created.map(s => [s.profile.name, s.options.start, s.options.init_message]), [['fay', true, null], ['gus', false, null]]);
+    // a save after the load still has gus as stopped
+    assert.equal((await ask('save-session', { name: 'woken' })).success, true);
+    assert.equal(sessions.readSession('woken').agents[1].connected, false);
+
+    control.created.length = 0;
+    assert.equal((await ask('load-session', { name: 'woken', wake: true })).success, true);
+    assert.match(control.created[0].options.init_message, /loaded from a save/);
+    assert.equal(control.created[1].options.init_message, null, 'the stopped one is not woken');
+    assert.equal(control.created[1].options.start, false);
+
+    // connecting it again is kept too
+    socket.emit('start-agent', 'gus');
+    await sleep(50);
+    assert.equal((await ask('save-session', { name: 'woken' })).success, true);
+    assert.equal(sessions.readSession('woken').agents[1].connected, true);
+    // a save from before this was kept loads every agent connected
+    assert.equal(sessions.readSession('run').agents.every(agent => agent.connected !== false), true);
 });

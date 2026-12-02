@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>mindcraft bot history</title>
+    <script src="socket.io/socket.io.js"></script>
+    <style>
+        :root {
+            --bg: #141517;
+            --panel: #1e2023;
+            --panel-2: #26292d;
+            --panel-3: #2f3338;
+            --line: #363a40;
+            --text: #e6e6e6;
+            --muted: #9a9fa6;
+            --faint: #6b7078;
+            --green: #5fbf6a;
+            --green-dark: #3d8f47;
+            --amber: #e0a54f;
+            --blue: #5fa8e0;
+            --radius: 8px;
+        }
+        * { box-sizing: border-box; }
+        html, body { margin: 0; height: 100%; }
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            font-size: 14px;
+            display: flex;
+            flex-direction: column;
+        }
+        header { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+        header h1 { font-size: 16px; font-weight: 650; margin: 0; }
+        header a { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 6px; white-space: nowrap; }
+        header a:hover { background: var(--panel-3); color: var(--text); }
+        /* the pages of the records, in the same order on each of them */
+        .tabs { display: flex; gap: 2px; background: var(--panel); border-radius: 8px; padding: 2px; }
+        .tabs a { padding: 4px 12px; }
+        .tabs a[aria-current="page"] { background: var(--panel-3); color: var(--text); font-weight: 650; }
+        .status { display: flex; align-items: center; margin-left: auto; }
+        #sessionPick { font: inherit; font-size: 13px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; max-width: 28ch; }
+        #sessionPick.unsaved { color: var(--amber); }
+        .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
+        .dot.on { background: var(--green); }
+
+        main { flex: 1; min-height: 0; display: flex; }
+        .bots { width: 220px; flex-shrink: 0; border-right: 1px solid var(--line); overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+        .bot { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left; font: inherit; color: var(--text); background: transparent; border: 1px solid transparent; border-radius: var(--radius); padding: 8px 10px; cursor: pointer; }
+        .bot:hover { background: var(--panel); }
+        .bot[aria-current="true"] { background: var(--panel-2); border-color: var(--line); }
+        .bot .name { font-weight: 650; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .bot .count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+        .none { color: var(--faint); padding: 14px 10px; }
+
+        .view { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+        .view-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 20px; border-bottom: 1px solid var(--line); min-height: 48px; }
+        .view-bar h2 { font-size: 15px; font-weight: 650; margin: 0; }
+        .view-bar .sub { font-size: 12px; color: var(--muted); }
+        .view-bar label { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
+        .switch { position: relative; width: 34px; height: 20px; flex: none; }
+        .switch input { opacity: 0; width: 100%; height: 100%; margin: 0; position: absolute; cursor: pointer; z-index: 1; }
+        .switch span { position: absolute; inset: 0; background: var(--panel-3); border: 1px solid var(--line); border-radius: 999px; transition: background .12s; }
+        .switch span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); transition: transform .12s; }
+        .switch input:checked + span { background: var(--green-dark); border-color: var(--green-dark); }
+        .switch input:checked + span::after { transform: translateX(14px); background: #fff; }
+        .switch input:focus-visible + span { outline: 2px solid var(--blue); outline-offset: 1px; }
+
+        /* text message bubbles, as in an agent card's history: the bot's own on the right, everyone else's on the
+           left under their name */
+        .history { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 1.4; }
+        .turn { white-space: pre-wrap; overflow-wrap: anywhere; align-self: flex-start; max-width: min(82%, 820px); padding: 6px 10px; background: var(--panel-3); border-radius: 14px 14px 14px 4px; }
+        .turn .who { display: block; font-weight: 650; font-size: 11px; margin-bottom: 1px; }
+        .turn .cmd { font-style: italic; color: var(--blue); }
+        .turn.assistant { align-self: flex-end; background: #2a5a88; color: #f2f7fc; border-radius: 14px 14px 4px 14px; }
+        .turn.assistant .who { display: none; }
+        .turn.assistant .cmd { color: #bcdcf7; }
+        .turn.system { color: var(--muted); font-size: 12px; }
+        .turn.system .who { color: var(--amber); }
+        /* between the bubbles: where a run's stored turns begin, and where what is still in context begins */
+        .mark { align-self: center; font-size: 11px; color: var(--faint); margin: 6px 0 2px; }
+        .mark.live { color: var(--green); }
+        .note { align-self: center; color: var(--faint); font-size: 12px; padding: 6px 0; }
+        .note button { font: inherit; color: var(--blue); background: none; border: 0; cursor: pointer; padding: 0; }
+        .latest { position: absolute; right: 24px; bottom: 16px; font: inherit; font-size: 12px; padding: 6px 12px; border-radius: 999px; background: #2a5a88; color: #f2f7fc; border: 0; cursor: pointer; box-shadow: 0 2px 8px #0008; }
+        .latest[hidden] { display: none; }
+
+        @media (max-width: 720px) {
+            main { flex-direction: column; }
+            .bots { width: auto; max-height: 30vh; border-right: 0; border-bottom: 1px solid var(--line); }
+            header, .view-bar, .history { padding-left: 12px; padding-right: 12px; }
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <a href="./" title="Back to the agents">← Agents</a>
+        <h1>Records</h1>
+        <nav class="tabs">
+            <a href="history.html" aria-current="page" title="Every turn each bot has had">Bot History</a>
+            <a href="conversations.html" title="What the bots have sent each other">Conversations</a>
+            <a href="firehose.html" title="Everything the bots say, as they say it">Firehose</a>
+        </nav>
+        <select id="sessionPick" aria-label="Session"><option value="">Unsaved</option></select>
+        <span class="status"><span class="dot" id="dot" title="connecting"></span></span>
+    </header>
+    <main>
+        <nav class="bots" id="bots"><div class="none">loading…</div></nav>
+        <section class="view">
+            <div class="view-bar" id="bar"></div>
+            <div class="history" id="history"></div>
+            <button class="latest" id="latest" hidden>↓ Latest</button>
+        </section>
+    </main>
+
+    <script>
+        // Every turn each bot has had, as the model saw it: the turns that left its context, which the agent stores
+        // in a file for each time it ran, and after them the turns still in its context. The MindServer reads them
+        // from the bots' folders a page at a time: the page opens on the newest, and scrolling to the top asks for
+        // the page before. Shown as an agent card shows its history.
+        const base = window.location.pathname.replace(/[^/]*$/, '');
+        const socket = io({ path: base + 'socket.io' });
+        const byId = (id) => document.getElementById(id);
+        const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+        // which records are shown: the MindServer's own as they grow (''), or those of a saved session, read from
+        // its save without loading it. The choice is in the address, so the other tab opens on the same one
+        let viewing = new URLSearchParams(location.search).get('session') || '';
+        let sessionsKey = '';
+        function linkTabs() {
+            const query = viewing ? '?session=' + encodeURIComponent(viewing) : '';
+            for (const a of document.querySelectorAll('.tabs a')) a.href = a.getAttribute('href').split('?')[0] + query;
+            history.replaceState(null, '', location.pathname + query + location.hash);
+        }
+        function showSessions() {
+            socket.emit('get-sessions', (res) => {
+                if (!res || res.error) return;
+                const current = res.current?.name || '';
+                const was = viewing;
+                if (viewing === current || !res.sessions.some(s => s.name === viewing)) viewing = '';
+                const key = JSON.stringify([current, viewing, res.sessions.map(s => s.name)]);
+                if (key !== sessionsKey) {
+                    sessionsKey = key;
+                    const pick = byId('sessionPick');
+                    pick.innerHTML = '';
+                    pick.add(new Option(current || 'Unsaved', '', false, !viewing));
+                    for (const s of res.sessions) if (s.name !== current) pick.add(new Option(s.name, s.name, false, s.name === viewing));
+                    pick.classList.toggle('unsaved', !current && !viewing);
+                    pick.title = viewing ? 'A saved session, as it was last saved' : current ? 'The session in use, as it happens' : 'What is happening now, not saved to a session';
+                }
+                linkTabs();
+                if (was !== viewing) restart();
+            });
+        }
+        byId('sessionPick').addEventListener('change', () => {
+            viewing = byId('sessionPick').value;
+            sessionsKey = '';
+            showSessions();
+            restart();
+        });
+        socket.on('session-status', showSessions);
+
+        const USER_COLORS = ['#5fa8e0', '#c58be0', '#e08bb0', '#5fc8c0', '#e0c05f', '#8f9be8'];
+        function userColor(who) {
+            let h = 0;
+            for (const c of who) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+            return USER_COLORS[h % USER_COLORS.length];
+        }
+        const when = (time) => new Date(time).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+        const exact = (time) => new Date(time).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+
+        // ---- a turn, drawn as the agent card draws it ----
+        let readableCommands = true;
+        try { readableCommands = localStorage.getItem('mindcraft_readable_commands') !== 'false'; } catch { /* storage blocked */ }
+        // a param's value as a person would say it: a target is the thing it names, zombie, entity 4312 or
+        // (1, 64, -3), and items and their counts are "5 oak_log, 32 cobblestone"
+        const TARGET_FIELDS = ['entity_type', 'entity_id', 'player', 'block_loc', 'block_type'];
+        function readableValue(v) {
+            if (typeof v === 'string') return v;
+            if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+                const keys = Object.keys(v);
+                if (keys.length === 1 && TARGET_FIELDS.includes(keys[0])) {
+                    const inner = v[keys[0]];
+                    if (keys[0] === 'block_loc') return `(${[].concat(inner).join(', ')})`;
+                    return keys[0] === 'entity_id' ? `entity ${inner}` : String(inner);
+                }
+                if (keys.length > 0 && keys.every(key => typeof v[key] === 'number')) return keys.map(key => `${v[key]} ${key}`).join(', ');
+            }
+            return JSON.stringify(v);
+        }
+        const usedHTML = (name, args) => `<span class="cmd">used ${esc(name)}${args ? ' ' + esc(args) : ''}</span>`;
+        function proseHTML(text) {
+            return text.split(/(?<=^|\s)(![a-zA-Z]\w*(?:\([^)]*\))?)/).map((part, i) => {
+                if (i % 2 === 0) return esc(part);
+                const m = part.match(/^!(\w+)(?:\(([^)]*)\))?$/);
+                return usedHTML(m[1], m[2]);
+            }).join('');
+        }
+        function readableHTML(text) {
+            let html = '', last = 0;
+            for (const m of text.matchAll(/```([^\n`]*)\n?([\s\S]*?)```/g)) {
+                let cmd;
+                try { cmd = JSON.parse(m[2]); } catch { /* not a command: left as written */ }
+                if (!cmd?.name) continue;
+                const before = text.slice(last, m.index).trimEnd();
+                const args = Object.entries(cmd.params ?? {}).map(([k, v]) => `${k}: ${readableValue(v)}`).join(', ');
+                html += proseHTML(before) + (before ? '\n' : '') + usedHTML(cmd.name, args);
+                last = m.index + m[0].length;
+            }
+            return html + proseHTML(text.slice(last));
+        }
+        function turnHTML(bot, turn) {
+            let who = turn.role === 'assistant' ? bot : 'system';
+            let text = String(turn.content ?? '');
+            let color = '';
+            if (turn.role === 'user') {
+                // the agent stores what others say as "name: message"
+                const m = text.match(/^([^\s:]{1,32}): ([\s\S]*)$/);
+                who = m ? m[1] : 'user';
+                if (m) text = m[2];
+                color = ` style="color:${userColor(who)}"`;
+            }
+            const body = readableCommands && turn.role === 'assistant' ? readableHTML(text) : esc(text);
+            const title = turn.time ? ` title="${esc(exact(turn.time))}"` : '';
+            return `<div class="turn ${esc(turn.role)}" data-n="${turn.n}"${title}><span class="who"${color}>${esc(who)}</span>${body}</div>`;
+        }
+
+        // ---- the page ----
+        const PAGE = 100;
+        const box = byId('history');
+        let bots = [];          // [{name, total}]
+        let selected = decodeURIComponent(location.hash.slice(1)) || null;
+        let turns = [];         // the selected bot's turns on the page, oldest first
+        let next = 0;           // pass as `before` for the page before: 0 when the start is on the page
+        let total = 0;
+        let loading = false;
+        let generation = 0;     // another bot or session starts the list again, and answers to older requests are dropped
+
+        const atEnd = () => box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+
+        function drawBots() {
+            byId('bots').innerHTML = bots.length ? bots.map(bot =>
+                `<button class="bot" aria-current="${bot.name === selected}" data-bot="${esc(bot.name)}">
+                    <span class="name">${esc(bot.name)}</span><span class="count">${bot.total.toLocaleString()}</span>
+                </button>`).join('') : `<div class="none">${viewing ? 'No bots in this session.' : 'No bots yet.'}</div>`;
+        }
+        function drawBar() {
+            byId('bar').innerHTML = selected ? `<h2>${esc(selected)}</h2>
+                <span class="sub">${total.toLocaleString()} turn${total === 1 ? '' : 's'}</span>
+                <label title="Show the commands the bot ran as short lines, not as the blocks it wrote"><span class="switch"><input type="checkbox" id="readable" ${readableCommands ? 'checked' : ''}><span></span></span>Readable commands</label>` : '';
+        }
+        function rowsHtml(list) {
+            let was_live = list.length ? turns[turns.indexOf(list[0]) - 1]?.live ?? null : null;
+            return list.map(turn => {
+                let mark = '';
+                if (turn.opens !== undefined) mark = `<div class="mark" title="The bot was started again here">${turn.opens ? esc(when(turn.opens)) : 'restart'}</div>`;
+                else if (turn.live && was_live === false) mark = '<div class="mark live" title="From here on the turns are still in the bot\'s context">in context</div>';                was_live = turn.live;
+                return mark + turnHTML(selected, turn);
+            }).join('');
+        }
+        function topNote() {
+            if (loading && !turns.length) return '<div class="note">loading…</div>';
+            if (next > 0) return `<div class="note">${loading ? 'loading…' : '<button id="older">Load earlier</button>'}</div>`;
+            if (!turns.length) return `<div class="note">${selected ? 'No turns yet.' : ''}</div>`;
+            return '<div class="note">The start of the history.</div>';
+        }
+        function draw(keep) {
+            // keep: 'end' stays on the newest, 'top' keeps what was at the top of the view where it was
+            const height_before = box.scrollHeight, scroll_before = box.scrollTop;
+            box.innerHTML = topNote() + rowsHtml(turns);
+            if (keep === 'end') box.scrollTop = box.scrollHeight;
+            else if (keep === 'top') box.scrollTop = scroll_before + (box.scrollHeight - height_before);
+            else box.scrollTop = scroll_before;
+            byId('latest').hidden = atEnd();
+        }
+
+        // older: the page before what is shown. Otherwise the newest page, which also brings what is new since
+        function load(older) {
+            if (loading || (older && next <= 0)) return;
+            loading = true;
+            const mine = generation;
+            const options = { bot: selected, limit: PAGE };
+            if (older) options.before = next;
+            socket.timeout(5000).emit('get-bot-history', viewing, options, (err, res) => {
+                if (mine !== generation) return;
+                loading = false;
+                if (err || !res || res.error) { if (!turns.length) box.innerHTML = `<div class="note">${esc(res?.error || 'The MindServer did not answer.')}</div>`; return; }
+                bots = res.bots;
+                if (res.bot !== selected) { selected = res.bot; turns = []; next = 0; }
+                const first = !turns.length;
+                const end = atEnd();
+                // a turn already on the page is taken as it is now: it may have left the bot's context since
+                const have = new Map(turns.map(turn => [turn.n, turn]));
+                const before = turns.length ? turns.at(-1).n : -1;
+                const changed = res.turns.some(turn => !have.has(turn.n) || have.get(turn.n).live !== turn.live || have.get(turn.n).content !== turn.content) || res.total !== total;
+                for (const turn of res.turns) have.set(turn.n, turn);
+                let list = [...have.values()].sort((a, b) => a.n - b.n);
+                // what came is not next to what is shown: more than a page was added since. Start from the newest
+                if (!older && !first && res.turns.length && res.turns[0].n > before + 1) list = res.turns;
+                turns = list;
+                next = turns.length ? turns[0].n : 0;
+                total = res.total;
+                drawBots();
+                if (first || older || changed) { drawBar(); draw(older ? 'top' : first || end ? 'end' : 'stay'); }
+            });
+        }
+        function restart() {
+            generation++;
+            loading = false;
+            turns = []; next = 0; total = 0;
+            drawBar();
+            box.innerHTML = '<div class="note">loading…</div>';
+            load(false);
+        }
+        function select(name) {
+            if (name === selected) return;
+            selected = name;
+            history.replaceState(null, '', location.pathname + location.search + '#' + encodeURIComponent(name));
+            drawBots();
+            restart();
+        }
+
+        byId('bots').addEventListener('click', (event) => {
+            const button = event.target.closest('.bot');
+            if (button) select(button.dataset.bot);
+        });
+        byId('bar').addEventListener('change', (event) => {
+            if (event.target.id !== 'readable') return;
+            readableCommands = event.target.checked;
+            try { localStorage.setItem('mindcraft_readable_commands', String(readableCommands)); } catch { /* storage blocked */ }
+            draw('stay');
+        });
+        box.addEventListener('scroll', () => {
+            byId('latest').hidden = atEnd();
+            if (box.scrollTop < 300) load(true);
+        });
+        box.addEventListener('click', (event) => { if (event.target.id === 'older') load(true); });
+        byId('latest').addEventListener('click', () => { box.scrollTop = box.scrollHeight; });
+
+        socket.on('connect', () => { byId('dot').classList.add('on'); byId('dot').title = 'MindServer online'; restart(); });
+        socket.on('disconnect', () => { byId('dot').classList.remove('on'); byId('dot').title = 'MindServer not reachable'; });
+        // the bots that are running add turns: a saved session's do not
+        setInterval(() => { if (socket.connected && !viewing) load(false); }, 3000);
+        drawBar();
+    </script>
+</body>
+</html>

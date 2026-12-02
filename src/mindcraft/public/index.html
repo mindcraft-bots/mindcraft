@@ -191,6 +191,17 @@
             flex-direction: column;
         }
         .agent.offline { opacity: 0.75; }
+        /* a card is moved by the grip at the left of its head: where it will land is a line on that side of the
+           card under the pointer. A click anywhere else on the head folds the card or opens it again */
+        .agent-head { cursor: pointer; }
+        .agent-head .grip { display: flex; align-items: center; color: var(--faint); cursor: grab; padding: 2px 2px 2px 0; margin-left: -2px; }
+        .agent-head .grip:hover { color: var(--text); }
+        .agent-head .grip:active { cursor: grabbing; }
+        .agent.dragging { opacity: 0.4; }
+        .agent.drop-before { box-shadow: -4px 0 0 var(--blue); }
+        .agent.drop-after { box-shadow: 4px 0 0 var(--blue); }
+        .agent.drop-before.stacked { box-shadow: 0 -4px 0 var(--blue); }
+        .agent.drop-after.stacked { box-shadow: 0 4px 0 var(--blue); }
         .agent-head {
             display: flex;
             align-items: center;
@@ -213,6 +224,10 @@
         }
         .pill.acting { color: var(--green); }
         .pill.thinking { color: var(--text); }
+        /* a request to the model is out: three dots after the pill's text, one after another */
+        .pill.waiting::after { content: "..."; display: inline-block; overflow: hidden; vertical-align: bottom; width: 0; margin-left: 1px; animation: waiting 1.2s steps(4, jump-none) infinite; }
+        @keyframes waiting { to { width: 3ch; } }
+        @media (prefers-reduced-motion: reduce) { .pill.waiting::after { animation: none; width: 3ch; } }
         .pill.stopped { color: var(--red); }
         .pill.warn { color: var(--amber); }
         .agent-head .actions { margin-left: auto; display: flex; gap: 2px; }
@@ -523,7 +538,7 @@
             <label class="username-label" title="Messages and commands from this page are sent under this name">username
                 <input type="text" id="username" class="username" placeholder="ADMIN" maxlength="16" spellcheck="false" autocomplete="off">
             </label>
-            <a class="nav-link" href="conversations.html" title="What the bots have said: their conversations with each other, and the firehose of everything">Records →</a>
+            <a class="nav-link" href="history.html" title="What the bots have said: each bot's history, their conversations with each other, and the firehose of everything">Records →</a>
         </div>
     </header>
 
@@ -616,7 +631,9 @@
                 <label for="loadVersion">Version</label><input type="text" id="loadVersion" spellcheck="false" autocomplete="off">
                 <label for="loadAuth">Auth</label><select id="loadAuth"><option>offline</option><option>microsoft</option></select>
                 <label for="loadCopy" title="Load a copy under a new name, and leave this save as it is. Off: saves go over it">New copy</label>
-                <span class="inline"><span class="switch"><input type="checkbox" id="loadCopy" checked onchange="fillLoadWorld(true)"><span></span></span><span id="loadCopyName"></span></span>
+                <span class="inline"><span class="switch"><input type="checkbox" id="loadCopy" onchange="fillLoadWorld(true)"><span></span></span><span id="loadCopyName"></span></span>
+                <label for="loadWake" title="Prompt the connected bots to carry on once they are in the game. Off: they wait to be spoken to">Wake bots</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="loadWake"><span></span></span></span>
             </div>
             <p class="warn" id="loadWarn"></p>
         </div>
@@ -899,6 +916,7 @@
             return `
                 <article class="agent ${agent.in_game ? '' : 'offline'} ${min ? 'min' : ''} ${full ? 'full' : ''}" data-agent="${n}">
                     <div class="agent-head">
+                        <span class="grip" draggable="true" title="Drag to move this agent" aria-label="Move"><svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"><g fill="currentColor"><circle cx="2.5" cy="3" r="1.4"/><circle cx="7.5" cy="3" r="1.4"/><circle cx="2.5" cy="8" r="1.4"/><circle cx="7.5" cy="8" r="1.4"/><circle cx="2.5" cy="13" r="1.4"/><circle cx="7.5" cy="13" r="1.4"/></g></svg></span>
                         <span class="dot ${state}" title="${agent.in_game ? 'in game' : agent.socket_connected ? 'joining' : 'not connected'}"></span>
                         <span class="agent-name">${n}</span>
                         <span class="pill" data-part="action">${agent.in_game ? 'idle' : agent.socket_connected ? 'joining' : 'offline'}</span>
@@ -997,6 +1015,78 @@
             cols.slice(count).forEach(col => { cols[0].append(...col.children); col.remove(); });
         }
 
+        // ---- the order of the cards ----
+        // The cards are in the order the MindServer gives the agents, until one is dragged by its grip and dropped
+        // on another: before it or after it, by which half of that card the pointer is over. The order is kept in
+        // this browser. An agent it does not know yet comes after the ones it does.
+        const ORDER_KEY = 'mindcraft_agent_order';
+        let agentOrder = [];
+        try { agentOrder = JSON.parse(localStorage.getItem(ORDER_KEY) || '[]'); } catch { /* storage blocked */ }
+        if (!Array.isArray(agentOrder)) agentOrder = [];
+        function inOrder(agents) {
+            const place = (agent) => { const at = agentOrder.indexOf(agent.name); return at < 0 ? Infinity : at; };
+            return agents.map((agent, i) => [agent, i]).sort((a, b) => (place(a[0]) - place(b[0])) || (a[1] - b[1])).map(([agent]) => agent);
+        }
+        function moveAgent(name, target, after) {
+            const names = currentAgents.map(a => a.name).filter(n => n !== name);
+            const at = names.indexOf(target);
+            if (at < 0) return;
+            names.splice(at + (after ? 1 : 0), 0, name);
+            agentOrder = names;
+            try { localStorage.setItem(ORDER_KEY, JSON.stringify(agentOrder)); } catch { /* storage blocked */ }
+            currentAgents = inOrder(currentAgents);
+            layoutColumns();
+        }
+        let dragged = null;
+        const clearDrop = () => agentsEl.querySelectorAll('.drop-before, .drop-after').forEach(card => card.classList.remove('drop-before', 'drop-after', 'stacked'));
+        // which side of a card the pointer is on: left or right of its middle, or above or below it where the cards are one column
+        function dropSide(card, event) {
+            const box = card.getBoundingClientRect();
+            const stacked = agentsEl.querySelectorAll(':scope > .agent-col').length < 2;
+            const after = stacked ? event.clientY > box.top + box.height / 2 : event.clientX > box.left + box.width / 2;
+            return { after, stacked };
+        }
+        agentsEl.addEventListener('dragstart', (event) => {
+            const grip = event.target.closest?.('.grip');
+            if (!grip) return;
+            const card = grip.closest('.agent');
+            dragged = card.dataset.agent;
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', dragged);
+            // the whole card follows the pointer, not the grip alone
+            const box = card.getBoundingClientRect();
+            event.dataTransfer.setDragImage?.(card, event.clientX - box.left, event.clientY - box.top);
+            requestAnimationFrame(() => agentsEl.querySelector(`[data-agent="${CSS.escape(dragged)}"]`)?.classList.add('dragging'));
+        });
+        agentsEl.addEventListener('dragover', (event) => {
+            if (!dragged) return;
+            const card = event.target.closest?.('.agent');
+            clearDrop();
+            if (!card || card.dataset.agent === dragged) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            const { after, stacked } = dropSide(card, event);
+            card.classList.add(after ? 'drop-after' : 'drop-before');
+            card.classList.toggle('stacked', stacked);
+        });
+        agentsEl.addEventListener('drop', (event) => {
+            const card = event.target.closest?.('.agent');
+            if (!dragged || !card || card.dataset.agent === dragged) return;
+            event.preventDefault();
+            moveAgent(dragged, card.dataset.agent, dropSide(card, event).after);
+        });
+        // a click on a card's head, anywhere but its grip and its buttons, folds the card or opens it again
+        agentsEl.addEventListener('click', (event) => {
+            const head = event.target.closest?.('.agent-head');
+            if (!head || event.target.closest('button, input, select, a, .grip')) return;
+            toggleMinimized(head.closest('.agent').dataset.agent);
+        });
+        agentsEl.addEventListener('dragend', () => {
+            clearDrop();
+            agentsEl.querySelectorAll('.dragging').forEach(card => card.classList.remove('dragging'));
+            dragged = null;
+        });
+
         // ---- all the agents at once ----
         // these act on the agents the filter leaves
         function shownAgents() {
@@ -1063,7 +1153,7 @@
 
         function renderAgents(agents) {
             const prev = Object.fromEntries(currentAgents.map(a => [a.name, a]));
-            currentAgents = agents;
+            currentAgents = inOrder(agents);
             if (!agents.length) {
                 agentsEl.innerHTML = `<div class="empty-state">No agents<button class="primary" onclick="openCreateDialog()">New agent</button></div>`;
                 return;
@@ -1236,7 +1326,7 @@
             const chosen = sessionList.find(s => s.name === byId('loadName').value);
             if (!keep_world) fillWorld('load', chosen?.world);
             byId('loadMeta').textContent = chosen ? `${chosen.agents.join(', ') || 'no agents'} · ${new Date(chosen.saved).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : '';
-            byId('loadCopyName').textContent = chosen && byId('loadCopy').checked ? `→ ${copyName(chosen.name)}` : chosen ? `saves go over ${chosen.name}` : '';
+            byId('loadCopyName').textContent = chosen && byId('loadCopy').checked ? `→ ${copyName(chosen.name)}` : chosen ? `saves over ${chosen.name}` : '';
             byId('loadWarn').textContent = chosen && currentAgents.length ? 'Replaces the current agents.' : '';
         }
         function loadSession() {
@@ -1246,7 +1336,7 @@
             status.classList.remove('error');
             status.textContent = 'Loading…';
             byId('loadGo').disabled = true;
-            socket.emit('load-session', { name, world: readWorld('load'), copy: byId('loadCopy').checked }, (res) => {
+            socket.emit('load-session', { name, world: readWorld('load'), copy: byId('loadCopy').checked, wake: byId('loadWake').checked }, (res) => {
                 byId('loadGo').disabled = false;
                 if (!res?.success) { status.textContent = res?.error || 'Not loaded.'; status.classList.add('error'); return; }
                 if (res.failed?.length) { status.textContent = `Not started: ${res.failed.join('; ')}`; status.classList.add('error'); return; }
@@ -1287,6 +1377,22 @@
             return `<div class="turn ${esc(turn.role)}"><span class="who"${color}>${esc(who)}</span>${body}</div>`;
         }
 
+        // a param's value as a person would say it: a target is the thing it names, zombie, entity 4312 or
+        // (1, 64, -3), and items and their counts are "5 oak_log, 32 cobblestone"
+        const TARGET_FIELDS = ['entity_type', 'entity_id', 'player', 'block_loc', 'block_type'];
+        function readableValue(v) {
+            if (typeof v === 'string') return v;
+            if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+                const keys = Object.keys(v);
+                if (keys.length === 1 && TARGET_FIELDS.includes(keys[0])) {
+                    const inner = v[keys[0]];
+                    if (keys[0] === 'block_loc') return `(${[].concat(inner).join(', ')})`;
+                    return keys[0] === 'entity_id' ? `entity ${inner}` : String(inner);
+                }
+                if (keys.length > 0 && keys.every(key => typeof v[key] === 'number')) return keys.map(key => `${v[key]} ${key}`).join(', ');
+            }
+            return JSON.stringify(v);
+        }
         // a command the agent wrote, as one short line: "used moveAway distance: 5"
         const usedHTML = (name, args) => `<span class="cmd">used ${esc(name)}${args ? ' ' + esc(args) : ''}</span>`;
         // the older way of writing one, !name(args), in the text around the blocks
@@ -1305,7 +1411,7 @@
                 try { cmd = JSON.parse(m[2]); } catch { /* not a command: left as written */ }
                 if (!cmd?.name) continue;
                 const before = text.slice(last, m.index).trimEnd();
-                const args = Object.entries(cmd.params ?? {}).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', ');
+                const args = Object.entries(cmd.params ?? {}).map(([k, v]) => `${k}: ${readableValue(v)}`).join(', ');
                 html += proseHTML(before) + (before ? '\n' : '') + usedHTML(cmd.name, args);
                 last = m.index + m[0].length;
             }
@@ -1402,8 +1508,10 @@
                 const kind = st.action.kind === 'stopped' ? 'idle' : st.action.kind;
                 action.textContent = st.action.kind === 'stopped' ? 'idle'
                     : st.action.current ? String(st.action.current).replace(/^action:/, '').toLowerCase() : (kind || 'idle');
-                action.title = action.textContent;
-                action.className = 'pill ' + (kind || '');
+                // waiting on the model while an action runs: the action, with a mark after it
+                const both = st.action.thinking && kind === 'acting';
+                action.title = both ? action.textContent + ', and thinking' : kind === 'thinking' ? 'Waiting for the model' : action.textContent;
+                action.className = 'pill ' + (kind || '') + (st.action.thinking ? ' waiting' : '');
             }
 
             const e = st.inventory?.equipment;
@@ -1652,7 +1760,10 @@
                 if (p.type === 'float') attrs.push('step="any"');
                 if (p.domain && type === 'number') attrs.push(`min="${p.domain[0]}"`, `max="${p.domain[1]}"`);
                 if (type !== 'checkbox' && !p.optional) attrs.push('required');
-                if (type !== 'checkbox') attrs.push(`placeholder="${esc(p.optional ? `optional${p.default !== undefined ? `, ${p.default}` : ''}` : p.type === 'ItemCounts' ? 'oak_log 5, cobblestone 32' : p.type)}"`);
+                // a target is typed as its one field and the value: "entity_type: zombie", "block_loc: 1, 64, -3"
+                const TARGET_HINTS = { entity_type: 'entity_type: zombie', entity_id: 'entity_id: 123', player: 'player: name', block_type: 'block_type: chest', block_loc: 'block_loc: x, y, z' };
+                const hint = p.type === 'Target' ? (p.accepts ?? []).map(f => TARGET_HINTS[f]).slice(0, 2).join('  or  ') : p.type === 'ItemCounts' ? 'oak_log 5, cobblestone 32' : p.type;
+                if (type !== 'checkbox') attrs.push(`placeholder="${esc(p.optional ? `optional${p.default !== undefined ? `, ${p.default}` : p.type === 'Target' ? ', ' + hint : ''}` : hint)}"`);
                 const input = type === 'checkbox'
                     ? `<span class="switch"><input type="checkbox" ${attrs.join(' ')} ${p.default === true ? 'checked' : ''}><span></span></span>`
                     : `<input type="${type}" ${attrs.join(' ')}>`;
