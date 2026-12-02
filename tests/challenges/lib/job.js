@@ -201,10 +201,10 @@ export async function runJob(job) {
             const target = await nearestTarget(rcon, agent, target_types);
             if (!target) return null;
             const fight_range = goal.range ?? FIGHT_RANGE;
-            if (target.distance > fight_range) return { name: 'goToCoordinates', params: { x: target.pos[0], y: target.pos[1], z: target.pos[2], closeness: fight_range / 2 } };
-            return { name: 'attack', params: { type: target.type } };
+            if (target.distance > fight_range) return { name: 'goTo', params: { target: { block_loc: target.pos.slice(0, 3) }, closeness: fight_range / 2 } };
+            return { name: 'attack', params: { target: { entity_type: target.type } } };
         }
-        return { name: 'goToCoordinates', params: { x: goal_pos[0], y: goal_pos[1], z: goal_pos[2], closeness: Math.max(0.5, radius - 1) } };
+        return { name: 'goTo', params: { target: { block_loc: goal_pos.slice(0, 3) }, closeness: Math.max(0.5, radius - 1) } };
     };
     // goal.block: a source of a liquid in one of these cells, as a bucket emptied on the marker leaves it
     const blockGoalMet = async () => {

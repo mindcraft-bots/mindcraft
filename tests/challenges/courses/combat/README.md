@@ -53,7 +53,8 @@ channels from a spring in the middle, lava pits on one diagonal, cactus on magma
 It is the same on every side, and who starts where moves round with each repeat.
 
 - The runner stands in for the model as it does elsewhere: an agent with nothing to do is walked toward its nearest
-  living opponent, and told to `attackPlayer` once it is within 14 blocks.
+  living opponent, and told to `attack` it by name once it is within 14 blocks. A solution from before commands took
+  targets is sent the commands it knows (`lib/solution.js`).
 - An agent that dies is out, and is taken from the arena. The match ends when one side is left, or at the timeout.
 - Every agent gets a row of its own: its place, the damage it dealt and took, how long it lasted. The summary lists
   each match with its winner.

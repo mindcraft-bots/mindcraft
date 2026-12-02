@@ -2,6 +2,8 @@ import * as world from '../library/world.js';
 import * as mc from '../../utils/mcdata.js';
 import { serverProxy } from '../mindserver_proxy.js';
 import { Vec3 } from 'vec3';
+import { resolveTarget, LOCATED } from './target.js';
+
 
 const pad = (str) => {
     return '\n' + str + '\n';
@@ -152,6 +154,44 @@ export const queryList = [
         }
     },
     {
+        name: "!locate",
+        description: 'Find where a target is, without going there: a player, the nearest entity or block of a type, or one entity by its id. For several blocks of a type, use describeBlocks.',
+        params: {
+            'target': LOCATED,
+            'search_range': { type: 'float', description: 'How far to look for the nearest entity or block of a type.', domain: [10, 512, '[]'], optional: true, default: 64 }
+        },
+        perform: function (agent, target, range) {
+            const bot = agent.bot;
+            const found = resolveTarget(bot, target, { ...LOCATED, range });
+            if (found.error) return pad(found.error);
+            const entity = found.entity;
+            const position = found.block ? found.block.position : entity.position.floored();
+            const what = found.block ? found.block.name : entity.type === 'player' ? `Player ${entity.username}` : `${entity.name} (entity ${entity.id})`;
+            const away = Math.round(bot.entity.position.distanceTo(found.block ? position.offset(0.5, 0.5, 0.5) : entity.position));
+            return pad(`${what} is at (${position.x}, ${position.y}, ${position.z}), ${away} blocks away.`);
+        }
+    },
+    {
+        name: "!describeBlocks",
+        description: 'List where the nearest blocks of a type are, nearest first. A block listed here can be given to a command as a target, as {"block_loc": [x, y, z]}.',
+        params: {
+            'type': { type: 'BlockName', description: 'The block type to look for.' },
+            'num': { type: 'int', description: 'How many of the nearest to list, 10 at most.', domain: [1, 10, '[]'], optional: true, default: 5 }
+        },
+        perform: function (agent, type, num) {
+            const bot = agent.bot;
+            const RANGE = 64;
+            const blocks = world.getNearestBlocks(bot, type, RANGE, num);
+            if (blocks.length === 0) return pad(`There is no ${type} within ${RANGE} blocks.`);
+            let res = `NEAREST ${type}`;
+            for (const block of blocks) {
+                const { x, y, z } = block.position;
+                res += `\n- (${x}, ${y}, ${z}), ${Math.round(bot.entity.position.distanceTo(block.position.offset(0.5, 0.5, 0.5)))} blocks away`;
+            }
+            return pad(res);
+        }
+    },
+    {
         name: "!scanRegion",
         description: "List the blocks inside a box between two corners. Boxes of up to 4096 blocks also get a top-down map of every layer, with states like facing and half in its legend. Use it to check what a build actually looks like.",
         params: {
@@ -183,7 +223,7 @@ export const queryList = [
     },
     {
         name: "!entities",
-        description: "Get the nearby players and entities.",
+        description: "Get the nearby players and entities, with the id of each entity.",
         perform: async function (agent) {
             let bot = agent.bot;
             let res = 'NEARBY_ENTITIES';
@@ -202,51 +242,27 @@ export const queryList = [
                 res += `\n- Bot player: ${bot}${doing}`;
             }
 
-            let nearbyEntities = world.getNearbyEntities(bot);
-            let entityCounts = {};
-            let villagerIds = [];
-            let babyVillagerIds = [];
-            let villagerDetails = []; // Store detailed villager info including profession
-            
-            for (const entity of nearbyEntities) {
-                if (entity.type === 'player' || entity.name === 'item')
+            // every entity by type, nearest first, each with the id a command can take as a target and where it is
+            const MAX_LISTED = 6; // of one type: a herd is not listed whole
+            const byType = new Map();
+            for (const entity of world.getNearbyEntities(bot)) {
+                if (entity.type === 'player' || entity.name === 'item' || entity === bot.entity)
                     continue;
-                    
-                if (!entityCounts[entity.name]) {
-                    entityCounts[entity.name] = 0;
-                }
-                entityCounts[entity.name]++;
-                
-                if (entity.name === 'villager') {
-                    if (entity.metadata && entity.metadata[16] === 1) {
-                        babyVillagerIds.push(entity.id);
-                    } else {
-                        const profession = world.getVillagerProfession(entity);
-                        villagerIds.push(entity.id);
-                        villagerDetails.push({
-                            id: entity.id,
-                            profession: profession
-                        });
-                    }
-                }
+                if (!byType.has(entity.name)) byType.set(entity.name, []);
+                byType.get(entity.name).push(entity);
             }
-            
-            for (const [entityType, count] of Object.entries(entityCounts)) {
-                if (entityType === 'villager') {
-                    let villagerInfo = `${count} ${entityType}(s)`;
-                    if (villagerDetails.length > 0) {
-                        const detailStrings = villagerDetails.map(v => `(${v.id}:${v.profession})`);
-                        villagerInfo += ` - Adults: ${detailStrings.join(', ')}`;
-                    }
-                    if (babyVillagerIds.length > 0) {
-                        villagerInfo += ` - Baby IDs: ${babyVillagerIds.join(', ')} (babies cannot trade)`;
-                    }
-                    res += `\n- entities: ${villagerInfo}`;
-                } else {
-                    res += `\n- entities: ${count} ${entityType}(s)`;
-                }
+            for (const [entityType, entities] of byType) {
+                const listed = entities.slice(0, MAX_LISTED).map(entity => {
+                    const { x, y, z } = entity.position.floored();
+                    let note = '';
+                    if (entityType === 'villager')
+                        note = entity.metadata && entity.metadata[16] === 1 ? ' (baby, cannot trade)' : ` (${world.getVillagerProfession(entity)})`;
+                    return `id ${entity.id}${note} at (${x}, ${y}, ${z}), ${Math.round(entity.position.distanceTo(bot.entity.position))} away`;
+                });
+                const more = entities.length > MAX_LISTED ? `, and ${entities.length - MAX_LISTED} more further away` : '';
+                res += `\n- entities: ${entities.length} ${entityType}(s): ${listed.join('; ')}${more}`;
             }
-            
+
             if (res == 'NEARBY_ENTITIES') {
                 res += ': none';
             }
@@ -264,11 +280,11 @@ export const queryList = [
         name: '!getCraftingPlan',
         description: "Provides a comprehensive crafting plan for a specified item. This includes a breakdown of required ingredients, the exact quantities needed, and an analysis of missing ingredients or extra items needed based on the bot's current inventory.",
         params: {
-            targetItem: { 
+            item_name: { 
                 type: 'string', 
                 description: 'The item that we are trying to craft' 
             },
-            quantity: { 
+            num: { 
                 type: 'int',
                 description: 'The quantity of the item that we are trying to craft',
                 optional: true,

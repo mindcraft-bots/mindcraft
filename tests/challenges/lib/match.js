@@ -117,8 +117,8 @@ export async function runMatch({ course, repeat, cell, entrants }) {
         if (!foes.length || !f.pos) return;
         const foe = foes.reduce((a, b) => distance(f.pos, a.pos) <= distance(f.pos, b.pos) ? a : b);
         const command = distance(f.pos, foe.pos) > FIGHT_RANGE
-            ? { name: 'goToCoordinates', params: { x: foe.pos[0], y: foe.pos[1], z: foe.pos[2], closeness: FIGHT_RANGE / 2 } }
-            : { name: 'attackPlayer', params: { player_name: foe.agent } };
+            ? { name: 'goTo', params: { target: { block_loc: foe.pos.slice(0, 3) }, closeness: FIGHT_RANGE / 2 } }
+            : { name: 'attack', params: { target: { player: foe.agent } } };
         f.running = true;
         f.row.attempts++;
         f.solution.command(f.agent, command.name, command.params).then((res) => {

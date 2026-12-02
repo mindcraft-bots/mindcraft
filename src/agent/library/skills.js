@@ -416,21 +416,23 @@ export async function smeltItem(bot, itemName, num=1) {
     return true;
 }
 
-export async function clearNearestFurnace(bot) {
+export async function clearNearestFurnace(bot, furnace_block=null) {
     /**
      * Clears the nearest furnace of all items.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {Block} furnace_block, the furnace to clear. Defaults to the nearest one.
      * @returns {Promise<boolean>} true if the furnace was cleared, false otherwise.
      * @example
      * await skills.clearNearestFurnace(bot);
      **/
-    let furnaceBlock = world.getNearestBlock(bot, 'furnace', 32);
+    let furnaceBlock = furnace_block ?? world.getNearestBlock(bot, 'furnace', 32);
     if (!furnaceBlock) {
         log(bot, `No furnace nearby to clear.`);
         return false;
     }
     if (bot.entity.position.distanceTo(furnaceBlock.position) > 4) {
-        await goToNearestBlock(bot, 'furnace', 4, 32);
+        if (furnace_block) await goToPosition(bot, furnaceBlock.position.x, furnaceBlock.position.y, furnaceBlock.position.z, 3);
+        else await goToNearestBlock(bot, 'furnace', 4, 32);
     }
 
     console.log('clearing furnace...');
@@ -1484,12 +1486,13 @@ async function takeCover(bot) {
     return hidden;
 }
 
-export async function attackNearest(bot, mobType, kill=true) {
+export async function attackNearest(bot, mobType, kill=true, entity=null) {
     /**
      * Attack mob of the given type.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {string} mobType, the type of mob to attack.
      * @param {boolean} kill, whether or not to continue attacking until the mob is dead. Defaults to true.
+     * @param {Entity} entity, the one mob to attack. Defaults to the nearest of the type.
      * @returns {Promise<boolean>} true if the mob was attacked, false if the mob type was not found.
      * @example
      * await skills.attackNearest(bot, "zombie", true);
@@ -1497,7 +1500,7 @@ export async function attackNearest(bot, mobType, kill=true) {
     bot.modes.pause('cowardice');
     if (mobType === 'drowned' || mobType === 'cod' || mobType === 'salmon' || mobType === 'tropical_fish' || mobType === 'squid')
         bot.modes.pause('self_preservation'); // so it can go underwater. TODO: have an drowning mode so we don't turn off all self_preservation
-    const mob = world.getNearbyEntities(bot, hasBow(bot) ? 48 : 40).find(entity => entity.name === mobType);
+    const mob = entity ?? world.getNearbyEntities(bot, hasBow(bot) ? 48 : 40).find(entity => entity.name === mobType);
     if (mob) {
         // a neutral mob that is attacked on purpose is an enemy from here on, so the fight is seen through
         mc.noteAggro(mob, 60000);
@@ -2543,17 +2546,18 @@ export async function discard(bot, itemName, num=-1) {
     return true;
 }
 
-export async function putInChest(bot, itemName, num=-1) {
+export async function putInChest(bot, itemName, num=-1, chest_block=null) {
     /**
      * Put the given item in the nearest chest.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {string} itemName, the item or block name to put in the chest.
      * @param {number} num, the number of items to put in the chest. Defaults to -1, which puts all items.
+     * @param {Block} chest_block, the chest to use. Defaults to the nearest one.
      * @returns {Promise<boolean>} true if the item was put in the chest, false otherwise.
      * @example
      * await skills.putInChest(bot, "oak_log");
      **/
-    let chest = world.getNearestBlock(bot, 'chest', 32);
+    let chest = chest_block ?? world.getNearestBlock(bot, 'chest', 32);
     if (!chest) {
         log(bot, `Could not find a chest nearby.`);
         return false;
@@ -2572,17 +2576,18 @@ export async function putInChest(bot, itemName, num=-1) {
     return true;
 }
 
-export async function takeFromChest(bot, itemName, num=-1) {
+export async function takeFromChest(bot, itemName, num=-1, chest_block=null) {
     /**
      * Take the given item from the nearest chest, potentially from multiple slots.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {string} itemName, the item or block name to take from the chest.
      * @param {number} num, the number of items to take from the chest. Defaults to -1, which takes all items.
+     * @param {Block} chest_block, the chest to use. Defaults to the nearest one.
      * @returns {Promise<boolean>} true if the item was taken from the chest, false otherwise.
      * @example
      * await skills.takeFromChest(bot, "oak_log");
      * **/
-    let chest = world.getNearestBlock(bot, 'chest', 32);
+    let chest = chest_block ?? world.getNearestBlock(bot, 'chest', 32);
     if (!chest) {
         log(bot, `Could not find a chest nearby.`);
         return false;
@@ -2618,15 +2623,16 @@ export async function takeFromChest(bot, itemName, num=-1) {
     return totalTaken > 0;
 }
 
-export async function viewChest(bot) {
+export async function viewChest(bot, chest_block=null) {
     /**
      * View the contents of the nearest chest.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {Block} chest_block, the chest to use. Defaults to the nearest one.
      * @returns {Promise<boolean>} true if the chest was viewed, false otherwise.
      * @example
      * await skills.viewChest(bot);
      * **/
-    let chest = world.getNearestBlock(bot, 'chest', 32);
+    let chest = chest_block ?? world.getNearestBlock(bot, 'chest', 32);
     if (!chest) {
         log(bot, `Could not find a chest nearby.`);
         return false;
@@ -5183,15 +5189,16 @@ export async function useDoor(bot, door_pos=null) {
     return true;
 }
 
-export async function goToBed(bot) {
+export async function goToBed(bot, bed_block=null) {
     /**
      * Sleep in the nearest bed.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {Block} bed_block, the bed to sleep in. Defaults to the nearest one.
      * @returns {Promise<boolean>} true if the bed was found, false otherwise.
      * @example
      * await skills.goToBed(bot);
      **/
-    const beds = bot.findBlocks({
+    const beds = bed_block ? [bed_block.position] : bot.findBlocks({
         matching: (block) => {
             return block.name.includes('bed');
         },
@@ -5209,6 +5216,11 @@ export async function goToBed(bot) {
     log(bot, `You are in bed.`);
     bot.modes.pause('unstuck');
     while (bot.isSleeping) {
+        // told to stop: get up. A sleeper that waited for morning was killed for not stopping
+        if (bot.interrupt_code) {
+            try { await bot.wake(); } catch (err) { /* already up */ }
+            break;
+        }
         await new Promise(resolve => setTimeout(resolve, 500));
     }
     log(bot, `You have woken up.`);
@@ -5657,14 +5669,17 @@ export async function goToSurface(bot) {
     return success;
 }
 
-export async function useToolOn(bot, toolName, targetName) {
+export async function useToolOn(bot, toolName, targetName, found=null) {
     /**
      * Equip a tool and use it on the nearest target.
      * @param {MinecraftBot} bot
      * @param {string} toolName - item name of the tool to equip, or "hand" for no tool.
      * @param {string} targetName - entity type, block type, or "nothing" for no target
+     * @param {{block: Block} | {entity: Entity}} found - the one block or entity to use it on. Defaults to the nearest of targetName.
      * @returns {Promise<boolean>} true if action succeeded
      */
+    if (found?.block) return await useToolOnBlock(bot, toolName, found.block);
+    if (found?.entity) targetName = found.entity.name ?? found.entity.username ?? 'entity';
     if (!bot.inventory.slots.find(slot => slot && slot.name === toolName) && !bot.game.gameMode === 'creative') {
         log(bot, `You do not have any ${toolName} to use.`);
         return false;
@@ -5678,8 +5693,8 @@ export async function useToolOn(bot, toolName, targetName) {
         }
         await bot.activateItem();
         log(bot, `Used ${toolName}.`);
-    } else if (world.isEntityType(targetName)) {
-        const entity = world.getNearestEntityWhere(bot, e => e.name === targetName, 64);
+    } else if (found?.entity || world.isEntityType(targetName)) {
+        const entity = found?.entity ?? world.getNearestEntityWhere(bot, e => e.name === targetName, 64);
         if (!entity) {
             log(bot, `Could not find any ${targetName}.`);
             return false;

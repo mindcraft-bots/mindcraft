@@ -53,44 +53,28 @@ export class VisionInterpreter {
         return { frame: await this.camera.render(0.7) };
     }
 
-    async lookAtPlayer(player_name, direction) {
+    /**
+     * Turns to a block or entity, takes a picture and has the vision model say what is in it.
+     * @param {{block: Block} | {entity: Entity}} found - what to look at, as a target resolves to.
+     * @returns {Promise<string>} what was looked at and what the model saw.
+     */
+    async lookAt(found) {
         if (!this.allow_vision || !this.agent.prompter.vision_model.sendVisionRequest) {
             return "Vision is disabled. Use other methods to describe the environment.";
         }
-        let result = "";
         const bot = this.agent.bot;
-        const player = bot.players[player_name]?.entity;
-        if (!player) {
-            return `Could not find player ${player_name}`;
-        }
-
-        let filename;
-        if (direction === 'with') {
-            await bot.look(player.yaw, player.pitch);
-            result = `Looking in the same direction as ${player_name}\n`;
-            filename = await this.camera.capture();
+        let point, what;
+        if (found.block) {
+            point = found.block.position.offset(0.5, 0.5, 0.5);
+            what = `${found.block.name} at (${found.block.position.x}, ${found.block.position.y}, ${found.block.position.z})`;
         } else {
-            await bot.lookAt(new Vec3(player.position.x, player.position.y + player.height, player.position.z));
-            result = `Looking at player ${player_name}\n`;
-            filename = await this.camera.capture();
-
+            const entity = found.entity;
+            point = entity.position.offset(0, entity.height ?? 1, 0);
+            what = entity.type === 'player' ? `player ${entity.username}` : `${entity.name} (entity ${entity.id})`;
         }
-
-        return result + `Image analysis: "${await this.analyzeImage(filename)}"`;
-    }
-
-    async lookAtPosition(x, y, z) {
-        if (!this.allow_vision || !this.agent.prompter.vision_model.sendVisionRequest) {
-            return "Vision is disabled. Use other methods to describe the environment.";
-        }
-        let result = "";
-        const bot = this.agent.bot;
-        await bot.lookAt(new Vec3(x, y + 2, z));
-        result = `Looking at coordinate ${x}, ${y}, ${z}\n`;
-
-        let filename = await this.camera.capture();
-
-        return result + `Image analysis: "${await this.analyzeImage(filename)}"`;
+        await bot.lookAt(point);
+        const filename = await this.camera.capture();
+        return `Looking at ${what}\nImage analysis: "${await this.analyzeImage(filename)}"`;
     }
 
     getCenterBlockInfo() {

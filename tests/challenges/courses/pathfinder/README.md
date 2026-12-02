@@ -2,7 +2,7 @@
 
 Courses that agents get stuck on, to improve how they get around in survival: towering, tunneling, jumping, doors,
 ladders, water, lava, odd blocks, crowds, thin footing, falling blocks, caves, and all of it mixed. Agents are given
-`goToCoordinates`, and `collectBlocks` on the collect courses.
+`goTo` with a position (`goToCoordinates` for a solution from before commands took targets), and `collectBlocks` on the collect courses.
 
 How to run it, and how solutions work, is in [../README.md](../README.md).
 

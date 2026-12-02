@@ -1,5 +1,5 @@
 // Send a message to a running agent through the MindServer and print what it says back.
-// A message that contains a command, like !stats or !goToCoordinates(0, 64, 0, 1), is executed directly without the model.
+// A message that contains a command, like !stats or !goTo("0, 64, 0", 1), is executed directly without the model.
 //
 // Usage: node tests/talk.js <agent> "<message>" [--port 8080] [--from tester] [--quiet 20] [--timeout 600]
 

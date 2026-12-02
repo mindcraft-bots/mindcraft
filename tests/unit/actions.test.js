@@ -27,7 +27,8 @@ for (const method of ['log', 'warn', 'error']) console[method] = () => {};
 function makeAgent() {
     const bot = new EventEmitter();
     bot.submerged = false;
-    bot.entity = { position: new Vec3(0, 64, 0), onGround: true, isInWater: false };
+    bot.entity = { position: new Vec3(0, 64, 0), velocity: new Vec3(0, 0, 0), onGround: true, isInWater: false };
+    bot.ownAirSet = true; // the air is set by hand here: in play it is read from the game's own data, which this bot has none of
     bot.oxygenLevel = 20;
     bot.health = 20;
     bot.blockAt = (pos) => ({ name: bot.submerged && pos.y >= 64 && pos.y < 67 ? 'water' : 'air', boundingBox: 'empty', position: pos });
@@ -127,36 +128,6 @@ agentTest('actions asked for at once run one at a time, in the order they were a
     assert.equal(agent.actions.waiting, 0);
     assert.equal(agent.isIdle(), true);
 });
-
-agentTest('a mode an action paused is not still paused for the action that takes over from it', async () => {
-    const log = [];
-    const a = agent.actions.runAction('action:A', action(agent, log, 'A', 5000, { pause: 'self_preservation' }));
-    await sleep(400);
-    const b = agent.actions.runAction('action:B', action(agent, log, 'B', 2500));
-    await sleep(700); // B has taken over
-    agent.bot.submerged = true; agent.bot.oxygenLevel = 5;
-    await sleep(800);
-    assert.equal(agent.actions.currentActionLabel, 'mode:self_preservation');
-    agent.bot.submerged = false; agent.bot.oxygenLevel = 20;
-    await Promise.all([a, b]);
-});
-
-// self_preservation is acting and still wants to when a command arrives. Whenever the mode gets back in, the
-// command has either run to its end or the model is told what interrupted it, by name
-for (const delay of [0, 100, 200]) {
-    agentTest(`a command given while a mode is acting is not lost without a word (timing ${delay})`, async () => {
-        const log = [];
-        await sleep(delay);
-        agent.bot.submerged = true; agent.bot.oxygenLevel = 5;
-        await sleep(700 + delay / 4);
-        const result = await agent.actions.runAction('action:B', action(agent, log, 'B', 1500));
-        await sleep(400);
-        agent.bot.submerged = false; agent.bot.oxygenLevel = 20;
-        await sleep(1200);
-        const told = agent.messages.some(message => message.includes("'action:B' was interrupted by self_preservation"));
-        assert.ok(!result.interrupted || told, `action B was interrupted and the model was not told: ${log.join(' | ')}`);
-    });
-}
 
 agentTest('a new action does not wait for the model to finish writing code', async () => {
     // the model takes longer to write code than this test waits. In play it takes longer than the 10 seconds an

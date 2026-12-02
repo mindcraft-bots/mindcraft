@@ -78,7 +78,7 @@ export const tests = [
     {
         name: 'tells the model when a command has bad arguments',
         rules: () => [
-            { match: 'come over', respond: use('goToCoordinates', { x: 1, y: 2 }) },
+            { match: 'come over', respond: use('blockAt', { x: 1, y: 2 }) },
             { match: "missing param 'z'", respond: 'I got the arguments wrong.' },
         ],
         run: async ({ agent }) => {
@@ -293,7 +293,7 @@ export const tests = [
             await command(`/give ${agent.name} coal 3`);
             agent.say('store your things');
             const said = await agent.expectOutput(/Storing them/);
-            assert.equal(said, 'Storing them. *putInChest items={"cobblestone":10,"coal":3}*');
+            assert.equal(said, 'Storing them. *putInChest items=10 cobblestone, 3 coal*');
             await agent.expectOutput(/Both are stored/, 30000);
             await agent.untilIdle();
             assert.equal(agent.inventory.cobblestone, 2);
@@ -376,7 +376,7 @@ export const tests = [
         gamemode: 'survival',
         run: async ({ agent, fill, at }) => {
             await fill(6, 0, 6, 10, 4, 10, 'bedrock hollow');
-            agent.command(`!goToCoordinates(${xyz(at(8, 1, 8))}, 0)`);
+            agent.command(`!goTo("${xyz(at(8, 1, 8))}", 0)`);
             await agent.expectOutput(/Pathfinding stopped|Unable to reach|Path not found/, 60000);
             await agent.untilIdle(60000);
         }

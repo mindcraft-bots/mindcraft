@@ -15,7 +15,7 @@ const round1 = (value) => Math.round(value * 10) / 10;
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 const BATCH = 16; // blocks asked for in one request
-const SEARCH_RANGE = 511; // the largest !searchForBlock takes: its range ends just under 512
+const SEARCH_RANGE = 511; // just under the largest range searchForBlock took, which every saved solution still has
 const WAIT_S = 5; // seconds idle after a round that brought nothing, before the next
 const POLL_MS = 1000;
 const STILL_WINDOW_S = 5;
@@ -90,11 +90,12 @@ export async function runBot(bot, solution, clock) {
 
     const command = async (name, params) => {
         const began = elapsed();
-        current = `${name} ${params.type}`;
+        const type = params.type ?? params.target?.block_type;
+        current = `${name} ${type}`;
         const res = await Promise.race([solution.command(agent, name, params), time_up]);
         current = null;
         const report = res ? String(res.error ?? res.result ?? '').replace(/\s+/g, ' ') : 'still running when the time was up';
-        row.commands.push({ t: round1(began), seconds: round1(elapsed() - began), name, type: params.type, report: report.substring(0, 400) });
+        row.commands.push({ t: round1(began), seconds: round1(elapsed() - began), name, type, report: report.substring(0, 400) });
         // a command that ends at once is not asked again at once
         if (elapsed() - began < 1) await sleep(1000);
         return report;
@@ -132,7 +133,7 @@ export async function runBot(bot, solution, clock) {
         // nothing in reach: go and look for it, then wait a moment before asking again
         fruitless++;
         row.searches++;
-        await command('searchForBlock', { type: target.search[turn++ % target.search.length], search_range: SEARCH_RANGE });
+        await command('goTo', { target: { block_type: target.search[turn++ % target.search.length] }, closeness: 4, search_range: SEARCH_RANGE });
         const waited_from = elapsed();
         while (!over() && elapsed() - waited_from < WAIT_S && fruitless > 0) await sleep(500);
         row.idle += Math.min(elapsed(), clock.seconds) - waited_from;

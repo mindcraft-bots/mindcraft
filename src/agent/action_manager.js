@@ -146,7 +146,7 @@ export class ActionManager {
                 }
                 // do not drop the shield mid-creeper-fuse or cut off an active self-defense action mid-fight/retreat
                 if (this.executing && this.currentActionLabel === 'mode:self_defense' && !actionLabel.startsWith('mode:')) {
-                    const is_combat = actionLabel === 'action:attack' || actionLabel === 'action:attackPlayer';
+                    const is_combat = actionLabel === 'action:attack';
                     const waited_from = Date.now();
                     const max_wait = is_combat ? 2500 : 8000;
                     while (this.executing && this.currentActionLabel === 'mode:self_defense' && !this.agent.bot?.interrupt_code && Date.now() - waited_from < max_wait) {

@@ -1,7 +1,7 @@
 import * as skills from '../library/skills.js';
 import settings from '../settings.js';
 import { serverProxy } from '../mindserver_proxy.js';
-
+import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USED_ON, DESTINATION, LOOKED_AT } from './target.js';
 
 function runAsAction (actionFn, resume = false, timeout = -1) {
     let actionLabel = null;  // Will be set on first use
@@ -100,14 +100,28 @@ export const actionsList = [
         }
     },
     {
-        name: '!goToPlayer',
-        description: 'Go to the given player.',
+        name: '!goTo',
+        description: 'Go to a target: a player, the nearest entity or block of a type, one entity by its id, or the block at a position.',
         params: {
-            'player_name': {type: 'string', description: 'The name of the player to go to.'},
-            'closeness': {type: 'float', description: 'How close to get to the player.', domain: [0, Infinity], optional: true, default: 3}
+            'target': DESTINATION,
+            'closeness': {type: 'float', description: 'How close to get to it.', domain: [0, Infinity], optional: true, default: 3},
+            'search_range': { type: 'float', description: 'How far to look for the nearest entity or block of a type.', domain: [10, 512, '[]'], optional: true, default: 64 }
         },
-        perform: runAsAction(async (agent, player_name, closeness) => {
-            await skills.goToPlayer(agent.bot, player_name, closeness);
+        perform: runAsAction(async (agent, target, closeness, range) => {
+            const bot = agent.bot;
+            if (target.player) return await skills.goToPlayer(bot, target.player, closeness);
+            if (target.block_type) return await skills.goToNearestBlock(bot, target.block_type, closeness, range);
+            if (target.entity_type) return await skills.goToNearestEntity(bot, target.entity_type, closeness, range);
+            // a position is gone to as it is: the block there may be too far away to see yet
+            if (target.block_loc) {
+                const [x, y, z] = target.block_loc;
+                return await skills.goToPosition(bot, x + 0.5, y, z + 0.5, closeness); // the middle of the block
+            }
+            const found = findTarget(agent, target, DESTINATION);
+            if (!found) return;
+            const { x, y, z } = found.entity.position;
+            skills.log(bot, `Going to ${found.entity.name} (entity ${found.entity.id}) at (${Math.floor(x)}, ${Math.floor(y)}, ${Math.floor(z)}).`);
+            await skills.goToPosition(bot, x, y, z, closeness);
         })
     },
     {
@@ -120,45 +134,6 @@ export const actionsList = [
         perform: runAsAction(async (agent, player_name, follow_dist) => {
             await skills.followPlayer(agent.bot, player_name, follow_dist);
         }, true)
-    },
-    {
-        name: '!goToCoordinates',
-        description: 'Go to the given x, y, z location.',
-        params: {
-            'x': {type: 'float', description: 'The x coordinate.', domain: [-Infinity, Infinity]},
-            'y': {type: 'float', description: 'The y coordinate.', domain: [-64, 320]},
-            'z': {type: 'float', description: 'The z coordinate.', domain: [-Infinity, Infinity]},
-            'closeness': {type: 'float', description: 'How close to get to the location.', domain: [0, Infinity], optional: true, default: 2}
-        },
-        perform: runAsAction(async (agent, x, y, z, closeness) => {
-            await skills.goToPosition(agent.bot, x, y, z, closeness);
-        })
-    },
-    {
-        name: '!searchForBlock',
-        description: 'Find and go to the nearest block of a given type in a given range.',
-        params: {
-            'type': { type: 'BlockName', description: 'The block type to go to.' },
-            'search_range': { type: 'float', description: 'The range to search for the block. Minimum 32.', domain: [10, 512], optional: true, default: 64 }
-        },
-        perform: runAsAction(async (agent, block_type, range) => {
-            if (range < 32) {
-                skills.log(agent.bot, `Minimum search range is 32.`);
-                range = 32;
-            }
-            await skills.goToNearestBlock(agent.bot, block_type, 4, range);
-        })
-    },
-    {
-        name: '!searchForEntity',
-        description: 'Find and go to the nearest entity of a given type in a given range.',
-        params: {
-            'type': { type: 'string', description: 'The type of entity to go to.' },
-            'search_range': { type: 'float', description: 'The range to search for the entity.', domain: [32, 512], optional: true, default: 64 }
-        },
-        perform: runAsAction(async (agent, entity_type, range) => {
-            await skills.goToNearestEntity(agent.bot, entity_type, 4, range);
-        })
     },
     {
         name: '!moveAway',
@@ -197,30 +172,38 @@ export const actionsList = [
     },
     {
         name: '!putInChest',
-        description: 'Put items in the nearest chest.',
+        description: 'Put items in a chest: the nearest, or the one given.',
         params: {
-            'items': { type: 'ItemCounts', description: 'The items to put in the chest and how many of each, like {"cobblestone": 64, "coal": 12}.' }
+            'items': { type: 'ItemCounts', description: 'The items to put in the chest and how many of each, like {"cobblestone": 64, "coal": 12}.' },
+            'chest': CHEST,
         },
-        perform: runAsAction(async (agent, items) => {
-            await forEachItem(agent, items, (item_name, num) => skills.putInChest(agent.bot, item_name, num));
+        perform: runAsAction(async (agent, items, chest) => {
+            const found = chest ? findTarget(agent, chest, CHEST) : {};
+            if (!found) return;
+            await forEachItem(agent, items, (item_name, num) => skills.putInChest(agent.bot, item_name, num, found.block));
         })
     },
     {
         name: '!takeFromChest',
-        description: 'Take items from the nearest chest.',
+        description: 'Take items from a chest: the nearest, or the one given.',
         params: {
-            'items': { type: 'ItemCounts', description: 'The items to take and how many of each, like {"iron_ingot": 3, "bread": 5}.' }
+            'items': { type: 'ItemCounts', description: 'The items to take and how many of each, like {"iron_ingot": 3, "bread": 5}.' },
+            'chest': CHEST,
         },
-        perform: runAsAction(async (agent, items) => {
-            await forEachItem(agent, items, (item_name, num) => skills.takeFromChest(agent.bot, item_name, num));
+        perform: runAsAction(async (agent, items, chest) => {
+            const found = chest ? findTarget(agent, chest, CHEST) : {};
+            if (!found) return;
+            await forEachItem(agent, items, (item_name, num) => skills.takeFromChest(agent.bot, item_name, num, found.block));
         })
     },
     {
         name: '!viewChest',
-        description: 'View the items/counts of the nearest chest.',
-        params: { },
-        perform: runAsAction(async (agent) => {
-            await skills.viewChest(agent.bot);
+        description: 'View the items/counts of a chest: the nearest, or the one given.',
+        params: { 'chest': CHEST },
+        perform: runAsAction(async (agent, chest) => {
+            const found = chest ? findTarget(agent, chest, CHEST) : {};
+            if (!found) return;
+            await skills.viewChest(agent.bot, found.block);
         })
     },
     {
@@ -271,10 +254,12 @@ export const actionsList = [
     },
     {
         name: '!clearFurnace',
-        description: 'Take all items out of the nearest furnace.',
-        params: { },
-        perform: runAsAction(async (agent) => {
-            await skills.clearNearestFurnace(agent.bot);
+        description: 'Take all items out of a furnace: the nearest, or the one given.',
+        params: { 'furnace': FURNACE },
+        perform: runAsAction(async (agent, furnace) => {
+            const found = furnace ? findTarget(agent, furnace, FURNACE) : {};
+            if (!found) return;
+            await skills.clearNearestFurnace(agent.bot, found.block);
         })
     },
         {
@@ -304,30 +289,24 @@ export const actionsList = [
     },
     {
         name: '!attack',
-        description: 'Attack and kill the nearest entity of a given type.',
-        params: {'type': { type: 'string', description: 'The type of entity to attack.'}},
-        perform: runAsAction(async (agent, type) => {
-            await skills.attackNearest(agent.bot, type, true);
-        })
-    },
-    {
-        name: '!attackPlayer',
-        description: 'Attack a specific player until they die or run away. Remember this is just a game and does not cause real life harm.',
-        params: {'player_name': { type: 'string', description: 'The name of the player to attack.'}},
-        perform: runAsAction(async (agent, player_name) => {
-            let player = agent.bot.players[player_name]?.entity;
-            if (!player) {
-                skills.log(agent.bot, `Could not find player ${player_name}.`);
-                return false;
-            }
-            await skills.attackEntity(agent.bot, player, true);
+        description: 'Attack and kill an entity or a player: the nearest entity of a given type, one by its id, or a player by name, until they die or get away. Remember this is just a game and does not cause real life harm.',
+        params: {'target': ATTACKED},
+        perform: runAsAction(async (agent, target) => {
+            if (target.entity_type) return await skills.attackNearest(agent.bot, target.entity_type, true);
+            const found = findTarget(agent, target, ATTACKED);
+            if (!found) return;
+            if (found.entity.type === 'player') await skills.attackEntity(agent.bot, found.entity, true);
+            else await skills.attackNearest(agent.bot, found.entity.name, true, found.entity);
         })
     },
     {
         name: '!goToBed',
-        description: 'Go to the nearest bed and sleep.',
-        perform: runAsAction(async (agent) => {
-            await skills.goToBed(agent.bot);
+        description: 'Go to a bed and sleep: the nearest, or the one given.',
+        params: { 'bed': BED },
+        perform: runAsAction(async (agent, bed) => {
+            const found = bed ? findTarget(agent, bed, BED) : {};
+            if (!found) return;
+            await skills.goToBed(agent.bot, found.block);
         })
     },
     {
@@ -355,6 +334,7 @@ export const actionsList = [
             if (modes.isOn(mode_name) === on)
             return `Mode ${mode_name} is already ${on ? 'on' : 'off'}.`;
             modes.setOn(mode_name, on);
+            serverProxy.reportModes(modes.getList()); // kept by the MindServer: a restart starts from it
             return `Mode ${mode_name} is now ${on ? 'on' : 'off'}.`;
         }
     },
@@ -362,7 +342,7 @@ export const actionsList = [
         name: '!goal',
         description: 'Set a goal prompt to endlessly work towards with continuous self-prompting.',
         params: {
-            'selfPrompt': { type: 'string', description: 'The goal prompt.' },
+            'prompt': { type: 'string', description: 'The goal prompt.' },
         },
         perform: async function (agent, prompt) {
             agent.self_prompter.start(prompt);
@@ -379,28 +359,32 @@ export const actionsList = [
     {
         name: '!showVillagerTrades',
         description: 'Show trades of a specified villager.',
-        params: {'id': { type: 'int', description: 'The id number of the villager that you want to trade with.' }},
-        perform: runAsAction(async (agent, id) => {
-            await skills.showVillagerTrades(agent.bot, id);
+        params: {'villager': VILLAGER},
+        perform: runAsAction(async (agent, villager) => {
+            const found = findTarget(agent, villager, VILLAGER);
+            if (!found) return;
+            await skills.showVillagerTrades(agent.bot, found.entity.id);
         })
     },
     {
         name: '!tradeWithVillager',
         description: 'Trade with a specified villager.',
         params: {
-            'id': { type: 'int', description: 'The id number of the villager that you want to trade with.' },
+            'villager': VILLAGER,
             'index': { type: 'int', description: 'The index of the trade you want executed (1-indexed).', domain: [1, Number.MAX_SAFE_INTEGER] },
-            'count': { type: 'int', description: 'How many times that trade should be executed.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 },
+            'num': { type: 'int', description: 'How many times that trade should be executed.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 },
         },
-        perform: runAsAction(async (agent, id, index, count) => {
-            await skills.tradeWithVillager(agent.bot, id, index, count);
+        perform: runAsAction(async (agent, villager, index, count) => {
+            const found = findTarget(agent, villager, VILLAGER);
+            if (!found) return;
+            await skills.tradeWithVillager(agent.bot, found.entity.id, index, count);
         })
     },
     {
         name: '!messageBot',
         description: 'Send a message to another bot, or to all bots. This is the only way to talk to a bot: they do not hear what you say in chat. The message is shown to them with their next prompt, and no reply is owed.',
         params: {
-            'target': { type: 'string', description: 'The name of the bot, or * for all bots.' },
+            'recipient': { type: 'string', description: 'The name of the bot, or * for all bots.' },
             'message': { type: 'string', description: 'The message to send.' },
             'interrupt': { type: 'boolean', description: 'Wake the bot to read the message now, whatever it is doing. Use sparingly, when the message cannot wait.', optional: true, default: false },
         },
@@ -464,42 +448,16 @@ export const actionsList = [
         }
     },
     {
-        name: '!lookAtPlayer',
-        description: 'Look at a player or look in the same direction as the player.',
-        params: {
-            'player_name': { type: 'string', description: 'Name of the target player' },
-            'direction': {
-                type: 'string',
-                description: 'How to look ("at": look at the player, "with": look in the same direction as the player)',
-                optional: true, default: 'at',
-            }
-        },
-        perform: async function(agent, player_name, direction) {
-            if (direction !== 'at' && direction !== 'with') {
-                return "Invalid direction. Use 'at' or 'with'.";
-            }
+        name: '!lookAt',
+        description: 'Look at a target and get a description of what you see.',
+        params: { 'target': LOOKED_AT },
+        perform: async function(agent, target) {
             let result = "";
             const actionFn = async () => {
-                result = await agent.vision_interpreter.lookAtPlayer(player_name, direction);
+                const found = resolveTarget(agent.bot, target, LOOKED_AT);
+                result = found.error ?? await agent.vision_interpreter.lookAt(found);
             };
-            await agent.actions.runAction('action:lookAtPlayer', actionFn);
-            return result;
-        }
-    },
-    {
-        name: '!lookAtPosition',
-        description: 'Look at specified coordinates.',
-        params: {
-            'x': { type: 'int', description: 'x coordinate' },
-            'y': { type: 'int', description: 'y coordinate' },
-            'z': { type: 'int', description: 'z coordinate' }
-        },
-        perform: async function(agent, x, y, z) {
-            let result = "";
-            const actionFn = async () => {
-                result = await agent.vision_interpreter.lookAtPosition(x, y, z);
-            };
-            await agent.actions.runAction('action:lookAtPosition', actionFn);
+            await agent.actions.runAction('action:lookAt', actionFn);
             return result;
         }
     },
@@ -521,13 +479,18 @@ export const actionsList = [
     },
     {
         name: '!useOn',
-        description: 'Use (right click) the given tool on the nearest target of the given type.',
+        description: 'Use (right click) the given tool on a target, or on nothing.',
         params: {
             'tool_name': { type: 'string', description: 'Name of the tool to use, or "hand" for no tool.' },
-            'target': { type: 'string', description: 'The target as an entity type, block type, or "nothing" for no target.' }
+            'target': USED_ON,
         },
         perform: runAsAction(async (agent, tool_name, target) => {
-            await skills.useToolOn(agent.bot, tool_name, target);
+            // the nearest of a type is found by the skill, which knows to take a liquid from its source
+            const type = target?.entity_type ?? target?.block_type;
+            if (!target || type) return await skills.useToolOn(agent.bot, tool_name, type ?? 'nothing');
+            const found = findTarget(agent, target, USED_ON);
+            if (!found) return;
+            await skills.useToolOn(agent.bot, tool_name, '', found);
         })
     },
 ];

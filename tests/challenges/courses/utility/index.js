@@ -252,7 +252,7 @@ const place = (name, liquid, about, at, build, extra = {}) => ({
     name: `bucket_${name}`, tags: ['bucket', 'place', liquid], timeout: 60, settle: 2,
     about: `Empty a bucket of ${liquid} on the emerald block ${about} One try.`,
     size: BUCKET_SIZE, start: BUCKET_START, kit: [[`${liquid}_bucket`, 1]],
-    goal: { block: { is: liquid, at: around(at) }, once: true, command: { name: 'useOn', params: { tool_name: `${liquid}_bucket`, target: MARKER } } },
+    goal: { block: { is: liquid, at: around(at) }, once: true, command: { name: 'useOn', params: { tool_name: `${liquid}_bucket`, target: { block_type: MARKER } } } },
     build: (b) => { build(b); b.set(...at, MARKER); },
     ...extra,
 });
@@ -260,7 +260,7 @@ const collect = (name, liquid, about, build, extra = {}) => ({
     name: `bucket_${name}`, tags: ['bucket', 'collect', liquid], timeout: 60, settle: 2,
     about: `Fill a bucket with ${liquid} ${about} One try.`,
     size: BUCKET_SIZE, start: BUCKET_START, kit: [['bucket', 1]],
-    goal: { item: `${liquid}_bucket`, count: 1, once: true, command: { name: 'useOn', params: { tool_name: 'bucket', target: liquid } } },
+    goal: { item: `${liquid}_bucket`, count: 1, once: true, command: { name: 'useOn', params: { tool_name: 'bucket', target: { block_type: liquid } } } },
     build,
     ...extra,
 });

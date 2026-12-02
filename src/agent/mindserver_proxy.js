@@ -175,6 +175,11 @@ class MindServerProxy {
     }
 
     /** What every agent in the game is doing now: [{name, status, action}]. Empty if the MindServer does not answer. */
+    /** Tells the MindServer how the agent's modes stand, after the agent changed one itself, so that it is kept. */
+    reportModes(modes) {
+        this.socket?.emit('modes-changed', modes.map(mode => ({ name: mode.name, on: !!mode.on })));
+    }
+
     getAgentStatuses() {
         return new Promise(resolve => {
             this.socket.timeout(4000).emit('get-agent-statuses', (err, res) => resolve(err ? [] : res));

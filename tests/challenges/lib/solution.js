@@ -92,6 +92,28 @@ const NAMES = ['Ada', 'Ben', 'Cleo', 'Dov', 'Eve', 'Finn', 'Gus', 'Hana', 'Ivy',
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
+// what a solution from before targets answers to a command of today
+const REFUSED_AS_NEW = /goTo is not a command|has no param 'target'|Param 'target' of \w+ must be a string/;
+
+/**
+ * A command of today as it was before commands took targets, for a solution saved then: {name, params}, or null
+ * when the command is the same as it was. A position keeps its decimals, which goToCoordinates took.
+ */
+function oldCommand(name, params) {
+    const target = params?.target;
+    if (!target) return null;
+    const rest = Object.fromEntries(Object.entries(params).filter(([key, value]) => key !== 'target' && value !== undefined));
+    if (name === 'goTo' && target.block_loc) {
+        const [x, y, z] = target.block_loc;
+        return { name: 'goToCoordinates', params: { x, y, z, ...(rest.closeness !== undefined && { closeness: rest.closeness }) } };
+    }
+    if (name === 'goTo' && target.block_type) return { name: 'searchForBlock', params: { type: target.block_type, ...(rest.search_range !== undefined && { search_range: rest.search_range }) } };
+    if (name === 'attack' && target.entity_type) return { name: 'attack', params: { type: target.entity_type } };
+    if (name === 'attack' && target.player) return { name: 'attackPlayer', params: { player_name: target.player } };
+    if (name === 'useOn' && (target.block_type || target.entity_type)) return { name: 'useOn', params: { ...rest, target: target.block_type ?? target.entity_type } };
+    return null;
+}
+
 export class Solution {
     /**
      * @param {string} name - a folder in solutions/, or "base".
@@ -167,9 +189,19 @@ export class Solution {
 
     /** Runs a command on an agent, like the Commands panel does. Resolves with what it reported when it ends. */
     command(agent, name, params = {}) {
-        return new Promise((resolve) => {
+        const send = (name, params) => new Promise((resolve) => {
             if (!this.inGame(agent)) return resolve({ error: 'agent is not in game' });
             this.socket.emit('run-command', agent, { name, params, from: 'runner' }, (res) => resolve(res ?? {}));
+        });
+        // the runners speak the commands of today. A solution saved before commands took targets refuses the
+        // first one it is sent, and gets that one and every one after it as it knows them
+        const old = oldCommand(name, params);
+        if (!old) return send(name, params);
+        if (this.old_commands) return send(old.name, old.params);
+        return send(name, params).then((res) => {
+            if (!REFUSED_AS_NEW.test(String(res.error ?? res.result ?? ''))) return res;
+            this.old_commands = true;
+            return send(old.name, old.params);
         });
     }
 

@@ -1,6 +1,7 @@
 import { getBlockId, getItemId } from "../../utils/mcdata.js";
 import { actionsList } from './actions.js';
 import { queryList } from './queries.js';
+import { convertTarget, describeTargetType, TARGET_DOCS, TARGET_FIELDS } from './target.js';
 
 // Commands are kept by their name with a "!" in front, as players type them. The models write them without.
 //
@@ -155,7 +156,7 @@ function convertItemCounts(commandName, name, value) {
 }
 
 function describeType(param) {
-    let text = TYPE_NAMES[param.type] ?? param.type;
+    let text = param.type === 'Target' ? describeTargetType(param) : TYPE_NAMES[param.type] ?? param.type;
     if (param.optional)
         text += param.default !== undefined ? `, optional, default ${JSON.stringify(param.default)}` : ', optional';
     return text;
@@ -212,6 +213,8 @@ function convertArg(command, name, param, value) {
         }
         case 'ItemCounts':
             return convertItemCounts(commandName, name, value);
+        case 'Target':
+            return convertTarget(commandName, name, param, value);
         default:
             throw new Error(`Command '${command.name}' parameter '${name}' has an unknown type: ${param.type}`);
     }
@@ -250,7 +253,9 @@ export function buildCommand(name, params = {}) {
     const args = [];
     const checked = {};
     for (const [param_name, param] of defined) {
-        if (!(param_name in params) || params[param_name] === null) {
+        // a target that can be left out may also be given as "nothing", which players type for no target
+        const no_target = param.type === 'Target' && typeof params[param_name] === 'string' && /^(nothing|none|)$/i.test(params[param_name].trim());
+        if (!(param_name in params) || params[param_name] === null || no_target) {
             if (param.optional) {
                 args.push(param.default);
                 continue;
@@ -329,12 +334,30 @@ export function commandBlock(name, params = {}) {
 
 const MAX_SHOWN_PARAM_LENGTH = 250;
 
+/**
+ * A param's value as a person would say it: a target is the thing it names, zombie, entity 4312 or (1, 64, -3),
+ * and items and their counts are "5 oak_log, 32 cobblestone". Anything else is as it was written.
+ */
+function readableValue(value) {
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        const keys = Object.keys(value);
+        if (keys.length === 1 && TARGET_FIELDS.includes(keys[0])) {
+            const inner = value[keys[0]];
+            if (keys[0] === 'block_loc') return `(${[].concat(inner).join(', ')})`;
+            return keys[0] === 'entity_id' ? `entity ${inner}` : String(inner);
+        }
+        if (keys.length > 0 && keys.every(key => typeof value[key] === 'number'))
+            return keys.map(key => `${value[key]} ${key}`).join(', ');
+    }
+    return JSON.stringify(value);
+}
+
 /** A short, readable form of a parsed command, for chat.*/
 export function formatCommand(parsed) {
     const params = Object.entries(parsed.params ?? {}).map(([name, value]) => {
         if (typeof value === 'string' && value.length > MAX_SHOWN_PARAM_LENGTH)
             value = value.substring(0, MAX_SHOWN_PARAM_LENGTH) + '...';
-        return `${name}=${JSON.stringify(value)}`;
+        return `${name}=${readableValue(value)}`;
     });
     return [withoutBang(parsed.commandName), ...params].join(' ');
 }
@@ -366,9 +389,13 @@ export function parseLegacyCommand(message) {
             arg = arg.substring(1, arg.length - 1);
         return arg;
     });
-    const defined = commandParams(command);
+    let defined = commandParams(command);
     const params = {};
-    // a last param of items and counts takes the rest of the arguments, as pairs: "oak_log", 5, "cobblestone", 32
+    // a param of items and counts takes the rest of the arguments, as pairs: "oak_log", 5, "cobblestone", 32.
+    // an optional param after it, like which chest, can then not be given in this form
+    const counts_at = defined.findIndex(([, param]) => param.type === 'ItemCounts');
+    if (counts_at >= 0 && defined.slice(counts_at + 1).every(([, param]) => param.optional))
+        defined = defined.slice(0, counts_at + 1);
     const last = defined[defined.length - 1];
     if (last && last[1].type === 'ItemCounts') {
         const pairs = args.splice(defined.length - 1);
@@ -425,6 +452,7 @@ export function getCommandSpec() {
             optional: !!param.optional,
             ...(param.default !== undefined && { default: param.default }),
             ...(param.domain && { domain: param.domain }),
+            ...(param.type === 'Target' && { accepts: param.accepts }),
         })),
     }));
 }
@@ -435,7 +463,8 @@ export function getCommandDocs(agent) {
         commandBlock('collectBlocks', { type: 'oak_log', num: 10 }) + '\n' +
         `Leave out "params" for a command without any, and leave out an optional param to get its default. Use one command per response, at the very end of it: anything after it is ignored. ` +
         `Only these blocks run commands. Writing a command's name in your message does nothing, so you can mention commands freely, ` +
-        `but don't say you are doing something without the block. Never write the old form with an exclamation mark.\n`;
+        `but don't say you are doing something without the block. Never write the old form with an exclamation mark.\n` +
+        TARGET_DOCS;
     for (let command of commandList) {
         if (command.operatorOnly || agent.blocked_actions?.map(withBang).includes(command.name)) {
             continue;
