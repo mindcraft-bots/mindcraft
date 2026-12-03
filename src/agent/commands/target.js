@@ -227,6 +227,10 @@ export const DESTINATION = targetParam({
     accepts: EVERY_FIELD, bare: ['entity_type', 'block_type', 'player'],
     description: 'Where to go: a player, the nearest entity or block of a type, one entity by its id, or the block at a position.',
 });
+export const FOLLOWED = targetParam({
+    accepts: ['player', 'entity_type', 'entity_id'], bare: ['entity_type', 'player'],
+    description: 'Who or what to follow: a player, the nearest entity of a type, or one entity by its id.',
+});
 export const LOOKED_AT = targetParam({
     accepts: EVERY_FIELD, bare: ['entity_type', 'block_type', 'player'],
     description: 'What to look at.',

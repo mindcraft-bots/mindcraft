@@ -1,5 +1,6 @@
 // What the bot does by reflex, on the physics tick, whatever else is moving it: it is not carried into lava, it
-// does not let go of an edge over a drop, and it bats a ghast's fireball back. They run from the one tick loop
+// does not let go of an edge over a drop, it bats a ghast's fireball back, and it hits a phantom that swoops at
+// it. They run from the one tick loop
 // (src/utils/tick.js), which says how cheap anything here has to be.
 import { Vec3 } from 'vec3';
 import { onTick } from '../utils/tick.js';
@@ -7,6 +8,7 @@ import { onTick } from '../utils/tick.js';
 /** Starts the reflexes for a bot. Called once, right after initBot. */
 export function installReflexes(bot) {
     watchFireballs(bot);
+    watchSwoopers(bot);
     watchHazards(bot);
     watchHollows(bot);
 }
@@ -52,31 +54,127 @@ function watchHollows(bot) {
     });
 }
 
-// A ghast's fireball that is hit flies off the way the one who hit it is looking: a player bats it back.
-// The bot does the same. When one comes within seven blocks it stops, looks at it, and hits it as soon as it is
-// near enough. That is three or four ticks standing still, and the fireball goes back the way it came.
+// A ghast's fireball that is hit flies off the way the one who hit it is looking: a player bats it back at the
+// ghast. The bot does the same, whatever else it is doing.
+//
+// (y1a) What was wrong with this before, from the log of bots killed on a bridge (results/y1a_dbg1):
+//   - The server sends where a fireball is about twice a second, and mineflayer does not move it in between. The
+//     bot saw one stand 12 blocks off for half a second, then 6 blocks off, then it blew up in its face: "within
+//     reach" was seen for one fireball in three. So where the fireball is now is worked out here, every tick, from
+//     how a fireball flies (it gains 0.1 a tick and keeps 0.95 of its speed), and put right at each word from the server.
+//   - It ran before the pathfinder, which set the walking keys and its own look again in the same tick. It now runs
+//     after, and the pathfinder is told to hold for as long as a fireball is being dealt with.
+//   - It looked at the fireball, which comes at the bot's middle, so from the eyes the look was down, and a
+//     fireball that was hit went into the ground at the bot's feet. It now looks at the ghast, which is where
+//     the fireball should go, and looks a tick before it swings: the server takes the look it was last sent.
+//   - A swing the server finds out of reach costs nothing, so the bot swings on every tick from a little before
+//     the fireball can be in reach until it is gone. Being a tick or two wrong about where it is does not matter.
 function watchFireballs(bot) {
-    const balls = new Map(); // entity id -> { entity, last distance }
-    bot.on('entitySpawn', (entity) => { if (entity?.name === 'fireball') balls.set(entity.id, { entity, last: Infinity }); });
+    const balls = new Map(); // entity id -> what is known of it
+    const REACT = 9.5; // blocks from the eyes, as worked out, at which the bot stops and turns to the ghast
+    const SWING = 8.5; // and from which it swings
+    bot.on('entitySpawn', (entity) => {
+        if (entity?.name !== 'fireball' || !bot.entity) return;
+        const from = entity.position.clone();
+        // who shot it: the ghast nearest to where it appeared
+        let shooter = null, nearest = 10;
+        for (const other of Object.values(bot.entities)) {
+            if (other.name !== 'ghast') continue;
+            const distance = other.position.offset(0, 2, 0).distanceTo(from);
+            if (distance < nearest) { shooter = other; nearest = distance; }
+        }
+        balls.set(entity.id, { entity, from, seen: from.clone(), at: from.clone(), dir: null, speed: 0.1, shooter, looked: 0, swung: false, server: Infinity, done: false, began: 0 });
+    });
     bot.on('entityGone', (entity) => { if (entity) balls.delete(entity.id); });
     onTick(bot, 'fireballs', () => {
         if (balls.size === 0 || !bot.entity || bot.health <= 0) return;
         const eye = bot.entity.position.offset(0, 1.62, 0);
+        const middle = bot.entity.position.offset(0, 0.9, 0);
+        let coming = null, coming_distance = REACT;
         for (const [id, ball] of balls) {
             const entity = ball.entity;
             if (entity.isValid === false || !bot.entities[id]) { balls.delete(id); continue; }
-            const distance = entity.position.distanceTo(eye);
-            const coming = distance < ball.last;
-            ball.last = distance;
-            if (distance > 10 || !coming) continue;
-            for (const key of ['forward', 'back', 'left', 'right', 'sprint']) bot.setControlState(key, false);
-            bot.lookAt(entity.position, true).catch(() => {});
-            if (distance < 5.6) {
-                try { bot.attack(entity); } catch (err) { /* gone already */ }
+            ball.speed = Math.min(1.9, (ball.speed + 0.1) * 0.95);
+            const pos = entity.position;
+            if (pos.x !== ball.seen.x || pos.y !== ball.seen.y || pos.z !== ball.seen.z) {
+                // word from the server: where it is, and from the last two places which way it is going
+                const step = pos.minus(ball.seen);
+                const length = step.norm();
+                if (length > 0.3) ball.dir = step.scaled(1 / length);
+                const server = pos.distanceTo(eye);
+                if (ball.swung && server > ball.server + 0.5) ball.done = true; // it was hit and is on its way back
+                ball.server = server;
+                ball.seen = pos.clone();
+                ball.at = pos.clone();
+            } else {
+                // until the first word of its direction it is taken to be coming at the bot, as a ghast aims
+                let dir = ball.dir;
+                if (!dir) {
+                    const to = middle.minus(ball.at);
+                    const length = to.norm();
+                    dir = length > 0.01 ? to.scaled(1 / length) : null;
+                }
+                if (dir) ball.at = ball.at.plus(dir.scaled(ball.speed));
             }
-            break;
+            if (ball.done) continue;
+            const to_bot = middle.minus(ball.at);
+            if (ball.dir) {
+                // not for the bot: it passes more than three blocks off, or it is past and going away
+                const along = to_bot.dot(ball.dir);
+                const miss = to_bot.minus(ball.dir.scaled(along)).norm();
+                if (miss > 3.5 || (along < -1 && !ball.began)) continue;
+            }
+            const distance = ball.at.distanceTo(eye);
+            if (ball.began && Date.now() - ball.began > 2500) { ball.done = true; continue; } // never let one hold the bot for long
+            if (distance < coming_distance) { coming = ball; coming_distance = distance; }
         }
-    }, { phase: 'early' });
+        if (!coming) return;
+        if (!coming.began) coming.began = Date.now();
+        // stand still, and keep whoever is walking the bot from walking it on. Sneak is left as it is: at the end
+        // of a bridge it is what holds the bot on
+        if (bot.pathfinder) bot.pathfinder.holdUntil = performance.now() + 200;
+        for (const key of ['forward', 'back', 'left', 'right', 'sprint', 'jump']) bot.setControlState(key, false);
+        if (bot.entity.onGround) { bot.entity.velocity.x = 0; bot.entity.velocity.z = 0; }
+        const shooter = coming.shooter;
+        const back_to = shooter && shooter.isValid !== false && bot.entities[shooter.id] === shooter ? shooter.position.offset(0, (shooter.height ?? 4) / 2, 0) : coming.from;
+        bot.lookAt(back_to, true).catch(() => {});
+        if (coming.looked >= 1 && coming_distance < SWING) {
+            try { bot.attack(coming.entity); coming.swung = true; } catch (err) { /* gone already */ }
+        }
+        coming.looked++;
+    });
+}
+
+// (y1a) A phantom circles high over the bot and swoops at it. It does its harm by touching the bot, and a phantom
+// that is hurt on its way in breaks off and goes back up: so whatever the bot is doing and whatever it holds, it
+// hits a phantom that comes within reach. With a sword in hand that is also how one is killed without a bow.
+// The server does not ask where the bot is looking for a hit, so nothing is turned and nothing is stopped.
+function watchSwoopers(bot) {
+    let last_hit = 0;
+    let count = 0, about = false;
+    onTick(bot, 'phantoms', () => {
+        if (!bot.entity || bot.health <= 0) return;
+        // whether there is any phantom about is looked up twice a second, the rest only while there is
+        if (count++ % 10 === 0) {
+            about = false;
+            for (const id in bot.entities) if (bot.entities[id].name === 'phantom') { about = true; break; }
+        }
+        if (!about) return;
+        const now = Date.now();
+        if (now - last_hit < 250) return;
+        const eye = bot.entity.position.offset(0, 1.62, 0);
+        let nearest = null, nearest_distance = 3.4;
+        for (const id in bot.entities) {
+            const entity = bot.entities[id];
+            if (entity.name !== 'phantom' || entity.isValid === false) continue;
+            const distance = entity.position.offset(0, 0.25, 0).distanceTo(eye);
+            if (distance < nearest_distance) { nearest = entity; nearest_distance = distance; }
+        }
+        // a weapon hits at its full strength only when it has recovered. Nearer than two blocks the hit is made
+        // anyway: weak or not, it turns the phantom away
+        if (!nearest || (nearest_distance > 2.2 && now - Math.max(last_hit, bot._last_swing ?? 0) < 650)) return;
+        try { bot.attack(nearest); last_hit = bot._last_swing = now; } catch (err) { /* gone already */ }
+    });
 }
 
 function watchHazards(bot) {

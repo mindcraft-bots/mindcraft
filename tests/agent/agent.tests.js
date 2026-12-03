@@ -360,11 +360,15 @@ export const tests = [
             // a mode that cuts an action short tells the model so, and the model is what picks the action up again
             { match: 'was interrupted by self_preservation', respond: 'Back to the logs.\n' + use('collectBlocks', { type: 'oak_log', num: 6 }) },
         ],
-        run: async ({ agent, fill, command }) => {
+        run: async ({ agent, fill, command, block }) => {
             // in the middle of the site: a drop knocked off the edge of the platform is a log the test can never count
             await fill(6, 0, 7, 8, 0, 8, 'oak_log');
+            const logs = [6, 7, 8].flatMap(x => [7, 8].map(z => [x, 0, z]));
+            await waitFor(() => logs.every(spot => block(...spot)?.name === 'oak_log'), 5000, 'the six logs to stand');
             agent.say('gather six logs');
-            await waitFor(() => agent.inventory.oak_log >= 1, 40000, 'the agent to get its first log');
+            // the first log broken, not the first picked up: an agent that leaves the drops lying and fetches them
+            // in one round has all six at once, and there is nothing left to interrupt
+            await waitFor(() => logs.some(spot => block(...spot)?.name !== 'oak_log'), 40000, 'the agent to break its first log');
             await command(`/damage ${agent.name} 17`);
             await agent.expectOutput(/dying/, 10000);
             await agent.expectOutput(/Back to the logs/, 40000);
@@ -379,6 +383,36 @@ export const tests = [
             agent.command(`!goTo("${xyz(at(8, 1, 8))}", 0)`);
             await agent.expectOutput(/Pathfinding stopped|Unable to reach|Path not found/, 60000);
             await agent.untilIdle(60000);
+        }
+    },
+    {
+        name: 'follows an entity for a number of seconds, and a player until it is stopped',
+        run: async ({ agent, command, at, bot }) => {
+            const spot = at(7, 1, 7);
+            await command(`/summon cow ${spot.x} ${spot.y} ${spot.z} {NoAI:1b,Tags:["follow_test"]}`);
+            try {
+                // what lies near is picked up on the way
+                const drop = at(3, 1, 3);
+                await command(`/summon item ${drop.x} ${drop.y} ${drop.z} {Item:{id:"minecraft:emerald",count:1}}`);
+                agent.command('!follow("cow", 6, 2)');
+                await agent.expectOutput(/actively following cow \(entity \d+\) for 6 seconds/);
+                // it ends by itself when the time is up, and is not taken up again
+                await agent.expectOutput(/Followed cow \(entity \d+\) for [67] seconds/, 20000);
+                await agent.untilIdle(10000);
+                agent.command('!inventory');
+                await agent.expectOutput(/emerald: 1/);
+                // with no time limit it goes on until it is stopped
+                agent.command(`!follow("${bot.username}", -1)`);
+                await agent.untilAction('action:follow');
+                agent.command('!stop');
+                await agent.untilIdle(10000);
+                // nothing there to follow is said, not thrown
+                agent.command('!follow("warden", 5)');
+                await agent.expectOutput(/warden/i);
+                await agent.untilIdle(10000);
+            } finally {
+                await command('/kill @e[tag=follow_test]');
+            }
         }
     },
 ];

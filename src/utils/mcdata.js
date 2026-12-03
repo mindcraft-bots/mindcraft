@@ -149,7 +149,7 @@ export function initBot(username) {
 /** Loads the game data of a Minecraft version. Done when a bot logs in, and by tests that have no bot. */
 // Which mobs are enemies depends on what they have done to the bot, which is kept in mobs.js. The names stay here
 // for the many callers of mc.isHostile.
-export { isHuntable, isHostile, isNeutral, noteAggro } from '../agent/library/mobs.js';
+export { isHuntable, isHostile, isNeutral, isHarmless, isBabyPiglin, noteAggro } from '../agent/library/mobs.js';
 
 export function useVersion(version) {
     mc_version = version;

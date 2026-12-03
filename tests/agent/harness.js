@@ -13,7 +13,7 @@ const repo_root = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..
 
 const ALL_MODES_OFF = {
     self_preservation: false, unstuck: false, cowardice: false, self_defense: false, hunting: false,
-    item_collecting: false, torch_placing: false, elbow_room: false, idle_staring: false, cheat: false,
+    item_collecting: false, torch_placing: false, elbow_room: false, idle_staring: false, door_closing: false, cheat: false,
 };
 
 /** A running agent, as seen from the MindServer. */

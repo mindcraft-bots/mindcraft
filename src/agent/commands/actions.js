@@ -1,7 +1,7 @@
 import * as skills from '../library/skills.js';
 import settings from '../settings.js';
 import { serverProxy } from '../mindserver_proxy.js';
-import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USED_ON, DESTINATION, LOOKED_AT } from './target.js';
+import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USED_ON, DESTINATION, LOOKED_AT, FOLLOWED } from './target.js';
 
 function runAsAction (actionFn, resume = false, timeout = -1) {
     let actionLabel = null;  // Will be set on first use
@@ -125,15 +125,30 @@ export const actionsList = [
         })
     },
     {
-        name: '!followPlayer',
-        description: 'Endlessly follow the given player.',
+        name: '!follow',
+        description: 'Follow a player or an entity for a number of seconds. Being interrupted ends it, when you defend yourself for one: give the command again to go on following.',
         params: {
-            'player_name': {type: 'string', description: 'name of the player to follow.'},
+            'target': FOLLOWED,
+            'seconds': { type: 'int', description: 'The number of seconds to follow for. -1 for until interrupted.', domain: [-1, Number.MAX_SAFE_INTEGER] },
             'follow_dist': {type: 'float', description: 'The distance to follow from.', domain: [0, Infinity], optional: true, default: 4}
         },
-        perform: runAsAction(async (agent, player_name, follow_dist) => {
-            await skills.followPlayer(agent.bot, player_name, follow_dist);
-        }, true)
+        perform: runAsAction(async (agent, target, seconds, follow_dist) => {
+            const bot = agent.bot;
+            if (target.player) return await skills.followPlayer(bot, target.player, follow_dist, seconds);
+            const first = findTarget(agent, target, FOLLOWED);
+            if (!first) return;
+            // one entity by its id is followed until it is gone. The nearest of a type: when that one is lost, the nearest again
+            let entity = first.entity;
+            const find = () => {
+                if (bot.entities[entity.id] === entity) return entity;
+                if (!target.entity_type) return null;
+                const again = resolveTarget(bot, target, FOLLOWED);
+                if (again.error) return null;
+                entity = again.entity;
+                return entity;
+            };
+            await skills.followEntity(bot, find, follow_dist, seconds);
+        })
     },
     {
         name: '!moveAway',
@@ -290,9 +305,21 @@ export const actionsList = [
     {
         name: '!attack',
         description: 'Attack and kill an entity or a player: the nearest entity of a given type, one by its id, or a player by name, until they die or get away. Remember this is just a game and does not cause real life harm.',
-        params: {'target': ATTACKED},
-        perform: runAsAction(async (agent, target) => {
-            if (target.entity_type) return await skills.attackNearest(agent.bot, target.entity_type, true);
+        params: {
+            'target': ATTACKED,
+            // (y2b) a hunt in one call: without it a herd takes a call, and a turn of the model, for each animal
+            'num': { type: 'int', description: 'With an entity_type: how many of that type to kill, one after another, picking up what each drops.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
+        },
+        perform: runAsAction(async (agent, target, num) => {
+            if (target.entity_type) {
+                let killed = 0;
+                for (let i = 0; i < (num ?? 1) && !agent.bot.interrupt_code; i++) {
+                    if (!await skills.attackNearest(agent.bot, target.entity_type, true)) break;
+                    killed++;
+                }
+                if ((num ?? 1) > 1) skills.log(agent.bot, `Killed ${killed} of the ${num} ${target.entity_type} asked for.`);
+                return;
+            }
             const found = findTarget(agent, target, ATTACKED);
             if (!found) return;
             if (found.entity.type === 'player') await skills.attackEntity(agent.bot, found.entity, true);

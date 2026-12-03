@@ -319,6 +319,13 @@ export const courses = [
         protect: [...['cobblestone', 'oak_planks', 'spruce_planks', 'bricks', 'stone_bricks', 'dark_oak_planks', 'birch_planks', 'packed_mud', 'white_wool', 'oak_log', 'glass',
             'ladder', 'oak_trapdoor', 'oak_door', 'iron_door', 'spruce_door', 'stone_pressure_plate'].map(block => ({ box: [3, 0, 2, 16, 10, 11], block })),
             { box: [3, 0, 0, 20, 10, 13], block: 'oak_fence' }, { box: [3, 0, 0, 20, 10, 13], block: 'oak_fence_gate' }],
+        // and everything it opened on the way is shut behind it
+        end: [
+            { block: 'oak_door[open=false]', at: [[3, 1, 6], [10, 6, 8]], note: 'door left open' },
+            { block: 'spruce_door[open=false]', at: [[16, 1, 8]], note: 'door left open' },
+            { block: 'oak_fence_gate[open=false]', at: [[5, 6, 6], [20, 1, 3]], note: 'gate left open' },
+            { block: 'oak_trapdoor[open=false]', at: [[9, 5, 3], [15, 5, 4]], note: 'trapdoor left open' },
+        ],
         build(b) {
             b.fill(0, 0, 0, 23, 0, 13, 'grass_block');
             // the only way from the west half to the east half is inside the house

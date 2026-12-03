@@ -83,6 +83,7 @@ export function readOrigin(name) {
 export const MODES = {
     self_preservation: true, unstuck: true, cowardice: false, self_defense: true,
     hunting: false, item_collecting: false, torch_placing: false, elbow_room: false, idle_staring: false, cheat: false,
+    door_closing: true, // as in play: a door the agent opened is shut behind it
 };
 
 const NAMES = ['Ada', 'Ben', 'Cleo', 'Dov', 'Eve', 'Finn', 'Gus', 'Hana', 'Ivy', 'Jax', 'Kit', 'Leo', 'Mia', 'Ned', 'Oto', 'Pip',
@@ -187,6 +188,20 @@ export class Solution {
 
     inGame(agent) {
         return !this.exited && this.status[agent]?.in_game === true;
+    }
+
+    /**
+     * Whether an agent is doing nothing: no action of its own or of a mode, and not waiting on a model. Asked of
+     * the MindServer for all agents at once and kept for a second. null when it can not be told (a solution from
+     * before agents answered this).
+     */
+    async idle(agent) {
+        if (!this.statuses || Date.now() - this.statuses.at > 1000) {
+            this.statuses = { at: Date.now(), all: new Promise(resolve => this.socket.timeout(3000).emit('get-agent-statuses', (err, res) => resolve(err ? null : res))) };
+        }
+        const all = await this.statuses.all;
+        const mine = Array.isArray(all) ? all.find(entry => entry.name === agent) : null;
+        return mine?.status ? mine.status === 'idle' : null;
     }
 
     /** Runs a command on an agent, like the Commands panel does. Resolves with what it reported when it ends. */

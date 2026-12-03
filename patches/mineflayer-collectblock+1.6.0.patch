@@ -1,13 +1,19 @@
 diff --git a/node_modules/mineflayer-collectblock/lib/CollectBlock.js b/node_modules/mineflayer-collectblock/lib/CollectBlock.js
-index 445df38..4647d4f 100644
+index 445df38..2785832 100644
 --- a/node_modules/mineflayer-collectblock/lib/CollectBlock.js
 +++ b/node_modules/mineflayer-collectblock/lib/CollectBlock.js
-@@ -18,9 +18,11 @@ const BlockVeins_1 = require("./BlockVeins");
+@@ -18,9 +18,17 @@ const BlockVeins_1 = require("./BlockVeins");
  const Targets_1 = require("./Targets");
  const events_1 = require("events");
  const util_1 = require("util");
 +// A drop that hasn't been picked up this long after reaching it never will be, it is stuck somewhere out of reach
 +const PICKUP_TIMEOUT_MS = 3000;
++// (y2c) where the time of a collect goes: bot._cprof is set by collectBlock in skills.js when COLLECT_PROF is on
++function cprof(bot, key, since) {
++    if (bot._cprof)
++        bot._cprof[key] = (bot._cprof[key] || 0) + Date.now() - since;
++    return Date.now();
++}
  function collectAll(bot, options) {
      return __awaiter(this, void 0, void 0, function* () {
 -        while (!options.targets.empty) {
@@ -15,7 +21,19 @@ index 445df38..4647d4f 100644
              yield (0, Inventory_1.emptyInventoryIfFull)(bot, options.chestLocations, options.itemFilter);
              const closest = options.targets.getClosest();
              if (closest == null)
-@@ -38,16 +40,31 @@ function collectAll(bot, options) {
+@@ -28,8 +36,11 @@ function collectAll(bot, options) {
+             switch (closest.constructor.name) {
+                 case 'Block': {
+                     const goal = new mineflayer_pathfinder_1.goals.GoalLookAtBlock(closest.position, bot.world);
++                    let t = Date.now();
+                     yield bot.pathfinder.goto(goal);
++                    t = cprof(bot, 'goto_block', t);
+                     yield mineBlock(bot, closest, options);
++                    cprof(bot, 'mine', t);
+                     // TODO: options.ignoreNoPath
+                     break;
+                 }
+@@ -38,16 +49,34 @@ function collectAll(bot, options) {
                      if (!closest.isValid)
                          break;
                      const tempEvents = new TemporarySubscriber_1.TemporarySubscriber(bot);
@@ -39,21 +57,24 @@ index 445df38..4647d4f 100644
                      });
 -                    yield bot.pathfinder.goto(new mineflayer_pathfinder_1.goals.GoalFollow(closest, 0));
 -                    yield waitForPickup;
++                    let t = Date.now();
 +                    try {
 +                        yield bot.pathfinder.goto(new mineflayer_pathfinder_1.goals.GoalFollow(closest, 0)).catch(err => {
 +                            if (!gone)
 +                                throw err;
 +                        });
++                        t = cprof(bot, 'goto_drop', t);
 +                        yield Promise.race([waitForPickup, new Promise(resolve => { timer = setTimeout(resolve, PICKUP_TIMEOUT_MS); })]);
 +                    }
 +                    finally {
++                        cprof(bot, 'pickup_wait', t);
 +                        clearTimeout(timer);
 +                        tempEvents.cleanup();
 +                    }
                      break;
                  }
                  default: {
-@@ -58,6 +75,119 @@ function collectAll(bot, options) {
+@@ -58,6 +87,119 @@ function collectAll(bot, options) {
          }
      });
  }
@@ -173,7 +194,7 @@ index 445df38..4647d4f 100644
  const equipToolOptions = {
      requireHarvest: true,
      getFromChest: true,
-@@ -71,24 +201,101 @@ function mineBlock(bot, block, options) {
+@@ -71,32 +213,129 @@ function mineBlock(bot, block, options) {
              options.targets.removeTarget(block);
              return;
          }
@@ -200,11 +221,17 @@ index 445df38..4647d4f 100644
 +            let dropped = false;
 +            tempEvents.subscribeTo('itemDrop', (entity) => {
 +                if (entity.position.distanceTo(block.position.offset(0.5, 0.5, 0.5)) <= 0.5) {
-+                    options.targets.appendTarget(entity);
++                    // (y2c) the caller may ask for the drops to be left lying and listed, to fetch several in one go
++                    if (options.leaveDrops)
++                        options.leaveDrops.push(entity);
++                    else
++                        options.targets.appendTarget(entity);
 +                    dropped = true;
 +                }
 +            });
++            let t = Date.now();
 +            yield landFirst(bot, block);
++            t = cprof(bot, 'land', t);
 +            // (w4) glowstone hangs from ceilings in clusters, and a bot on top of one mined the block under its
 +            // own feet and fell twenty blocks, often into lava
 +            {
@@ -231,6 +258,12 @@ index 445df38..4647d4f 100644
 +            const digMs = bot.digTime(block);
 +            if (isWater(blockAt(1.62)) && hasNoAirAbove(blockAt) && digMs > 18000) {
 +                throw (0, Util_1.error)('AirBudget', `Digging ${block.name} under a flooded roof would take ${(digMs / 1000).toFixed(1)}s`);
++            }
++            // (y2c) with the head under water a breath is 15 s, and a dig that is broken off starts again from nothing.
++            // Obsidian under two blocks of water is 47 s: the bot dug 13 s, was pulled up for air by
++            // self_preservation, which ends the request, was sent back, and did that until the time was up
++            if (isWater(blockAt(1.62)) && digMs > 12000) {
++                throw (0, Util_1.error)('AirBudget', `Digging ${block.name} with the head under water would take ${(digMs / 1000).toFixed(1)}s, longer than a breath lasts`);
 +            }
 +            bot._digEndTime = Date.now() + digMs;
 +            const anchor = bot.entity.position.clone();
@@ -267,9 +300,13 @@ index 445df38..4647d4f 100644
 +            };
 +            bot.on('physicsTick', holdDuringDig);
 +            try {
++                t = Date.now();
++                if (bot._cprof)
++                    bot._cprof.dig_expected = (bot._cprof.dig_expected || 0) + digMs;
 +                yield bot.dig(block, true); // turning the head at a player's pace took up to a second
 +            }
 +            finally {
++                t = cprof(bot, 'dig', t);
 +                bot.removeListener('physicsTick', holdDuringDig);
 +                bot._digEndTime = 0;
 +                bot.setControlState('forward', false);
@@ -279,6 +316,7 @@ index 445df38..4647d4f 100644
 +                bot.setControlState('jump', false);
 +            }
 +            // Waiting for items to drop, and one tick more once the first is there
++            t = Date.now();
              yield new Promise(resolve => {
                  let remainingTicks = 10;
                  tempEvents.subscribeTo('physicsTick', () => {
@@ -288,8 +326,10 @@ index 445df38..4647d4f 100644
                      if (remainingTicks <= 0) {
                          tempEvents.cleanup();
                          resolve();
-@@ -97,6 +304,8 @@ function mineBlock(bot, block, options) {
+                     }
+                 });
              });
++            cprof(bot, 'drop_wait', t);
          }
          finally {
 +            bot._miningBlock = false;
@@ -297,17 +337,18 @@ index 445df38..4647d4f 100644
              tempEvents.cleanup();
          }
      });
-@@ -181,7 +390,8 @@ class CollectBlock {
+@@ -181,7 +420,9 @@ class CollectBlock {
                  ignoreNoPath: (_b = options.ignoreNoPath) !== null && _b !== void 0 ? _b : false,
                  chestLocations: (_c = options.chestLocations) !== null && _c !== void 0 ? _c : this.chestLocations,
                  itemFilter: (_d = options.itemFilter) !== null && _d !== void 0 ? _d : this.itemFilter,
 -                targets: this.targets
 +                targets: this.targets,
++                leaveDrops: options.leaveDrops,
 +                isCancelled: () => this.cancelled
              };
              if (this.bot.pathfinder == null) {
                  throw (0, Util_1.error)('UnresolvedDependency', 'The mineflayer-collectblock plugin relies on the mineflayer-pathfinder plugin to run!');
-@@ -196,12 +406,14 @@ class CollectBlock {
+@@ -196,12 +437,14 @@ class CollectBlock {
              }
              if (!optionsFull.append)
                  yield this.cancelTask();
@@ -322,7 +363,7 @@ index 445df38..4647d4f 100644
              try {
                  yield collectAll(this.bot, optionsFull);
              }
-@@ -213,11 +425,18 @@ class CollectBlock {
+@@ -213,11 +456,18 @@ class CollectBlock {
                      throw err;
              }
              finally {
@@ -341,7 +382,7 @@ index 445df38..4647d4f 100644
      /**
       * Loads all touching blocks of the same type to the given block and returns them as an array.
       * This effectively acts as a flood fill algorithm to retrieve blocks in the same ore vein and similar.
-@@ -237,17 +456,33 @@ class CollectBlock {
+@@ -237,17 +487,33 @@ class CollectBlock {
       */
      cancelTask(cb) {
          return __awaiter(this, void 0, void 0, function* () {

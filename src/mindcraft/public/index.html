@@ -225,9 +225,6 @@
         .pill.acting { color: var(--green); }
         .pill.thinking { color: var(--text); }
         /* a request to the model is out: three dots after the pill's text, one after another */
-        .pill.waiting::after { content: "..."; display: inline-block; overflow: hidden; vertical-align: bottom; width: 0; margin-left: 1px; animation: waiting 1.2s steps(4, jump-none) infinite; }
-        @keyframes waiting { to { width: 3ch; } }
-        @media (prefers-reduced-motion: reduce) { .pill.waiting::after { animation: none; width: 3ch; } }
         .pill.stopped { color: var(--red); }
         .pill.warn { color: var(--amber); }
         .agent-head .actions { margin-left: auto; display: flex; gap: 2px; }
@@ -330,12 +327,11 @@
         .history-bar label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
         .turn .cmd { font-style: italic; color: var(--blue); }
         .history .none { color: var(--faint); }
-        /* text message bubbles: the agent's own on the right, everyone else's on the left under their name */
+        /* text message bubbles: the agent's own on the right, everyone else's on the left, each under its sender's name */
         .history { gap: 6px; }
         .turn { white-space: pre-wrap; overflow-wrap: anywhere; align-self: flex-start; max-width: 82%; padding: 6px 10px; background: var(--panel-3); border-radius: 14px 14px 14px 4px; }
         .turn .who { display: block; font-weight: 650; font-size: 11px; margin-bottom: 1px; }
         .turn.assistant { align-self: flex-end; background: #2a5a88; color: #f2f7fc; border-radius: 14px 14px 4px 14px; }
-        .turn.assistant .who { display: none; }
         .turn.assistant .cmd { color: #bcdcf7; }
         .turn.system { color: var(--muted); font-size: 12px; }
         .turn.prompt { align-self: stretch; max-width: none; border-radius: 6px; background: transparent; border: 1px dashed var(--line); color: var(--muted); font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
@@ -343,7 +339,14 @@
         .turn.prompt[open] .who { margin-bottom: 4px; }
         .turn.system { color: var(--muted); font-size: 12px; }
         .turn.system .who { color: var(--amber); }
-        .turn.assistant .who { color: var(--green); }
+        .turn.assistant .who { color: #cfe6fb; }
+        /* the agent is waiting on the model: a bubble of its own with three dots, as someone typing */
+        .turn.typing .dots { display: inline-flex; gap: 4px; padding: 5px 1px 3px; }
+        .turn.typing .dots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .35; animation: typing 1.2s infinite; }
+        .turn.typing .dots i:nth-child(2) { animation-delay: .2s; }
+        .turn.typing .dots i:nth-child(3) { animation-delay: .4s; }
+        @keyframes typing { 0%, 60%, 100% { opacity: .35; transform: none; } 30% { opacity: 1; transform: translateY(-2px); } }
+        @media (prefers-reduced-motion: reduce) { .turn.typing .dots i { animation: none; opacity: .7; } }
 
         /* a section's title and, when open, its contents share one background */
         .section { margin: 4px 8px 0; background: var(--panel-2); border-radius: 6px; }
@@ -658,7 +661,9 @@
                 <span class="inline"><input type="text" id="create-host" spellcheck="false" autocomplete="off" title="The Minecraft server's address">
                     <input type="number" id="create-port" class="port" title="The Minecraft server's port. -1 to find it"></span>
                 <label for="create-base_profile">Base profile</label>
-                <select id="create-base_profile" title="The prompts and behaviors the agent starts from"></select>
+                <select id="create-base_profile" title="The prompts and behaviors the agent starts from: a default, or a copy of a bot's prompts and settings"></select>
+                <label for="create-init_message" title="Said to the agent once it is in the game, so it starts on its own. Empty: it waits to be spoken to">First message</label>
+                <input type="text" id="create-init_message" spellcheck="false" autocomplete="off" placeholder="None: it waits to be spoken to" title="Said to the agent once it is in the game, so it starts on its own. Empty: it waits to be spoken to">
                 <label for="create-allow_vision" title="The model can look at pictures of what the bot sees">Vision</label>
                 <span class="inline"><span class="switch"><input type="checkbox" id="create-allow_vision"><span></span></span></span>
                 <label for="create-allow_insecure_coding" title="The model can write code and run it on this computer (newAction). Sandboxed, but not without risk">Write code</label>
@@ -1435,7 +1440,7 @@
                 const box = agentEl(n, 'history');
                 if (!box) return;
                 const key = JSON.stringify([readableCommands, res?.error ?? [res?.system_prompt, res?.turns]]);
-                if (box.dataset.key === key) return;
+                if (box.dataset.key === key) { showTyping(n); return; }
                 const first = box.dataset.key === undefined;
                 box.dataset.key = key;
                 if (res?.error || !res?.turns) { box.innerHTML = `<span class="none">${esc(res?.error || 'no history')}</span>`; return; }
@@ -1446,7 +1451,20 @@
                 box.innerHTML = prompt + (res.turns.length ? res.turns.map(t => turnHTML(n, t)).join('')
                     : '<span class="none">nothing in context yet</span>');
                 box.scrollTop = atEnd ? box.scrollHeight : box.scrollHeight - fromEnd;
+                showTyping(n);
             });
+        }
+        // while the agent waits on the model its history ends in a bubble of dots, as if it were typing its answer
+        const thinkingNow = {};
+        function showTyping(n) {
+            const box = agentEl(n, 'history');
+            if (!box) return;
+            const bubble = box.querySelector('.typing');
+            if (!thinkingNow[n]) { bubble?.remove(); return; }
+            if (bubble) return;
+            const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+            box.insertAdjacentHTML('beforeend', `<div class="turn assistant typing" title="Waiting for the model"><span class="who">${esc(n)}</span><span class="dots"><i></i><i></i><i></i></span></div>`);
+            if (atEnd) box.scrollTop = box.scrollHeight;
         }
         function toggleHistory(n) {
             historyOpen[n] = !historyOpen[n];
@@ -1508,11 +1526,16 @@
                 const kind = st.action.kind === 'stopped' ? 'idle' : st.action.kind;
                 action.textContent = st.action.kind === 'stopped' ? 'idle'
                     : st.action.current ? String(st.action.current).replace(/^action:/, '').toLowerCase() : (kind || 'idle');
-                // waiting on the model while an action runs: the action, with a mark after it
                 const both = st.action.thinking && kind === 'acting';
                 action.title = both ? action.textContent + ', and thinking' : kind === 'thinking' ? 'Waiting for the model' : action.textContent;
-                action.className = 'pill ' + (kind || '') + (st.action.thinking ? ' waiting' : '');
+                action.className = 'pill ' + (kind || '');
             }
+            // waiting on the model shows in the history, as a bubble of dots. When the wait is over the answer is
+            // fetched at once, so the dots turn into it
+            const was_thinking = thinkingNow[name];
+            thinkingNow[name] = !!st.action?.thinking || st.action?.kind === 'thinking';
+            if (was_thinking && !thinkingNow[name] && historyOpen[name]) loadHistory(name);
+            else showTyping(name);
 
             const e = st.inventory?.equipment;
             const hands = agentEl(name, 'hands');
@@ -1868,10 +1891,40 @@
         // new agent: the few things that matter up top, the rest under Advanced with the prompts last.
         // a profile file fills the form in, and what it holds that the form does not show (examples, modes) is kept
         const createDialog = byId('createDialog');
-        const CREATE_MAIN = new Set(['host', 'port', 'base_profile', 'allow_vision', 'allow_insecure_coding']);
+        const CREATE_MAIN = new Set(['host', 'port', 'base_profile', 'init_message', 'allow_vision', 'allow_insecure_coding']);
         const createFields = () => PROFILE_FIELDS.filter(f => f.key !== 'name');
         let createProfile = {};
         let createDefaults = {};
+        // the base profile list also holds the bots there are, as bot:<name>: one of those is copied, prompts and
+        // settings but not its name, and the new agent's base profile is the one that bot has
+        let createCopy = null;
+        const COPY = 'bot:';
+        const createBase = () => createCopy?.base_profile ?? byId('create-base_profile').value;
+        async function onCreateBase() {
+            const choice = byId('create-base_profile').value;
+            const was_copy = createCopy !== null;
+            createCopy = null;
+            if (choice.startsWith(COPY)) {
+                const name = choice.slice(COPY.length);
+                const res = await new Promise(resolve => socket.emit('get-settings', name, resolve));
+                if (byId('create-base_profile').value !== choice) return; // another was picked while this one was asked for
+                if (!res?.settings) return setCreateStatus(res?.error || `Could not read ${name}`, true);
+                const settings = res.settings;
+                createCopy = { name, base_profile: settings.base_profile ?? settingsSpec.base_profile.default };
+                byId('create-host').value = settings.host ?? byId('create-host').value;
+                byId('create-port').value = settings.port ?? byId('create-port').value;
+                byId('create-allow_vision').checked = settings.allow_vision === true;
+                byId('create-allow_insecure_coding').checked = settings.allow_insecure_coding === true;
+                buildForm(byId('createForm'), settings, 'create-', null, CREATE_MAIN);
+                const { name: _, ...profile } = JSON.parse(JSON.stringify(settings.profile || {}));
+                fillCreateProfile(profile, true);
+                setCreateStatus(`Copy of ${name}`);
+            } else if (was_copy) {
+                fillCreateProfile({}, true);
+                setCreateStatus('');
+            }
+            await loadCreateDefaults();
+        }
         function setCreateStatus(text, error = false) {
             const el = byId('createStatus');
             el.textContent = text;
@@ -1894,7 +1947,7 @@
         }
         // the defaults of the base profile: shown where a field is empty, and as each prompt that was not changed
         async function loadCreateDefaults() {
-            const res = await new Promise(resolve => socket.emit('get-profile-defaults', byId('create-base_profile').value, resolve));
+            const res = await new Promise(resolve => socket.emit('get-profile-defaults', createBase(), resolve));
             const before = createDefaults;
             createDefaults = res?.defaults || {};
             for (const f of createFields()) byId('new-' + f.key).placeholder = asText(createDefaults[f.key]);
@@ -1905,9 +1958,9 @@
             }
             onCreateInput();
         }
-        function fillCreateProfile(profile) {
+        function fillCreateProfile(profile, keep_name = false) {
             createProfile = profile;
-            byId('new-name').value = asText(profile.name);
+            if (!keep_name) byId('new-name').value = asText(profile.name);
             for (const f of createFields()) byId('new-' + f.key).value = asText(profile[f.key]);
             for (const p of PROFILE_PROMPTS) byId('new-' + p.key).value = asText(profile[p.key] ?? createDefaults[p.key]);
             onCreateInput();
@@ -1932,6 +1985,7 @@
         async function openCreateDialog() {
             createProfile = {};
             createDefaults = {};
+            createCopy = null;
             // a new agent joins the server the first agent here is on, unless told otherwise
             const like = currentAgents[0];
             const like_settings = like ? await fetchAgentSettings(like.name) : null;
@@ -1945,6 +1999,13 @@
             const base = byId('create-base_profile');
             base.innerHTML = '';
             for (const option of settingsSpec.base_profile.options) base.add(new Option(option, option, false, option === settingsSpec.base_profile.default));
+            if (currentAgents.length) {
+                const bots = document.createElement('optgroup');
+                bots.label = 'Copy of';
+                for (const agent of currentAgents) bots.append(new Option(agent.name, COPY + agent.name));
+                base.append(bots);
+            }
+            byId('create-init_message').value = '';
             byId('create-allow_vision').checked = settingsSpec.allow_vision.default === true;
             byId('create-allow_insecure_coding').checked = settingsSpec.allow_insecure_coding.default === true;
             buildForm(byId('createForm'), world, 'create-', null, CREATE_MAIN);
@@ -1962,7 +2023,7 @@
                 </div>`;
             }).join('');
             for (const el of createDialog.querySelectorAll('#new-name, #new-model, #createProfileFields input, #createPrompts textarea')) el.oninput = onCreateInput;
-            base.onchange = loadCreateDefaults;
+            base.onchange = onCreateBase;
             byId('createAdvanced').open = false;
             setCreateStatus('');
             await loadCreateDefaults();
@@ -1988,7 +2049,7 @@
             e.target.value = '';
         });
         byId('createBtn').addEventListener('click', () => {
-            socket.emit('create-agent', { profile: readCreateProfile(), ...readForm('create-') }, res => {
+            socket.emit('create-agent', { profile: readCreateProfile(), ...readForm('create-'), base_profile: createBase() }, res => {
                 if (!res.success) return setCreateStatus(res.error || 'Could not create the agent', true);
                 createDialog.close();
             });

@@ -54,8 +54,27 @@ export function watchAggro(bot) {
     bot.once('end', () => clearInterval(gold));
 }
 
+/**
+ * (y1b) True for a mob that can do the bot no harm whatever is done to it: the animals that run when hit, and the
+ * like. Not the neutral ones (a wolf, a bee, a llama), and not what was marked as an enemy only because the bot
+ * was told to attack it.
+ */
+const HARMLESS_TYPES = new Set(['animal', 'passive', 'water_creature', 'ambient']);
+const HARMFUL_ANIMALS = new Set(['hoglin', 'pufferfish']);
+export function isHarmless(mob) {
+    if (!mob || !mob.name || mob.type === 'player') return false;
+    if (NEUTRAL.has(mob.name) || HARMFUL_ANIMALS.has(mob.name)) return false;
+    return HARMLESS_TYPES.has(mob.type);
+}
+
+/** A baby piglin: it plays, takes gold and never fights (metadata 17, read off a server). */
+export function isBabyPiglin(mob) {
+    return mob?.name === 'piglin' && mob.metadata?.[17] === true;
+}
+
 export function isHostile(mob) {
     if (!mob || !mob.name) return false;
+    if (isBabyPiglin(mob)) return false; // it does no harm, whatever was done to it
     // whatever has hurt the bot is an enemy, a wolf or a llama too. not a golem: that fight is not won
     const provoked = (angry_until.get(mob.id) ?? 0) > Date.now();
     if (provoked && mob.type !== 'player' && mob.name !== 'iron_golem') return true;

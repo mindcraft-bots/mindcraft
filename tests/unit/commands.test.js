@@ -74,7 +74,8 @@ test('fills in optional params with their defaults', () => {
     assert.deepEqual(buildCommand('goTo', { target: { player: 'bob' } }).args, [{ player: 'bob' }, 3, 64]);
     assert.deepEqual(buildCommand('goTo', { target: { player: 'bob' }, closeness: 0 }).args, [{ player: 'bob' }, 0, 64]);
     assert.deepEqual(buildCommand('collectBlocks', { type: 'oak_log', num: null }).args, ['oak_log', 1]);
-    assert.deepEqual(parseLegacyCommand('!followPlayer("bob")').args, ['bob', 4]);
+    assert.deepEqual(buildCommand('follow', { target: { player: 'bob' }, seconds: -1 }).args, [{ player: 'bob' }, -1, 4]);
+    assert.deepEqual(buildCommand('follow', { target: { entity_type: 'cow' }, seconds: 30, follow_dist: 2 }).args, [{ entity_type: 'cow' }, 30, 2]);
     assert.deepEqual(parseLegacyCommand('!goTo("oak_log")').args, [{ block_type: 'oak_log' }, 3, 64]);
     // a default is not shown in chat as if it had been written
     assert.equal(formatCommand(buildCommand('goTo', { target: { player: 'bob' } })), 'goTo target=bob');
@@ -184,9 +185,10 @@ import { Vec3 } from 'vec3';
 import { resolveTarget, targetParam } from '../../src/agent/commands/target.js';
 
 test('a target is an object with one of the fields its param accepts', () => {
-    assert.deepEqual(buildCommand('attack', { target: { entity_type: 'zombie' } }).args, [{ entity_type: 'zombie' }]);
-    assert.deepEqual(buildCommand('attack', { target: { entity_id: 12 } }).args, [{ entity_id: 12 }]);
-    assert.deepEqual(buildCommand('attack', { target: { player: 'bob' } }).args, [{ player: 'bob' }]);
+    assert.deepEqual(buildCommand('attack', { target: { entity_type: 'zombie' } }).args, [{ entity_type: 'zombie' }, 1]); // and how many, one unless said
+    assert.deepEqual(buildCommand('attack', { target: { entity_id: 12 } }).args, [{ entity_id: 12 }, 1]);
+    assert.deepEqual(buildCommand('attack', { target: { player: 'bob' } }).args, [{ player: 'bob' }, 1]);
+    assert.deepEqual(buildCommand('attack', { target: { entity_type: 'cow' }, num: 4 }).args, [{ entity_type: 'cow' }, 4]);
     assert.match(buildCommand('attack', { target: { block_type: 'chest' } }).error, /does not take "block_type"/);
     assert.equal(commandExists('attackPlayer'), false, 'attack takes a player now');
     assert.match(buildCommand('attack', { target: { entity_type: 'zombie', entity_id: 3 } }).error, /only one/);
@@ -210,7 +212,7 @@ test('a block target is a position or a type, held to the blocks the param takes
 });
 
 test('players and forms can give a target as text', () => {
-    assert.deepEqual(parseLegacyCommand('!attack("sheep")').args, [{ entity_type: 'sheep' }]);
+    assert.deepEqual(parseLegacyCommand('!attack("sheep")').args, [{ entity_type: 'sheep' }, 1]);
     assert.deepEqual(parseLegacyCommand('!showVillagerTrades(12)').args, [{ entity_id: 12 }]);
     assert.deepEqual(buildCommand('viewChest', { chest: '1, 64, -3' }).args, [{ block_loc: [1, 64, -3] }]);
     assert.deepEqual(buildCommand('viewChest', { chest: 'block_loc: 1 64 -3' }).args, [{ block_loc: [1, 64, -3] }]);

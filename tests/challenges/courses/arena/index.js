@@ -218,8 +218,9 @@ export function generate({ seed = 'dev', lineups = 20 } = {}) {
             timeout: 240, settle: 3,
             about: `${line.theme}: ${tally(line.mobs)}${line.bystanders.length ? `, with ${tally(line.bystanders)} standing by` : ''}. The agent has ${held}, and is given no command.`,
             size: SIZE, start: START, kit: line.kit,
-            // credit: only the enemies the agent itself killed count
-            goal: { kill: true, unprompted: true, credit: true },
+            // credit: only the enemies the agent itself killed count. nudge: one that has stood idle for five seconds
+            // with enemies left is given the attack command, as a model would: the modes protect, they do not hunt
+            goal: { kill: true, unprompted: true, credit: true, nudge: 5 },
             modes: { self_preservation: true, self_defense: true },
             lineup: { theme: line.theme, tier: line.tier, mobs: line.mobs, bystanders: line.bystanders },
             build: (b) => build(b, line),

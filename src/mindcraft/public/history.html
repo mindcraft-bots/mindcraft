@@ -68,13 +68,13 @@
         .switch input:focus-visible + span { outline: 2px solid var(--blue); outline-offset: 1px; }
 
         /* text message bubbles, as in an agent card's history: the bot's own on the right, everyone else's on the
-           left under their name */
+           left, each under its sender's name */
         .history { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 1.4; }
         .turn { white-space: pre-wrap; overflow-wrap: anywhere; align-self: flex-start; max-width: min(82%, 820px); padding: 6px 10px; background: var(--panel-3); border-radius: 14px 14px 14px 4px; }
         .turn .who { display: block; font-weight: 650; font-size: 11px; margin-bottom: 1px; }
         .turn .cmd { font-style: italic; color: var(--blue); }
         .turn.assistant { align-self: flex-end; background: #2a5a88; color: #f2f7fc; border-radius: 14px 14px 4px 14px; }
-        .turn.assistant .who { display: none; }
+        .turn.assistant .who { color: #cfe6fb; }
         .turn.assistant .cmd { color: #bcdcf7; }
         .turn.system { color: var(--muted); font-size: 12px; }
         .turn.system .who { color: var(--amber); }

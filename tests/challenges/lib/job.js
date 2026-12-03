@@ -181,6 +181,18 @@ export async function runJob(job) {
         await reset();
     }
     await rcon.run(`effect clear ${agent}`);
+    // course.starts: { food, health } the agent begins with, in place of full. There is no command for hunger: the
+    // hunger effect at its strongest takes a point every few ticks, and is lifted when the food is down to it
+    if (course.starts?.food !== undefined) {
+        await rcon.run(`effect give ${agent} minecraft:hunger 60 255 true`);
+        for (let i = 0; i < 300; i++) {
+            const food = Number((await rcon.run(`data get entity ${agent} foodLevel`)).match(/(-?\d+)\s*$/)?.[1]);
+            if (!(food > course.starts.food)) break;
+            await sleep(50);
+        }
+        await rcon.run(`effect clear ${agent} minecraft:hunger`);
+    }
+    if (course.starts?.health !== undefined) await rcon.run(`damage ${agent} ${20 - course.starts.health} minecraft:starve`);
     // a person sees in the dark for the whole course, given once: see --night-vision in run.js
     if (human && job.night_vision) await rcon.run(`effect give ${agent} minecraft:night_vision ${course.timeout + 120} 0 true`);
     await rcon.run(`scoreboard players set ${agent} pf_deaths 0`);
@@ -197,19 +209,36 @@ export async function runJob(job) {
     const neutral_types = [...new Set(job.template.entities.filter(e => /ch_neutral/.test(e.nbt)).map(e => e.entity))];
     const built = (type, tag) => job.template.entities.filter(e => e.entity === type && e.nbt.includes(tag)).length;
     if (goal.credit) for (const type of [...target_types, ...neutral_types]) await rcon.run(`scoreboard players set ${agent} ${await killObjective(rcon, type)} 0`);
+    // the attack command only looks close by. an enemy further off is walked toward first, as a model would do
+    const fightCommand = async () => {
+        const target = await nearestTarget(rcon, agent, target_types);
+        if (!target) return null;
+        const fight_range = goal.range ?? FIGHT_RANGE;
+        if (target.distance > fight_range) return { name: 'goTo', params: { target: { block_loc: target.pos.slice(0, 3) }, closeness: fight_range / 2 } };
+        return { name: 'attack', params: { target: { entity_type: target.type } } };
+    };
+    // goal.nudge: seconds. On a course that is scored by kills and gives no command, an agent that has done
+    // nothing for that long with enemies left is given the attack command, as a model would give it. Going out to
+    // pick a fight is a decision, and the model's: the modes only protect the agent, so a course that counts kills
+    // has to stand in for the model. result.nudges counts them
+    let idle_since = null, nudging = false;
+    const nudge = async () => {
+        if (goal.nudge === undefined || !goal.kill || !goal.unprompted || human || nudging) return;
+        if (!await solution.idle?.(agent)) { idle_since = null; return; }
+        idle_since ??= Date.now();
+        if (Date.now() - idle_since < goal.nudge * 1000) return;
+        const command = await fightCommand();
+        if (!command) return;
+        nudging = true;
+        result.nudges = (result.nudges ?? 0) + 1;
+        solution.command(agent, command.name, command.params).then(() => { nudging = false; idle_since = null; });
+    };
     const nextCommand = async () => {
         // a course's own command, or a function of the cell for one that names a place: (cell) => ({name, params}),
         // with cell.abs([x, y, z]) for a place in the course
         if (goal.command) return typeof goal.command === 'function' ? goal.command(cell) : goal.command;
         if (goal.survive || goal.unprompted) return null;
-        if (goal.kill) {
-            // the attack command only looks close by. an enemy further off is walked toward first, as a model would do
-            const target = await nearestTarget(rcon, agent, target_types);
-            if (!target) return null;
-            const fight_range = goal.range ?? FIGHT_RANGE;
-            if (target.distance > fight_range) return { name: 'goTo', params: { target: { block_loc: target.pos.slice(0, 3) }, closeness: fight_range / 2 } };
-            return { name: 'attack', params: { target: { entity_type: target.type } } };
-        }
+        if (goal.kill) return fightCommand();
         return { name: 'goTo', params: { target: { block_loc: goal_pos.slice(0, 3) }, closeness: Math.max(0.5, radius - 1) } };
     };
     // goal.block: { is, at: [cells], state, every }. A block of that name in one of these cells, or with every in
@@ -301,6 +330,7 @@ export async function runJob(job) {
         if (goal.kill && polls % 2 === 0) {
             left = await targetsLeft(rcon, cell, course.size);
             if (left === 0) { result.success = true; result.time = elapsed; break; }
+            await nudge();
         }
         if (!solution.inGame(agent)) {
             // its process died, usually killed for an action that would not stop. it restarts by itself
@@ -354,6 +384,26 @@ export async function runJob(job) {
         await sleep(GRACE_S * 1000); // left standing at its goal for a moment
     }
     result.progress = Math.round(result.progress * 100) / 100;
+    // course.end: what has to hold when the run is over, whatever the goal was. One that does not fails the run:
+    //   { block, at: [cells], note }  every cell holds that block, state and all: 'oak_door[open=false]'
+    //   { none: [x1,y1,z1,x2,y2,z2], note }  no enemy (ch_target) is in the box
+    //   { stay: [x1,y1,z1,x2,y2,z2], note }  the agent was in the box the whole run, by its trace
+    for (const check of course.end ?? []) {
+        let held = true;
+        if (check.block) {
+            for (const at of check.at) if (/failed/i.test(await rcon.run(`execute if block ${cell.abs(at).join(' ')} minecraft:${check.block}`))) held = false;
+        }
+        const box = check.none ?? check.stay;
+        const [x1, y1, z1] = box ? cell.abs(box.slice(0, 3)) : [], [x2, y2, z2] = box ? cell.abs(box.slice(3)) : [];
+        if (check.none) {
+            const reply = await rcon.run(`execute if entity @e[tag=ch_target,x=${x1},y=${y1},z=${z1},dx=${x2 - x1},dy=${y2 - y1},dz=${z2 - z1}]`);
+            if (!/failed/i.test(reply)) held = false;
+        }
+        if (check.stay && result.trace.some(([, x, y, z]) => x < x1 - 0.3 || x > x2 + 1.3 || y < y1 - 0.5 || y > y2 + 1.5 || z < z1 - 0.3 || z > z2 + 1.3)) held = false;
+        if (held) continue;
+        result.success = false;
+        result.note = `${result.note} ${check.note}`.trim();
+    }
     solution.command(agent, 'stop');
 
     const window = Math.round(STILL_WINDOW_S * 1000 / POLL_MS);
@@ -363,8 +413,9 @@ export async function runJob(job) {
     }
     result.still = round1(still_polls * POLL_MS / 1000);
     // a course that must be left as it was built: every kind of block it has is protected over the whole of it,
-    // and a block added counts as well as one lost. Air is counted first, by turning it to cave air, which
-    // nothing notices: fewer cells of air than the course was built with are blocks that were put there
+    // and a block added counts as well as one lost. Air is counted first, by turning it to structure void (the
+    // server does not count a change from air to another kind of air in a chunk section that is empty): fewer
+    // cells of air than the course was built with are blocks that were put there
     let protect = course.protect ?? [];
     if (course.untouched) {
         const [sx, sy, sz] = course.size;
@@ -372,7 +423,7 @@ export async function runJob(job) {
         let air = 0;
         for (let y = 0; y < sy; y += layers) {
             const from = cell.abs([0, y, 0]), to = cell.abs([sx - 1, Math.min(sy - 1, y + layers - 1), sz - 1]);
-            const reply = await rcon.run(`fill ${from.join(' ')} ${to.join(' ')} cave_air replace air`);
+            const reply = await rcon.run(`fill ${from.join(' ')} ${to.join(' ')} structure_void replace air`);
             air += Number(reply.match(/filled (\d+)/i)?.[1] ?? 0);
         }
         const added = sx * sy * sz - job.template.grid.size - air;
@@ -382,11 +433,16 @@ export async function runJob(job) {
     // counted last first, since counting removes the blocks and what rests on them would pop off
     for (const { box, block } of [...protect].reverse()) {
         const expected = countBlocks(job.template, box, block, goal_block);
-        const from = cell.abs(box.slice(0, 3)), to = cell.abs(box.slice(3));
         // counting by replacing them with air. the cell is rebuilt before its next run anyway.
         // strict: no block updates, or the first half of a door to go takes the other with it before it is counted
-        const reply = await rcon.run(`fill ${from.join(' ')} ${to.join(' ')} air replace ${block} strict`);
-        const left = Number(reply.match(/filled (\d+)/i)?.[1] ?? 0);
+        // in as many layers as one /fill takes
+        const layers = Math.max(1, Math.floor(32768 / ((box[3] - box[0] + 1) * (box[5] - box[2] + 1))));
+        let left = 0;
+        for (let y = box[1]; y <= box[4]; y += layers) {
+            const from = cell.abs([box[0], y, box[2]]), to = cell.abs([box[3], Math.min(box[4], y + layers - 1), box[5]]);
+            const reply = await rcon.run(`fill ${from.join(' ')} ${to.join(' ')} air replace ${block} strict`);
+            left += Number(reply.match(/filled (\d+)/i)?.[1] ?? 0);
+        }
         result.griefed += Math.max(0, expected - left);
         if (course.untouched && expected > left) result.note = `${result.note} ${expected - left} ${block} lost`.trim();
     }
