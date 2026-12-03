@@ -81,14 +81,20 @@ export class History {
         }
         this.turns.push({role, content, time: Date.now()});
 
-        if (this.turns.length >= this.max_messages) {
-            let chunk = this.turns.splice(0, this.summary_chunk_size);
-            while (this.turns.length > 0 && this.turns[0].role === 'assistant')
-                chunk.push(this.turns.shift()); // remove until turns starts with system/user message
+        // one compaction at a time: not every caller waits for add, and two at once summarized from the same old
+        // memory, so the later one to finish threw the other's away
+        this.compacting = (this.compacting ?? Promise.resolve()).then(() => this.compact()).catch(err => console.error('Error compacting history:', err));
+        await this.compacting;
+    }
 
-            await this.summarizeMemories(chunk.map(({ role, content }) => ({ role, content })));
-            await this.appendFullHistory(chunk);
-        }
+    async compact() {
+        if (this.turns.length < this.max_messages) return;
+        let chunk = this.turns.splice(0, this.summary_chunk_size);
+        while (this.turns.length > 0 && this.turns[0].role === 'assistant')
+            chunk.push(this.turns.shift()); // remove until turns starts with system/user message
+
+        await this.summarizeMemories(chunk.map(({ role, content }) => ({ role, content })));
+        await this.appendFullHistory(chunk);
     }
 
     async save() {

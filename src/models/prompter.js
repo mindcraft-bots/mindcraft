@@ -235,12 +235,16 @@ export class Prompter {
             return '```//no response```';
         }
         this.awaiting_coding = true;
-        await this.checkCooldown();
-        let prompt = this.profile.coding;
-        prompt = await this.replaceStrings(prompt, messages, this.coding_examples);
-
-        let resp = await this.code_model.sendRequest(messages, prompt);
-        this.awaiting_coding = false;
+        let prompt, resp;
+        try {
+            await this.checkCooldown();
+            prompt = this.profile.coding;
+            prompt = await this.replaceStrings(prompt, messages, this.coding_examples);
+            resp = await this.code_model.sendRequest(messages, prompt);
+        } finally {
+            // a request that throws left this set, and no code was written again until a restart
+            this.awaiting_coding = false;
+        }
         await this._saveLog(prompt, messages, resp, 'coding');
         return resp;
     }

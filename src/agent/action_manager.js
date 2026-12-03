@@ -1,3 +1,4 @@
+import assert from 'assert';
 const MAX_OUTPUT_CHARS = 2000;
 
 /**

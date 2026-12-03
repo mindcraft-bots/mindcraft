@@ -300,7 +300,7 @@ export class Agent {
 
             if (command) { // ends with a command block
                 res = res.substring(0, command.end); // everything after the command is ignored
-                this.history.add(this.name, res);
+                await this.history.add(this.name, res);
                 const pre_message = res.substring(0, command.start).trim();
 
                 if (command.error) {
@@ -308,7 +308,7 @@ export class Agent {
                     console.warn('Agent wrote a bad command:', command.error);
                     if (pre_message.length > 0)
                         this.routeResponse(source, pre_message);
-                    this.history.add('system', command.error);
+                    await this.history.add('system', command.error);
                     continue;
                 }
 
@@ -324,13 +324,13 @@ export class Agent {
                 used_command = true;
 
                 if (execute_res)
-                    this.history.add('system', execute_res);
+                    await this.history.add('system', execute_res);
                 else
                     break;
             }
             else { // conversation response
-                this.history.add(this.name, res);
                 this.routeResponse(source, res);
+                await this.history.add(this.name, res);
                 break;
             }
             
@@ -359,7 +359,7 @@ export class Agent {
         this.bot.modes.behavior_log += `${source} ran the command ${formatCommand(command)} on you.\n`;
         if (command.commandName === '!newAction') {
             // the model only sees this one of the commands a player gives, since it writes the code from it
-            this.history.add(source, message ?? command.params.prompt);
+            await this.history.add(source, message ?? command.params.prompt);
         }
         const result = await executeCommand(this, command);
         if (result)
@@ -506,7 +506,12 @@ export class Agent {
         setTimeout(async () => {
             while (true) {
                 let start = Date.now();
-                await this.update(start - last);
+                // one error in a mode or the self prompter ended this loop for good, and with it every mode
+                try {
+                    await this.update(start - last);
+                } catch (err) {
+                    console.error('Error in the agent update loop:', err);
+                }
                 let remaining = INTERVAL - (Date.now() - start);
                 if (remaining > 0) {
                     await new Promise((resolve) => setTimeout(resolve, remaining));

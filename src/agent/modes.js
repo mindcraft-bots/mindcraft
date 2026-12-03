@@ -748,7 +748,12 @@ class ModeController {
         for (let mode of modes_list) {
             let interruptible = mode.interrupts.some(i => i === 'all') || mode.interrupts.some(i => i === _agent.actions.currentActionLabel);
             if (mode.on && !mode.paused && !mode.active && (_agent.isIdle() || interruptible)) {
-                await mode.update(_agent);
+                // a mode that throws is passed over this time: the ones after it still run
+                try {
+                    await mode.update(_agent);
+                } catch (err) {
+                    console.error(`Error in mode ${mode.name}:`, err);
+                }
             }
             if (mode.active) break;
         }
