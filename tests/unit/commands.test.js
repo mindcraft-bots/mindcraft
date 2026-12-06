@@ -142,10 +142,10 @@ test('writes blocks and chat text that read back the same', () => {
 });
 
 test('documents every command that is not blocked, in the new syntax', () => {
-    const docs = getCommandDocs({ blocked_actions: ['!scanRegion'] });
+    const docs = getCommandDocs({ blocked_actions: ['!scanBlocks'] });
     for (const name of ['newAction', 'fillBlocks', 'blockAt', 'stats'])
         assert.ok(docs.includes('\n' + name + ':'), `${name} is missing from the docs`);
-    assert.ok(!docs.includes('scanRegion:'));
+    assert.ok(!docs.includes('scanBlocks:'));
     assert.ok(docs.includes('```command\n{"name": "collectBlocks"'));
     assert.ok(!/\n![a-z]/.test(docs), 'the docs still list a command with a "!"');
 });

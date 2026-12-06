@@ -65,7 +65,7 @@ function makeAgent() {
     agent.self_prompter = new SelfPrompter(agent);
     agent.coder = new Coder(agent);
     initModes(agent);
-    for (const name of ['unstuck', 'cowardice', 'self_defense', 'hunting', 'item_collecting', 'torch_placing', 'elbow_room', 'idle_staring', 'door_closing'])
+    for (const name of ['unstuck', 'cowardice', 'self_defense', 'aggression', 'hunting', 'item_collecting', 'torch_placing', 'elbow_room', 'idle_staring', 'door_closing'])
         bot.modes.setOn(name, false);
     agent.startEvents(); // the real 'idle' handler and the real 300 ms update loop
     return agent;

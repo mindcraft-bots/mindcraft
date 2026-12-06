@@ -155,7 +155,7 @@ export const queryList = [
     },
     {
         name: "!locate",
-        description: 'Find where a target is, without going there: a player, the nearest entity or block of a type, or one entity by its id. For several blocks of a type, use describeBlocks.',
+        description: 'Find where a target is, without going there: a player, the nearest entity or block of a type, or one entity by its id.',
         params: {
             'target': LOCATED,
             'search_range': { type: 'float', description: 'How far to look for the nearest entity or block of a type.', domain: [10, 512, '[]'], optional: true, default: 64 }
@@ -173,7 +173,7 @@ export const queryList = [
     },
     {
         name: "!describeBlocks",
-        description: 'List where the nearest blocks of a type are, nearest first. A block listed here can be given to a command as a target, as {"block_loc": [x, y, z]}.',
+        description: 'List where the nearest blocks of a type are, nearest first.',
         params: {
             'type': { type: 'BlockName', description: 'The block type to look for.' },
             'num': { type: 'int', description: 'How many of the nearest to list, 10 at most.', domain: [1, 10, '[]'], optional: true, default: 5 }
@@ -192,8 +192,8 @@ export const queryList = [
         }
     },
     {
-        name: "!scanRegion",
-        description: "List the blocks inside a box between two corners. Boxes of up to 4096 blocks also get a top-down map of every layer, with states like facing and half in its legend. Use it to check what a build actually looks like.",
+        name: "!scanBlocks",
+        description: "List the blocks inside a box between two corners. Boxes of up to 2048 blocks also get a top-down map of every layer. Blocks only, no entities.",
         params: {
             'x1': { type: 'int', description: 'x coordinate of the first corner' },
             'y1': { type: 'int', description: 'y coordinate of the first corner' },
@@ -203,7 +203,7 @@ export const queryList = [
             'z2': { type: 'int', description: 'z coordinate of the opposite corner' }
         },
         perform: function (agent, x1, y1, z1, x2, y2, z2) {
-            return pad(world.scanRegion(agent.bot, x1, y1, z1, x2, y2, z2));
+            return pad(world.scanBlocks(agent.bot, x1, y1, z1, x2, y2, z2));
         }
     },
     {
@@ -224,11 +224,17 @@ export const queryList = [
     {
         name: "!entities",
         description: "Get the nearby players and entities, with the id of each entity.",
-        perform: async function (agent) {
+        params: {
+            'range': { type: 'int', description: 'How far to look for entities, in blocks.', domain: [1, 128], optional: true, default: 32 }
+        },
+        perform: async function (agent, range = 32) {
             let bot = agent.bot;
             let res = 'NEARBY_ENTITIES';
             let players = world.getNearbyPlayerNames(bot);
             let bots = serverProxy.getInGameAgents().filter(b => b !== agent.name);
+            // a bot is nearby when it is seen, like a player. The rest are in the world somewhere, another dimension
+            // perhaps, and are listed apart: called nearby, they were looked for where they were not
+            const seen = players;
             players = players.filter(p => !bots.includes(p));
 
             for (const player of players) {
@@ -236,16 +242,20 @@ export const queryList = [
             }
             // what each bot is doing, so that a message to it can be judged: it is asked of the MindServer
             const statuses = bots.length ? await serverProxy.getAgentStatuses() : [];
-            for (const bot of bots) {
-                const state = statuses.find(s => s.name === bot);
+            const botLine = (name) => {
+                const state = statuses.find(s => s.name === name);
                 const doing = !state || state.status === 'no answer' ? '' : state.status === 'acting' ? ` (busy: ${state.action})` : ` (${state.status})`;
-                res += `\n- Bot player: ${bot}${doing}`;
-            }
+                return `\n- Bot player: ${name}${doing}`;
+            };
+            for (const name of bots.filter(b => seen.includes(b))) res += botLine(name);
+            const others = bots.filter(b => !seen.includes(b));
 
             // every entity by type, nearest first, each with the id a command can take as a target and where it is
             const MAX_LISTED = 6; // of one type: a herd is not listed whole
             const byType = new Map();
-            for (const entity of world.getNearbyEntities(bot)) {
+            const dropped = []; // items on the ground are only counted: there can be a great many
+            for (const entity of world.getNearbyEntities(bot, range)) {
+                if (entity.name === 'item') dropped.push(entity);
                 if (entity.type === 'player' || entity.name === 'item' || entity === bot.entity)
                     continue;
                 if (!byType.has(entity.name)) byType.set(entity.name, []);
@@ -263,9 +273,15 @@ export const queryList = [
                 res += `\n- entities: ${entities.length} ${entityType}(s): ${listed.join('; ')}${more}`;
             }
 
+            if (dropped.length) {
+                const { x, y, z } = dropped[0].position.floored();
+                res += `\n- dropped items: ${dropped.length}, nearest at (${x}, ${y}, ${z})`;
+            }
+
             if (res == 'NEARBY_ENTITIES') {
                 res += ': none';
             }
+            if (others.length) res += '\nOther bots in world:' + others.map(botLine).join('');
             return pad(res);
         }
     },

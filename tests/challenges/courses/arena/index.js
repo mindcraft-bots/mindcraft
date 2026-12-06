@@ -221,7 +221,7 @@ export function generate({ seed = 'dev', lineups = 20 } = {}) {
             // credit: only the enemies the agent itself killed count. nudge: one that has stood idle for five seconds
             // with enemies left is given the attack command, as a model would: the modes protect, they do not hunt
             goal: { kill: true, unprompted: true, credit: true, nudge: 5 },
-            modes: { self_preservation: true, self_defense: true },
+            modes: { self_preservation: true, self_defense: true, aggression: true },
             lineup: { theme: line.theme, tier: line.tier, mobs: line.mobs, bystanders: line.bystanders },
             build: (b) => build(b, line),
         };

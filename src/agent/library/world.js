@@ -59,7 +59,7 @@ export function getBlockAtPosition(bot, x=0, y=0, z=0) {
 }
 
 
-export function scanRegion(bot, x1, y1, z1, x2, y2, z2) {
+export function scanBlocks(bot, x1, y1, z1, x2, y2, z2) {
     /**
      * Describe every block inside a box as text. Gives a count of each block type, and for boxes of up to 4096 blocks a top-down map of every layer. Use it to check what was actually built.
      * @param {Bot} bot - The bot to scan with. Only loaded chunks near the bot can be read.
@@ -72,7 +72,7 @@ export function scanRegion(bot, x1, y1, z1, x2, y2, z2) {
      * @returns {string} - The description of the region.
      * @example
      * let p = world.getPosition(bot);
-     * log(bot, world.scanRegion(bot, p.x - 3, p.y, p.z - 3, p.x + 3, p.y + 4, p.z + 3));
+     * log(bot, world.scanBlocks(bot, p.x - 3, p.y, p.z - 3, p.x + 3, p.y + 4, p.z + 3));
      **/
     const max_map_blocks = 4096;
     const symbols = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -495,6 +495,8 @@ export async function isClearPath(bot, target) {
 export function shouldPlaceTorch(bot) {
     if (!bot.modes.isOn('torch_placing') || bot.interrupt_code) return false;
     const pos = getPosition(bot);
+    // a spot where placing has already failed is not tried again (skills.placeTorchHere)
+    if (bot.torch_failed?.has(`${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`)) return false;
     // TODO: check light level instead of nearby torches, block.light is broken
     let nearest_torch = getNearestBlock(bot, 'torch', 6);
     if (!nearest_torch)

@@ -79,7 +79,7 @@ mkdirSync(path.join(out_dir, 'traces'), { recursive: true });
 const seconds = Math.round(argv.minutes * 60);
 
 // the survival profile's own modes: these are bots as they are played with
-const MODES = { self_preservation: true, unstuck: true, cowardice: false, self_defense: true, hunting: true, item_collecting: true, torch_placing: true, elbow_room: true, idle_staring: true, cheat: false };
+const MODES = { self_preservation: true, unstuck: true, cowardice: false, self_defense: true, aggression: true, hunting: true, item_collecting: true, torch_placing: true, elbow_room: true, idle_staring: true, cheat: false };
 // set for the run. newer servers use the first name of each pair
 const GAMERULES = [
     ['advance_time', 'doDaylightCycle', false], ['advance_weather', 'doWeatherCycle', false], ['keep_inventory', 'keepInventory', true],

@@ -147,13 +147,13 @@ export const tests = [
         }
     },
     {
-        name: 'scanRegion lists blocks and maps them with their states',
+        name: 'scanBlocks lists blocks and maps them with their states',
         run: async ({ bot, at, command, expectBlock }) => {
             const a = at(1, 0, 1);
             await command(`/setblock ${a.x} ${a.y} ${a.z} oak_stairs[facing=west]`);
             await command(`/setblock ${a.x + 1} ${a.y} ${a.z} stone`);
             await expectBlock(2, 0, 1, 'stone');
-            const scan = world.scanRegion(bot, a.x, a.y, a.z, a.x + 2, a.y, a.z + 1);
+            const scan = world.scanBlocks(bot, a.x, a.y, a.z, a.x + 2, a.y, a.z + 1);
             assert.match(scan, /- oak_stairs: 1/);
             assert.match(scan, /- stone: 1/);
             assert.match(scan, /A=oak_stairs\[facing=west,half=bottom\]|B=oak_stairs\[facing=west,half=bottom\]/);
@@ -384,6 +384,25 @@ export const tests = [
             const stopped_at = bot.entity.position.clone();
             await sleep(1500);
             assert.ok(bot.entity.position.distanceTo(stopped_at) < 0.1, `kept walking, from ${stopped_at.floored()} to ${bot.entity.position.floored()}`);
+        }
+    },
+    {
+        name: 'goToPosition climbs cave vines, in survival',
+        run: async ({ bot, at, teleport, fill, gamemode }) => {
+            // a pillar five high with nothing to get up it by but the cave vines hanging beside it
+            await fill(6, 0, 6, 6, 4, 6, 'stone');
+            await fill(5, 7, 6, 5, 7, 6, 'stone');
+            await fill(5, 1, 6, 5, 6, 6, 'cave_vines_plant');
+            await fill(5, 0, 6, 5, 0, 6, 'cave_vines');
+            await teleport(3, 0, 6);
+            await gamemode('survival');
+            try {
+                const top = at(6, 5, 6);
+                assert.equal(await skills.goToPosition(bot, top.x, top.y, top.z, 0), true, bot.output);
+                assert.ok(bot.entity.position.distanceTo(top.offset(0.5, 0, 0.5)) <= 1.5, `ended at ${bot.entity.position.floored()}, not on the pillar at ${top}`);
+            } finally {
+                await gamemode('creative');
+            }
         }
     },
 ];

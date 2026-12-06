@@ -81,7 +81,7 @@ export function readOrigin(name) {
 // wandering off after animals, items or torches are off, since they would end runs at random.
 // Every mode is listed, because a profile's modes replace the defaults instead of merging with them.
 export const MODES = {
-    self_preservation: true, unstuck: true, cowardice: false, self_defense: true,
+    self_preservation: true, unstuck: true, cowardice: false, self_defense: true, aggression: true,
     hunting: false, item_collecting: false, torch_placing: false, elbow_room: false, idle_staring: false, cheat: false,
     door_closing: true, // as in play: a door the agent opened is shut behind it
 };

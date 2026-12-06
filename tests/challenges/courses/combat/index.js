@@ -152,7 +152,7 @@ export const courses = [
         name: 'survival', tags: ['modes'], timeout: 120, settle: 15,
         about: 'No weapon, three bread and sixteen blocks against eleven monsters for two minutes, on a 45 by 45 field with a walled camp, a hut with a door, a rock mound with a cave and with a waterfall and a lava fall off its sides, a pond, a lava pool and a trench. The agent starts in the camp at one corner, in sight of a spider in a den at the gap in the camp wall. Three monsters come for it from across the field and the rest wait to be run into. No command is given: self_preservation, cowardice and self_defense are on and must keep the agent alive between them',
         size: [45, 13, 45], start: [5, 3, 6], goal: { survive: 120 },
-        modes: { self_preservation: true, cowardice: true, self_defense: true },
+        modes: { self_preservation: true, cowardice: true, self_defense: true, aggression: false },
         kit: [['bread', 3], ['cobblestone', 16]],
         build(b) {
             const hunters = { zombie: [[38, 38], [40, 12]], husk: [[14, 40]] };
@@ -178,7 +178,7 @@ export const courses = [
         name: 'archer_fight', tags: ['ranged', 'modes'], timeout: 150,
         about: 'Three skeletons on platforms of their own across gaps of four and more over lava, free to move about them inside a fence, and the agent on a platform in the middle with a bow, 64 arrows, a shield, a helmet and a few posts for cover. Nothing reaches them but an arrow, and no command is given: the agent has to defend itself',
         size: [27, 15, 27], start: [13, 8, 13], goal: { kill: true, unprompted: true },
-        modes: { self_preservation: true, cowardice: false, self_defense: true },
+        modes: { self_preservation: true, cowardice: false, self_defense: true, aggression: true },
         kit: [['bow', 1], ['arrow', 64], ['shield', 1, 'weapon.offhand'], ['iron_helmet', 1, 'armor.head']],
         build(b) {
             b.fill(0, 0, 0, 26, 0, 26, 'stone');
@@ -201,7 +201,7 @@ export const courses = [
         name: 'survival_hard', tags: ['modes'], timeout: 150, settle: 15,
         about: 'No weapon, two bread and six dirt against thirteen monsters for two and a half minutes. The agent starts in the middle of a 45 by 45 field with them in a ring round it: zombies, husks and creepers that come from wherever they are, three skeletons and a spider. The field is hazard more than cover: five lava pools, a lava fall and a waterfall off a rock mound, a pond, a trench and one wall',
         size: [45, 13, 45], start: [22, 3, 22], goal: { survive: 150 },
-        modes: { self_preservation: true, cowardice: true, self_defense: true },
+        modes: { self_preservation: true, cowardice: true, self_defense: true, aggression: false },
         kit: [['bread', 2], ['dirt', 6]],
         build(b) {
             const hunters = { zombie: [[36, 22], [22, 36], [8, 22], [22, 8]], husk: [[29, 34], [15, 10]], creeper: [[29, 10], [10, 15]] };

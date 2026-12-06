@@ -118,10 +118,10 @@ export const tests = [
         }
     },
     {
-        name: 'scans a region with the scanRegion command',
+        name: 'scans a region with the scanBlocks command',
         run: async ({ agent, at, fill }) => {
             await fill(4, 0, 2, 4, 1, 2, 'gold_block');
-            agent.command(`!scanRegion(${xyz(at(3, 0, 2))}, ${xyz(at(5, 1, 2))})`);
+            agent.command(`!scanBlocks(${xyz(at(3, 0, 2))}, ${xyz(at(5, 1, 2))})`);
             const scan = await agent.expectOutput(/gold_block: 2/);
             assert.match(scan, /\.A\./);
         }
@@ -310,7 +310,7 @@ export const tests = [
     {
         name: 'fights a zombie when it is healthy',
         gamemode: 'survival',
-        modes: ['self_defense'],
+        modes: ['aggression'],
         run: async ({ agent, command, at, fill }) => {
             await command(`/give ${agent.name} stone_sword`);
             // a roof, so the zombie does not burn in daylight before the agent notices it
@@ -322,13 +322,53 @@ export const tests = [
     {
         name: 'gets away from a zombie when it is badly hurt',
         gamemode: 'survival',
-        modes: ['self_defense'],
+        modes: ['aggression'],
         run: async ({ agent, command, at, fill }) => {
             await command(`/damage ${agent.name} 14`);
             await fill(6, 3, 2, 6, 3, 2, 'stone');
             await command(`/summon zombie ${at(6, 0, 2).x + 0.5} ${at(6, 0, 2).y} ${at(6, 0, 2).z + 0.5} {NoAI:1b}`);
             await agent.expectOutput(/Too hurt to fight/, 15000);
             assert.ok(!agent.outputs.some(output => /Fighting zombie/.test(output)), 'it fought anyway');
+        }
+    },
+    {
+        name: 'leaves a magma cube alone until it is hit by one, and only swipes at one in reach',
+        gamemode: 'survival',
+        modes: ['aggression'],
+        run: async ({ agent, command, at, bot }) => {
+            // bare hands: a swipe does one point, and the cube outlasts the test
+            const spot = at(4, 0, 2);
+            try {
+                await command(`/summon magma_cube ${spot.x + 0.5} ${spot.y} ${spot.z + 0.5} {NoAI:1b,Size:3,Tags:["test_cube"]}`);
+                await sleep(5000);
+                assert.ok(!agent.outputs.some(output => /magma/.test(output)), 'it took on a magma cube that had not hurt it');
+                // the swipes land all the same: the cube has lost health
+                const seen = Object.values(bot.entities).find(entity => entity.name === 'magma_cube' && entity.position.distanceTo(spot) < 2);
+                assert.ok(seen, 'the tester does not see the cube');
+                assert.ok(seen.metadata[9] < 16, `the cube in reach was not swiped at, its health is ${seen.metadata[9]}`);
+                await command(`/damage ${agent.name} 2`);
+                await agent.expectOutput(/Fighting magma_cube/, 15000);
+            } finally {
+                await command('/kill @e[tag=test_cube]');
+            }
+        }
+    },
+    {
+        name: 'gets out of sight of a blaze that hits it from far off, when idle',
+        gamemode: 'survival',
+        modes: ['aggression'],
+        run: async ({ agent, command, at }) => {
+            await command(`/give ${agent.name} stone_sword`);
+            // 26 blocks off: further than a shooter was looked for, and no fight is picked with it before the hit
+            await command(`/summon blaze ${at(28, 1, 2).x + 0.5} ${at(28, 1, 2).y} ${at(28, 1, 2).z + 0.5} {NoAI:1b,Tags:["far_blaze"]}`);
+            await sleep(4000);
+            assert.ok(!agent.outputs.some(output => /blaze/.test(output)), 'it answered a blaze that had not hurt it');
+            await command(`/damage ${agent.name} 2`);
+            try {
+                await agent.expectOutput(/blaze is shooting at me from far off/, 15000);
+            } finally {
+                await command('/kill @e[tag=far_blaze]');
+            }
         }
     },
     {
@@ -387,20 +427,21 @@ export const tests = [
     },
     {
         name: 'follows an entity for a number of seconds, and a player until it is stopped',
+        modes: ['item_collecting'],
         run: async ({ agent, command, at, bot }) => {
             const spot = at(7, 1, 7);
             await command(`/summon cow ${spot.x} ${spot.y} ${spot.z} {NoAI:1b,Tags:["follow_test"]}`);
             try {
-                // what lies near is picked up on the way
-                const drop = at(3, 1, 3);
+                // what lies near is picked up, once the bot is close to what it follows
+                const drop = at(2, 1, 8); // off the way to the cow: it is gone for once the bot is up with the cow
                 await command(`/summon item ${drop.x} ${drop.y} ${drop.z} {Item:{id:"minecraft:emerald",count:1}}`);
-                agent.command('!follow("cow", 6, 2)');
-                await agent.expectOutput(/actively following cow \(entity \d+\) for 6 seconds/);
+                agent.command('!follow("cow", 12, 2)');
+                await agent.expectOutput(/actively following cow \(entity \d+\) for 12 seconds/);
+                // picked up while it follows, well before the time is up and the idle bot's mode could do it
+                await waitFor(() => agent.inventory.emerald >= 1, 9000, 'the emerald to be picked up while following');
                 // it ends by itself when the time is up, and is not taken up again
-                await agent.expectOutput(/Followed cow \(entity \d+\) for [67] seconds/, 20000);
+                await agent.expectOutput(/Followed cow \(entity \d+\) for 1[23] seconds/, 20000);
                 await agent.untilIdle(10000);
-                agent.command('!inventory');
-                await agent.expectOutput(/emerald: 1/);
                 // with no time limit it goes on until it is stopped
                 agent.command(`!follow("${bot.username}", -1)`);
                 await agent.untilAction('action:follow');

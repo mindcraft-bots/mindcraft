@@ -12,7 +12,7 @@ import { sleep, waitFor } from './site.js';
 const repo_root = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 const ALL_MODES_OFF = {
-    self_preservation: false, unstuck: false, cowardice: false, self_defense: false, hunting: false,
+    self_preservation: false, unstuck: false, cowardice: false, self_defense: false, aggression: false, hunting: false,
     item_collecting: false, torch_placing: false, elbow_room: false, idle_staring: false, door_closing: false, cheat: false,
 };
 

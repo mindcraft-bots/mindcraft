@@ -37,12 +37,24 @@ async function autoLight(bot) {
     const s = below?.shapes;
     if (!below || below.boundingBox !== 'block' || !s || s.length !== 1 ||
         s[0][0] !== 0 || s[0][2] !== 0 || s[0][3] !== 1 || s[0][4] !== 1 || s[0][5] !== 1) return false;
-    if (world.shouldPlaceTorch(bot)) {
-        try {
-            return await placeBlock(bot, 'torch', pos.x, pos.y, pos.z, 'bottom', true);
-        } catch (err) {return false;}
-    }
+    if (world.shouldPlaceTorch(bot)) return await placeTorchHere(bot);
     return false;
+}
+
+/** Place a torch where the bot stands. A spot where that fails (on leaves, say) is remembered, and
+ *  world.shouldPlaceTorch refuses it from then on, so a torch that cannot go there is tried once and not forever. */
+export async function placeTorchHere(bot) {
+    const pos = world.getPosition(bot);
+    let placed = false;
+    try {
+        placed = await placeBlock(bot, 'torch', pos.x, pos.y, pos.z, 'bottom', true);
+    } catch (err) { /* counts as a failure */ }
+    if (!placed && !bot.interrupt_code) {
+        bot.torch_failed ??= new Set();
+        if (bot.torch_failed.size >= 500) bot.torch_failed.clear();
+        bot.torch_failed.add(`${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`);
+    }
+    return placed;
 }
 
 // What a weapon is worth: the damage it does in a second of full strength swings. An item carries no damage of
@@ -755,6 +767,18 @@ export function canShoot(bot) {
 const FLYERS = ['ghast', 'blaze', 'phantom'];
 
 /**
+ * True for a slime or a magma cube the bot has no quarrel with: any that has not just hurt it. It hops slowly and
+ * harms only by touch, and going at one took a bot out of a safe spot, down a cave or across a lava shore, into a
+ * fight it could not win. So it is never gone after: self_defense swipes at one in reach without stopping, and it is
+ * fought only when the bot has just been hit with it at its side.
+ */
+export function farCube(bot, entity) {
+    if (entity?.name !== 'slime' && entity?.name !== 'magma_cube') return false;
+    const hit_by_it = Date.now() - bot.lastDamageTime < 3000 && entity.position.distanceTo(bot.entity.position) < 3.5;
+    return !hit_by_it;
+}
+
+/**
  * (y1a) True for a ghast or a phantom that is not within a sword's reach: there is no walking up to it, and a path
  * "to" it is a bridge or a tower built toward where it hangs. Without a bow such a one is not fought and not run
  * from: the reflexes hit its fireball back, or hit it when it swoops.
@@ -838,7 +862,7 @@ export function walkersToShoot(bot) {
     const me = bot.entity.position;
     const rank = (e) => e.position.distanceTo(me) - (e.name === 'creeper' ? 100 : 0);
     return Object.values(bot.entities)
-        .filter(e => e !== bot.entity && mc.isHostile(e) && !FLYERS.includes(e.name) && !ARCHERS.includes(e.name) && e.name !== 'enderman' && entityAlive(bot, e)
+        .filter(e => e !== bot.entity && mc.isHostile(e) && !FLYERS.includes(e.name) && !ARCHERS.includes(e.name) && e.name !== 'enderman' && !farCube(bot, e) && entityAlive(bot, e)
             && e.position.distanceTo(me) <= SHOOT_WALKERS_TO && e.position.distanceTo(me) >= SHOOT_WALKERS_FROM && Math.abs(e.position.y - me.y) < 8
             && (RANGED_MOBS.includes(e.name) ? e.position.distanceTo(me) >= 11 || !hasMeleeWeapon(bot) : !arrivesSoon(bot, e))
             && clearShot(bot, aimPoint(e), true) && !!bowAim(bot, aimPoint(e)))
@@ -1114,6 +1138,7 @@ export async function fightArchers(bot) {
      * @returns {Promise<boolean>} true if no archer is left in sight.
      **/
     bot.modes.pause('self_defense');
+    bot.modes.pause('aggression');
     bot.modes.pause('cowardice');
     const outcome = await duelRounds(bot);
     if (outcome === 'done') log(bot, 'Dealt with the archers in sight.');
@@ -1808,6 +1833,7 @@ export async function attackEntity(bot, entity, kill=true) {
     else {
         // this fight deals with whatever else comes close by itself, so self_defense need not break in on it
         bot.modes.pause('self_defense');
+        bot.modes.pause('aggression');
         const walker_about = () => world.getNearestEntityWhere(bot, e => mc.isHostile(e) && !ARCHERS.includes(e.name), 32);
         const window_blocks = shelterItems(bot).reduce((sum, i) => sum + i.count, 0) >= 12;
         const creeper_near = world.getNearestEntityWhere(bot, e => e.name === 'creeper', 7);
@@ -1964,6 +1990,7 @@ export async function defendSelf(bot, range=9, retreat_health=0) {
      * await skills.defendSelf(bot);
      * **/
     bot.modes.pause('self_defense');
+    bot.modes.pause('aggression');
     bot.modes.pause('cowardice');
     let attacked = false;
     // creepers within 6 blocks first, then nearest hostile, then an archer with a line to the bot
@@ -1976,8 +2003,8 @@ export async function defendSelf(bot, range=9, retreat_health=0) {
     const pickEnemy = () => world.getNearestEntityWhere(bot, e => e.name === 'creeper' && Math.abs(e.position.y - bot.entity.position.y) < 3, 6)
         ?? world.getNearestEntityWhere(bot, entity => hasMeleeWeapon(bot) && (WALKERS[entity.name] ?? 0) >= 2 && mc.isHostile(entity) && level(entity)
             && (entity.position.distanceTo(bot.entity.position) < 6.5 || arrivesSoon(bot, entity)), 14)
-        ?? world.getNearestEntityWhere(bot, entity => hasMeleeWeapon(bot) && mc.isHostile(entity) && !aloft(bot, entity) && !RANGED_MOBS.includes(entity.name) && level(entity), 5.5)
-        ?? world.getNearestEntityWhere(bot, entity => mc.isHostile(entity) && !aloft(bot, entity) && (entity.name !== 'creeper' || entity.position.distanceTo(bot.entity.position) < 9), range) // (y1a) (y2e) a creeper is not walked up to
+        ?? world.getNearestEntityWhere(bot, entity => hasMeleeWeapon(bot) && mc.isHostile(entity) && !aloft(bot, entity) && !farCube(bot, entity) && !RANGED_MOBS.includes(entity.name) && level(entity), 5.5)
+        ?? world.getNearestEntityWhere(bot, entity => mc.isHostile(entity) && !aloft(bot, entity) && !farCube(bot, entity) && (entity.name !== 'creeper' || entity.position.distanceTo(bot.entity.position) < 9), range) // (y1a) (y2e) a creeper is not walked up to
         ?? archerInSight(bot, Math.max(range, 16));
     const meleePick = () => {
         const e = pickEnemy();
@@ -2864,7 +2891,8 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
 
     for (let d of dirs) {
         const block = bot.blockAt(target_dest.plus(d));
-        if (!empty_blocks.includes(block.name)) {
+        // not against a vine: a click on a cave vine picks its berries, and none of them holds a block up
+        if (!empty_blocks.includes(block.name) && !block.name.includes('vine')) {
             buildOffBlock = block;
             faceVec = new Vec3(-d.x, -d.y, -d.z); // invert
             break;
@@ -5020,6 +5048,7 @@ export async function goToPlayer(bot, username, distance=3) {
     }
 
     bot.modes.pause('self_defense');
+    bot.modes.pause('aggression');
     bot.modes.pause('cowardice');
     let player = bot.players[username].entity
     if (!player) {
@@ -5057,6 +5086,31 @@ export async function followPlayer(bot, username, distance=4, seconds=-1) {
     return await followEntity(bot, () => bot.players[username]?.entity, distance, seconds, username);
 }
 
+/**
+ * The rule for picking up what lies near, kept in one place for the item_collecting mode and for following:
+ * the nearest item within 8 blocks, with a clear way to it and room in the inventory, once it has been noticed
+ * for `wait` seconds. Returns that item when it is time to go for it, or null. `memory` is the caller's own
+ * object, and holds what has been noticed and tried.
+ * (y2b) not one that was gone for in the last two minutes: when the nearest could not be had (it lay on a
+ * ledge), it was the nearest for ever and the others beside it were never looked at
+ */
+export async function itemToCollect(bot, memory, wait = 2) {
+    const tried = memory.tried ?? (memory.tried = new Map());
+    if (tried.size > 200) tried.clear();
+    const item = world.getNearestEntityWhere(bot, entity => entity.name === 'item' && Date.now() - (tried.get(entity.id) ?? 0) > 120000, 8);
+    if (item && item !== memory.prev_item && await world.isClearPath(bot, item) && bot.inventory.emptySlotCount() > 1) {
+        if (memory.noticed_at === undefined || memory.noticed_at === -1) memory.noticed_at = Date.now();
+        if (Date.now() - memory.noticed_at > wait * 1000) {
+            memory.prev_item = item;
+            tried.set(item.id, Date.now());
+            memory.noticed_at = -1;
+            return item;
+        }
+    }
+    else memory.noticed_at = -1;
+    return null;
+}
+
 export async function followEntity(bot, target, distance=4, seconds=-1, label=null) {
     /**
      * Follow an entity, a mob or a player, for a number of seconds or until interrupted. It ends when interrupted:
@@ -5092,9 +5146,9 @@ export async function followEntity(bot, target, distance=4, seconds=-1, label=nu
     let lost_at = 0;
     let standing_far = 0;
     let found = true;
-    // item_collecting only runs for an idle bot, so a following one picks up here, if that mode is switched on
-    let item_seen_at = -1;
-    const left_lying = new Set();
+    // item_collecting only runs for an idle bot, so a following one picks up here, if that mode is switched on:
+    // by the mode's own rule (itemToCollect), and only while it is up with the one it follows
+    const collecting = {};
     while (!bot.interrupt_code && (seconds === -1 || Date.now() - start < seconds * 1000)) {
         await new Promise(resolve => setTimeout(resolve, 500));
         // interrupted while waiting: no new goal is set, or the bot would go on following under whatever interrupted it
@@ -5137,17 +5191,11 @@ export async function followEntity(bot, target, distance=4, seconds=-1, label=nu
         const teleport_distance = 100;
         const nearby_distance = distance + 2;
 
-        // what lies near is picked up on the way, once it has lain a second, unless the one followed is getting away
-        const item = bot.modes.isOn('item_collecting') && distance_from_entity <= 30 && bot.inventory.emptySlotCount() > 1
-            && bot.nearestEntity(e => e.name === 'item' && !left_lying.has(e.id) && e.position.distanceTo(bot.entity.position) < 8);
-        if (!item) item_seen_at = -1;
-        else if (item_seen_at === -1) item_seen_at = Date.now();
-        else if (Date.now() - item_seen_at > 1000) {
-            item_seen_at = -1;
+        // what lies near is picked up, as the idle bot does it, when the one followed is close: not on the way to it
+        if (!bot.modes.isOn('item_collecting') || distance_from_entity > nearby_distance) collecting.noticed_at = -1;
+        else if (await itemToCollect(bot, collecting, 2)) {
             await pickupNearbyItems(bot);
             if (bot.interrupt_code) break;
-            // one that could not be reached is not gone back for
-            for (const e of Object.values(bot.entities)) if (e.name === 'item' && e.position.distanceTo(bot.entity.position) < 10) left_lying.add(e.id);
             bot.pathfinder.setMovements(move);
             bot.pathfinder.setGoal(new pf.goals.GoalFollow(entity, distance), true);
         }
@@ -5960,7 +6008,7 @@ export async function stay(bot, seconds=30, strict=false) {
      **/
     // what would walk the bot off for no pressing reason is paused either way
     const paused = ['unstuck', 'hunting', 'torch_placing', 'item_collecting', 'elbow_room'];
-    if (strict) paused.push('self_preservation', 'cowardice', 'self_defense');
+    if (strict) paused.push('self_preservation', 'cowardice', 'self_defense', 'aggression');
     for (const mode of paused) bot.modes.pause(mode);
     // item_collecting only runs for an idle bot, so a staying one picks up here, if that mode is switched on
     const picks_up = !strict && bot.modes.isOn('item_collecting');

@@ -4,6 +4,7 @@
         "unstuck": true,
         "cowardice": false,
         "self_defense": true,
+        "aggression": false,
         "hunting": false,
         "item_collecting": true,
         "torch_placing": true,
