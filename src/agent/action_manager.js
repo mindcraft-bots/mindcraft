@@ -146,7 +146,7 @@ export class ActionManager {
                         await new Promise(resolve => setTimeout(resolve, 100));
                 }
                 // do not drop the shield mid-creeper-fuse or cut off an active self-defense action mid-fight/retreat
-                // (z1) a fight is a fight whichever of the three modes it runs as (modes.js, `combat`)
+                // (z1) a fight is a fight whichever of the three modes it runs as (combat.js)
                 const fighting = () => this.executing && !!this.agent.bot?.in_combat && ['mode:aggression', 'mode:self_defense', 'mode:self_preservation'].includes(this.currentActionLabel);
                 if (fighting() && !actionLabel.startsWith('mode:')) {
                     const is_combat = actionLabel === 'action:attack';
