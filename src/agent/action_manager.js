@@ -140,17 +140,19 @@ export class ActionManager {
                 // air, out of lava or fire, or away at low health, and a command that ended it was taking the place of
                 // the swim to air every few seconds: the bot drowned with both of them unfinished. The command
                 // waits for it, for twelve seconds at most
-                if (this.executing && this.currentActionLabel === 'mode:self_preservation' && !actionLabel.startsWith('mode:')) {
+                if (this.executing && this.currentActionLabel === 'mode:self_preservation' && !this.agent.bot?.in_combat && !actionLabel.startsWith('mode:')) {
                     const waited_from = Date.now();
-                    while (this.executing && this.currentActionLabel === 'mode:self_preservation' && Date.now() - waited_from < 12000)
+                    while (this.executing && this.currentActionLabel === 'mode:self_preservation' && !this.agent.bot?.in_combat && Date.now() - waited_from < 12000)
                         await new Promise(resolve => setTimeout(resolve, 100));
                 }
                 // do not drop the shield mid-creeper-fuse or cut off an active self-defense action mid-fight/retreat
-                if (this.executing && this.currentActionLabel === 'mode:aggression' && !actionLabel.startsWith('mode:')) {
+                // (z1) a fight is a fight whichever of the three modes it runs as (modes.js, `combat`)
+                const fighting = () => this.executing && !!this.agent.bot?.in_combat && ['mode:aggression', 'mode:self_defense', 'mode:self_preservation'].includes(this.currentActionLabel);
+                if (fighting() && !actionLabel.startsWith('mode:')) {
                     const is_combat = actionLabel === 'action:attack';
                     const waited_from = Date.now();
                     const max_wait = is_combat ? 2500 : 8000;
-                    while (this.executing && this.currentActionLabel === 'mode:aggression' && !this.agent.bot?.interrupt_code && Date.now() - waited_from < max_wait) {
+                    while (fighting() && !this.agent.bot?.interrupt_code && Date.now() - waited_from < max_wait) {
                         if (is_combat && !this.agent.bot?.shielding_creeper) break;
                         await new Promise(resolve => setTimeout(resolve, 100));
                     }

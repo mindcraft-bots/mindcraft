@@ -485,11 +485,47 @@ export async function isClearPath(bot, target) {
      */
     let movements = new pf.Movements(bot)
     movements.canDig = false;
-    movements.canPlaceOn = false;
+    // (z1) `canPlaceOn` is not an option of the pathfinder, and set to false did nothing: a way that bridged or
+    // pillared with the blocks carried was called clear. These are the two that stop it placing
+    movements.scafoldingBlocks = [];
+    movements.allow1by1towers = false;
     movements.canOpenDoors = false;
     let goal = new pf.goals.GoalNear(target.position.x, target.position.y, target.position.z, 1);
     let path = await bot.pathfinder.getPathTo(movements, goal, 100);
     return path.status === 'success';
+}
+
+export async function isEasyPath(bot, target, max_drop = 1) {
+    /**
+     * (z1) Check if there is a way to the target that is a short walk, and one the bot could walk back: no digging
+     * or placing, no door, no jump over a gap, no drop of more than max_drop, nothing climbed or dropped straight
+     * down (a ladder, a vine, a hole), and not much longer than the straight line. This is the test for going to
+     * an enemy: by any other way the bot arrives among them with no way out, and they can come to it instead.
+     * @param {Bot} bot - The bot to get the path for.
+     * @param {Entity} target - The target to path to.
+     * @param {number} max_drop - The furthest drop a step of the way may have. Defaults to 1.
+     * @returns {boolean} - True if there is such a way, false otherwise.
+     */
+    const movements = new pf.Movements(bot);
+    movements.canDig = false;
+    movements.scafoldingBlocks = [];
+    movements.allow1by1towers = false;
+    movements.canOpenDoors = false;
+    movements.allowParkour = false;
+    movements.maxDropDown = max_drop;
+    const goal = new pf.goals.GoalNear(target.position.x, target.position.y, target.position.z, 1);
+    const path = await bot.pathfinder.getPathTo(movements, goal, 100);
+    if (path.status !== 'success') return false;
+    const straight = bot.entity.position.distanceTo(target.position);
+    if (path.path.length > straight * 1.5 + 6) return false;
+    let last = bot.entity.position.floored();
+    for (const node of path.path) {
+        const dy = node.y - last.y;
+        if (dy !== 0 && Math.floor(node.x) === Math.floor(last.x) && Math.floor(node.z) === Math.floor(last.z)) return false;
+        if (dy < -max_drop) return false;
+        last = node;
+    }
+    return true;
 }
 
 export function shouldPlaceTorch(bot) {

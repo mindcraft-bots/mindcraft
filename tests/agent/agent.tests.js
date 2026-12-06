@@ -322,19 +322,77 @@ export const tests = [
     {
         name: 'gets away from a zombie when it is badly hurt',
         gamemode: 'survival',
-        modes: ['aggression'],
+        modes: ['self_preservation', 'self_defense', 'aggression'],
         run: async ({ agent, command, at, fill }) => {
-            await command(`/damage ${agent.name} 14`);
-            await fill(6, 3, 2, 6, 3, 2, 'stone');
-            await command(`/summon zombie ${at(6, 0, 2).x + 0.5} ${at(6, 0, 2).y} ${at(6, 0, 2).z + 0.5} {NoAI:1b}`);
-            await agent.expectOutput(/Too hurt to fight/, 15000);
-            assert.ok(!agent.outputs.some(output => /Fighting zombie/.test(output)), 'it fought anyway');
+            // in three blows, none of which is most of what it has left: that is another reaction ("I'm dying!").
+            // A second blow within half a second of the first does nothing, and health must not come back between
+            await command('/gamerule natural_health_regeneration false');
+            try {
+                for (const blow of [6, 5, 4]) {
+                    await command(`/damage ${agent.name} ${blow}`);
+                    await sleep(1100);
+                }
+                await fill(6, 3, 2, 6, 3, 2, 'stone');
+                await command(`/summon zombie ${at(6, 0, 2).x + 0.5} ${at(6, 0, 2).y} ${at(6, 0, 2).z + 0.5} {NoAI:1b}`);
+                await agent.expectOutput(/Too hurt to fight/, 15000);
+                assert.ok(!agent.outputs.some(output => /Fighting zombie/.test(output)), 'it fought anyway');
+            } finally {
+                await command('/gamerule natural_health_regeneration true');
+            }
+        }
+    },
+    {
+        name: 'with aggression off, does not go to a zombie and hits one that is in reach',
+        gamemode: 'survival',
+        modes: ['self_preservation', 'self_defense'],
+        run: async ({ agent, command, at, fill, bot }) => {
+            await command(`/give ${agent.name} stone_sword`);
+            await fill(1, 3, 1, 7, 3, 3, 'stone');
+            const far = at(6, 0, 2), near = at(3, 0, 2);
+            try {
+                await command(`/summon zombie ${far.x + 0.5} ${far.y} ${far.z + 0.5} {NoAI:1b,Tags:["test_zombie"]}`);
+                await sleep(5000);
+                assert.ok(!agent.outputs.some(output => /Fighting zombie/.test(output)), 'it went to fight with aggression off');
+                await command(`/summon zombie ${near.x + 0.5} ${near.y} ${near.z + 0.5} {NoAI:1b,Tags:["test_zombie","test_near"]}`);
+                await sleep(6000);
+                assert.ok(!agent.outputs.some(output => /Fighting zombie/.test(output)), 'it went to fight with aggression off');
+                const seen = Object.values(bot.entities).find(entity => entity.name === 'zombie' && entity.position.distanceTo(near) < 1.5);
+                assert.ok(!seen || seen.metadata[9] < 20, `the zombie in reach was not hit, its health is ${seen?.metadata[9]}`);
+            } finally {
+                await command('/kill @e[tag=test_zombie]');
+            }
+        }
+    },
+    {
+        name: 'raises its shield to a skeleton that shoots at it',
+        gamemode: 'survival',
+        modes: ['self_defense'],
+        run: async ({ agent, command, at, fill, bot }) => {
+            await command(`/item replace entity ${agent.name} weapon.offhand with shield`);
+            await fill(1, 3, 1, 12, 3, 3, 'stone');
+            const spot = at(10, 0, 2);
+            try {
+                // it stands where it is and shoots: Silent, and no way to walk
+                await command(`/summon skeleton ${spot.x + 0.5} ${spot.y} ${spot.z + 0.5} {Tags:["test_skeleton"],equipment:{mainhand:{id:"minecraft:bow"}},attributes:[{id:"minecraft:movement_speed",base:0}]}`);
+                // the tester sees the agent's hand in use (the shield up) while the skeleton draws, several times over
+                let raised = 0;
+                for (let i = 0; i < 100; i++) {
+                    await sleep(100);
+                    const seen = bot.players[agent.name]?.entity;
+                    if (seen && ((seen.metadata?.[8] ?? 0) & 1)) raised++;
+                }
+                assert.ok(raised > 10, `the shield was up for ${raised} of 100 looks`);
+                assert.ok((bot.players[agent.name]?.entity?.metadata?.[9] ?? 20) >= 17, `it was hurt behind its shield: health ${bot.players[agent.name]?.entity?.metadata?.[9]}`);
+            } finally {
+                await command('/kill @e[tag=test_skeleton]');
+                await command('/kill @e[type=arrow,distance=..40]');
+            }
         }
     },
     {
         name: 'leaves a magma cube alone until it is hit by one, and only swipes at one in reach',
         gamemode: 'survival',
-        modes: ['aggression'],
+        modes: ['self_defense', 'aggression'],
         run: async ({ agent, command, at, bot }) => {
             // bare hands: a swipe does one point, and the cube outlasts the test
             const spot = at(4, 0, 2);
@@ -356,9 +414,11 @@ export const tests = [
     {
         name: 'gets out of sight of a blaze that hits it from far off, when idle',
         gamemode: 'survival',
-        modes: ['aggression'],
+        modes: ['self_preservation', 'self_defense'],
         run: async ({ agent, command, at }) => {
             await command(`/give ${agent.name} stone_sword`);
+            // a blow from the test before this one is not to count as the blaze's
+            await sleep(5500);
             // 26 blocks off: further than a shooter was looked for, and no fight is picked with it before the hit
             await command(`/summon blaze ${at(28, 1, 2).x + 0.5} ${at(28, 1, 2).y} ${at(28, 1, 2).z + 0.5} {NoAI:1b,Tags:["far_blaze"]}`);
             await sleep(4000);

@@ -4,7 +4,7 @@ import { VisionInterpreter } from './vision/vision_interpreter.js';
 import { Prompter } from '../models/prompter.js';
 import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
-import { watchAggro } from './library/mobs.js';
+import { watchAggro, isHostile } from './library/mobs.js';
 import { installReflexes } from './reflexes.js';
 import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
@@ -184,6 +184,22 @@ export class Agent {
             priority: 'foodPoints',
             startAt: 14,
             bannedFood: ["rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish", "chicken"]
+        };
+
+        // (z1) not in a fight. A meal takes the sword out of the hand and stands the bot still for 1.6 s, and the
+        // auto-eat started one at 14 food with a zombie in its face. It waits until nothing hostile is in reach
+        // and no fight is on; a bot that is starving eats all the same
+        const eat = this.bot.autoEat.eat;
+        this.bot.autoEat.eat = async (...args) => {
+            const bot = this.bot;
+            if (bot.food > 6 && bot.entity) {
+                if (bot.in_combat || this.actions.currentActionLabel === 'action:attack') return false;
+                for (const id in bot.entities) {
+                    const entity = bot.entities[id];
+                    if (entity !== bot.entity && isHostile(entity) && entity.position.distanceTo(bot.entity.position) < 6) return false;
+                }
+            }
+            return eat(...args);
         };
 
         if (save_data?.self_prompt) {

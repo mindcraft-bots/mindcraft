@@ -1131,7 +1131,7 @@ async function archerDuel(bot, wanted = null, range = 40, retreat_health = 0, al
     }
 }
 
-export async function fightArchers(bot) {
+export async function fightArchers(bot, stay = false) {
     /**
      * Fight the skeletons that have the bot in sight, with the bow and from behind the shield if there is one.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -1140,7 +1140,7 @@ export async function fightArchers(bot) {
     bot.modes.pause('self_defense');
     bot.modes.pause('aggression');
     bot.modes.pause('cowardice');
-    const outcome = await duelRounds(bot);
+    const outcome = await duelRounds(bot, null, stay);
     if (outcome === 'done') log(bot, 'Dealt with the archers in sight.');
     return outcome === 'done';
 }
@@ -1150,13 +1150,16 @@ export async function fightArchers(bot) {
  * clear arc (moving closer when shots missed or arc was obstructed). Returns 'done' when there is none left,
  * 'no_shot' when one is left that no spot near has a line to, or what archerDuel returned when it did not finish.
  */
-async function duelRounds(bot, wanted = null) {
+async function duelRounds(bot, wanted = null, stay = false) {
     const tried = new Set(); // spots that looked to have a line and had none: each is gone to once
-    let allow_reposition = true;
+    let allow_reposition = !stay;
     for (let round = 0; round < 16; round++) {
         const outcome = await archerDuel(bot, wanted, 40, 0, allow_reposition);
         if (bot.interrupt_code) return 'interrupted';
         if (outcome !== 'done' && outcome !== 'reposition') return outcome;
+        // (z1) for a bot that is not to go after its enemies: it shoots from where it stands, and what it has no
+        // line to from there is left
+        if (stay) return archersInSight(bot, 40).length ? 'no_shot' : 'done';
         const me = bot.entity.position;
         const hidden = wanted && entityAlive(bot, wanted) ? wanted : Object.values(bot.entities)
             .filter(e => ARCHERS.includes(e.name) && e.isValid !== false && e.position.distanceTo(me) <= 44)
@@ -1796,8 +1799,9 @@ export async function attackNearest(bot, mobType, kill=true, entity=null) {
      * await skills.attackNearest(bot, "zombie", true);
      **/
     bot.modes.pause('cowardice');
-    if (mobType === 'drowned' || mobType === 'cod' || mobType === 'salmon' || mobType === 'tropical_fish' || mobType === 'squid')
-        bot.modes.pause('self_preservation'); // so it can go underwater. TODO: have an drowning mode so we don't turn off all self_preservation
+    // (z1) self_preservation used to be paused here for a drowned, a fish or a squid, "so it can go underwater".
+    // It no longer takes a bot out of the water for being in it, only for running out of air, and with it paused
+    // nothing watched the air: bots hunting cod twenty blocks down drowned at it. It stays on
     // a baby piglin is never the one picked: it does no harm
     const mob = entity ?? world.getNearbyEntities(bot, hasBow(bot) ? 48 : 40).find(entity => entity.name === mobType && !mc.isBabyPiglin(entity));
     if (mob) {
@@ -3935,6 +3939,20 @@ export function waterOpensAbove(bot) {
         if (!isWaterBlock(block)) return true;
     }
     return false;
+}
+
+export function waterDepthAbove(bot) {
+    /**
+     * (z1) How many blocks of water are over the bot's head when it leads straight up to air, as far as 40 up.
+     * -1 when it does not: something solid is in the way, or it is deeper than that.
+     **/
+    const feet = bot.entity.position.floored();
+    for (let dy = 1; dy <= 40; dy++) {
+        const block = bot.blockAt(feet.offset(0, dy, 0));
+        if (!block || block.boundingBox !== 'empty') return -1;
+        if (!isWaterBlock(block)) return dy - 1;
+    }
+    return -1;
 }
 
 function findAirPocket(bot, max_distance) {
