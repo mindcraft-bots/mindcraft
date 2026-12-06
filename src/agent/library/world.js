@@ -61,7 +61,7 @@ export function getBlockAtPosition(bot, x=0, y=0, z=0) {
 
 export function scanBlocks(bot, x1, y1, z1, x2, y2, z2) {
     /**
-     * Describe every block inside a box as text. Gives a count of each block type, and for boxes of up to 4096 blocks a top-down map of every layer. Use it to check what was actually built.
+     * Describe every block inside a box as text. Gives a count of each block type, and for boxes of up to 2048 blocks a top-down map of every layer. Use it to check what was actually built.
      * @param {Bot} bot - The bot to scan with. Only loaded chunks near the bot can be read.
      * @param {number} x1 - The x coordinate of one corner of the box.
      * @param {number} y1 - The y coordinate of one corner of the box.
@@ -74,7 +74,7 @@ export function scanBlocks(bot, x1, y1, z1, x2, y2, z2) {
      * let p = world.getPosition(bot);
      * log(bot, world.scanBlocks(bot, p.x - 3, p.y, p.z - 3, p.x + 3, p.y + 4, p.z + 3));
      **/
-    const max_map_blocks = 4096;
+    const max_map_blocks = 2048;
     const symbols = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
     const [min_x, max_x] = [Math.floor(Math.min(x1, x2)), Math.floor(Math.max(x1, x2))];
     const [min_y, max_y] = [Math.floor(Math.min(y1, y2)), Math.floor(Math.max(y1, y2))];
