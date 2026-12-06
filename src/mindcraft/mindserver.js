@@ -66,10 +66,14 @@ function savedAutosave(name) {
  * take the place of the working ones, and the session's agents are started from their saved settings and memory.
  * `world` overrides where they connect. With `copy` the session is first copied under a new name, and that copy
  * is the one loaded and saved to from then on. An agent that was stopped when the session was saved comes back
- * stopped: on the page, with no process until it is connected there. With `wake` the others are prompted to carry
+ * stopped: on the page, with no process until it is connected there. `note` is the user's own words to the bots
+ * that start, read with their next prompt after the note that they were loaded. With `wake` the others are prompted to carry
  * on once they are in the game, and without it they wait to be spoken to.
  */
-async function loadSessionNow(name, world = {}, copy = false, wake = false) {
+async function loadSessionNow(name, world = {}, copy = false, wake = false, note = '') {
+    note = String(note ?? '').trim().slice(0, 2000);
+    const loaded_note = note ? `${LOADED_NOTE}
+Note from the user: ${note}` : LOADED_NOTE;
     sessions.readSession(name); // fails here if there is none, before anything is stopped
     const loaded = copy ? sessions.copySession(name, sessions.nextCopyName(name)) : name;
     await Promise.all(Object.keys(agent_connections).map(agent => agent_control.destroyAgentAndWait(agent)));
@@ -93,7 +97,7 @@ async function loadSessionNow(name, world = {}, copy = false, wake = false) {
         // which it reads with its next prompt. A restart after this prompts it as any restart does
         const settings = { ...agent.settings, ...where };
         const connected = agent.connected ?? true;
-        const result = await agent_control.createAgent(settings, { load_memory: true, init_message: wake && connected ? WAKE_MESSAGE : null, note: LOADED_NOTE, start: connected });
+        const result = await agent_control.createAgent(settings, { load_memory: true, init_message: wake && connected ? WAKE_MESSAGE : null, note: loaded_note, start: connected });
         if (!result?.success) failed.push(`${agent.name}: ${result?.error ?? 'did not start'}`);
         else if (!connected && agent_connections[agent.name]) agent_connections[agent.name].stopped = true;
     }
@@ -306,13 +310,13 @@ export function createMindServer(host_public = false, port = 8080, options = {})
             }
         });
 
-        // loads {name, world, copy, wake} in place of the agents there are: see loadSessionNow
+        // loads {name, world, copy, wake, note} in place of the agents there are: see loadSessionNow
         socket.on('load-session', async (options, callback) => {
-            const { name, world, copy = false, wake = false } = options ?? {};
+            const { name, world, copy = false, wake = false, note = '' } = options ?? {};
             if (session.busy) return callback?.({ success: false, error: 'A session is being saved or loaded.' });
             session.busy = true;
             try {
-                const loaded = await loadSessionNow(name, world, copy, wake);
+                const loaded = await loadSessionNow(name, world, copy, wake, note);
                 callback?.({ success: true, ...loaded });
             } catch (err) {
                 console.error(`Loading session ${name} failed:`, err);

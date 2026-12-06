@@ -141,6 +141,7 @@
         .form-rows { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; align-items: center; }
         .form-rows > label { color: var(--muted); font-size: 13px; }
         .form-rows input:not([type="checkbox"]), .form-rows select { font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-width: 0; width: 100%; }
+        .form-rows textarea { font: inherit; font-size: 13px; min-height: 0; padding: 5px 9px; }
         .form-rows .inline { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); min-width: 0; }
         .form-rows .meta { grid-column: 2; font-size: 12px; color: var(--muted); margin-top: -4px; overflow-wrap: anywhere; }
         .form-rows .meta:empty { display: none; }
@@ -293,6 +294,12 @@
         .facts { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 1px 10px; font-size: 13px; }
         .facts dt { color: var(--muted); }
         .facts dd { margin: 0; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* with no view the four facts are one line: the values alone, a dot between them */
+        .stage:not(.with-view) .facts { display: flex; gap: 0; color: var(--muted); white-space: nowrap; overflow: hidden; }
+        .stage:not(.with-view) .facts dt { display: none; }
+        .stage:not(.with-view) .facts dd { flex: 0 1 auto; min-width: 0; }
+        .stage:not(.with-view) .facts dd ~ dd::before { content: '·'; margin: 0 6px; color: var(--faint); }
+        .head-biome { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
         .slots { display: flex; gap: 4px; flex-wrap: wrap; }
 
         .slot {
@@ -558,6 +565,7 @@
             </div>
             <button id="stayAllBtn" onclick="stayAllAgents()" title="Stop and stay quiet until spoken to. Clears goals and timers.">Stay all</button>
             <button id="connectAllBtn" onclick="connectAllAgents()">Connect all</button>
+            <button id="restartAllBtn" onclick="restartAllAgents()" title="Restart each connected agent, to pick up new code.">Restart all</button>
             <button id="disconnectAllBtn" onclick="disconnectAllAgents()">Disconnect all</button>
             <button id="removeAllBtn" class="danger" onclick="removeAllAgents()">Remove all</button>
             <div class="message-all">
@@ -637,6 +645,7 @@
                 <span class="inline"><span class="switch"><input type="checkbox" id="loadCopy" onchange="fillLoadWorld(true)"><span></span></span><span id="loadCopyName"></span></span>
                 <label for="loadWake" title="Prompt the connected bots to carry on once they are in the game. Off: they wait to be spoken to">Wake bots</label>
                 <span class="inline"><span class="switch"><input type="checkbox" id="loadWake"><span></span></span></span>
+                <label for="loadNote" title="Added to each bot's context when it starts. They read it with their next prompt: turn on Wake bots to have them read it now">Note</label><textarea id="loadNote" rows="2" maxlength="2000" spellcheck="false" placeholder="Optional"></textarea>
             </div>
             <p class="warn" id="loadWarn"></p>
         </div>
@@ -925,6 +934,7 @@
                         <span class="dot ${state}" title="${agent.in_game ? 'in game' : agent.socket_connected ? 'joining' : 'not connected'}"></span>
                         <span class="agent-name">${n}</span>
                         <span class="pill" data-part="action">${agent.in_game ? 'idle' : agent.socket_connected ? 'joining' : 'offline'}</span>
+                        <span class="head-biome" data-part="headBiome"></span>
                         <div class="actions">
                             <button class="quiet icon" title="Stop and stay quiet until spoken to. Clears goals and timers." aria-label="Stay" ${disabled} onclick='stayAgent(${q})'>${ICON.hand}</button>
                             <button class="quiet icon" title="Settings" aria-label="Settings" onclick='openAgentSettings(${q})'>${ICON.gear}</button>
@@ -1104,6 +1114,7 @@
         }
         // every shown agent in the game stops what it is doing and stands still, as the hand on its card does
         function stayAllAgents() { shownAgents().filter(a => a.in_game).forEach(a => stayAgent(a.name)); }
+        function restartAllAgents() { shownAgents().filter(a => a.in_game || a.socket_connected).forEach(a => restartAgent(a.name)); }
         function disconnectAllAgents() { shownAgents().forEach(a => socket.emit('stop-agent', a.name)); }
         function removeAllAgents() {
             const agents = shownAgents();
@@ -1147,10 +1158,11 @@
             byId('groupBar').classList.toggle('filtered', filtered);
             byId('stayAllBtn').textContent = `Stay ${count}`;
             byId('connectAllBtn').textContent = `Connect ${count}`;
+            byId('restartAllBtn').textContent = `Restart ${count}`;
             byId('disconnectAllBtn').textContent = `Disconnect ${count}`;
             byId('removeAllBtn').textContent = `Remove ${count}`;
             byId('messageAll').placeholder = `Message ${filtered ? `${shown} agent${shown === 1 ? '' : 's'}` : 'all'} as ${cleanName(byId('username').value) || 'ADMIN'}`;
-            for (const id of ['stayAllBtn', 'connectAllBtn', 'disconnectAllBtn', 'removeAllBtn', 'messageAllBtn']) byId(id).disabled = !shown;
+            for (const id of ['stayAllBtn', 'connectAllBtn', 'restartAllBtn', 'disconnectAllBtn', 'removeAllBtn', 'messageAllBtn']) byId(id).disabled = !shown;
         }
         new ResizeObserver(layoutColumns).observe(agentsEl);
         window.addEventListener('resize', layoutColumns);
@@ -1341,10 +1353,11 @@
             status.classList.remove('error');
             status.textContent = 'Loading…';
             byId('loadGo').disabled = true;
-            socket.emit('load-session', { name, world: readWorld('load'), copy: byId('loadCopy').checked, wake: byId('loadWake').checked }, (res) => {
+            socket.emit('load-session', { name, world: readWorld('load'), copy: byId('loadCopy').checked, wake: byId('loadWake').checked, note: byId('loadNote').value.trim() }, (res) => {
                 byId('loadGo').disabled = false;
                 if (!res?.success) { status.textContent = res?.error || 'Not loaded.'; status.classList.add('error'); return; }
                 if (res.failed?.length) { status.textContent = `Not started: ${res.failed.join('; ')}`; status.classList.add('error'); return; }
+                byId('loadNote').value = '';
                 loadDialog.close();
             });
         }
@@ -1510,7 +1523,7 @@
             setIcons(name, 'food', gp.hunger, gp.hungerMax);
             const set = (part, text) => { const el = agentEl(name, part); if (el) { el.textContent = text; el.title = text; } };
             if (gp.position) set('pos', `${gp.position.x}, ${gp.position.y}, ${gp.position.z}`);
-            if (gp.biome) set('biome', pretty(gp.biome));
+            if (gp.biome) { set('biome', pretty(gp.biome)); set('headBiome', pretty(gp.biome)); }
             if (gp.gamemode) set('mode', gp.gamemode);
             if (Number.isFinite(gp.timeOfDay)) {
                 // the game's clock: a day is 24000 ticks and starts at six in the morning

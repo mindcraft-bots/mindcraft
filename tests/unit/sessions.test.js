@@ -454,6 +454,12 @@ test('a stopped agent is saved as not connected and loads stopped, and only the 
     assert.match(control.created[0].options.init_message, /loaded from a save/);
     assert.equal(control.created[1].options.init_message, null, 'the stopped one is not woken');
     assert.equal(control.created[1].options.start, false);
+    assert.doesNotMatch(control.created[0].options.note, /Note from the user/);
+
+    // the user's note goes with the note that it was loaded
+    control.created.length = 0;
+    assert.equal((await ask('load-session', { name: 'woken', note: '  mind the creepers  ' })).success, true);
+    assert.match(control.created[0].options.note, /loaded from a save[^]*\nNote from the user: mind the creepers$/);
 
     // connecting it again is kept too
     socket.emit('start-agent', 'gus');
