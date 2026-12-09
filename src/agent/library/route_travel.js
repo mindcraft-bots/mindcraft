@@ -104,7 +104,7 @@ export async function fetchRoute(agent, from, to, { fetchImpl = globalThis.fetch
     if (dimension) q.set('dimension', dimension);
     if (shore) q.set('shore', String(shore));
     if (Number.isFinite(shoreFrom)) q.set('shore_from', String(shoreFrom));
-    const response = await fetchImpl(`${getServiceUrl()}/route?${q}`, { signal: AbortSignal.timeout(timeoutMs), headers: serviceHeaders() });
+    const response = await fetchImpl(`${getServiceUrl(agent)}/route?${q}`, { signal: AbortSignal.timeout(timeoutMs), headers: serviceHeaders({}, agent) });
     if (!response.ok) throw new Error(`route HTTP ${response.status}`);
     const data = await response.json();
     if (data.unavailable) throw new Error(`route unavailable: ${data.unavailable}`);
@@ -114,7 +114,7 @@ export async function fetchRoute(agent, from, to, { fetchImpl = globalThis.fetch
 
 async function fetchSettlementInside(agent, pos, { fetchImpl = globalThis.fetch } = {}) {
     const q = new URLSearchParams({ x: String(Math.floor(pos.x)), z: String(Math.floor(pos.z)), radius: '64', agent: String(agent.name) });
-    const response = await fetchImpl(`${getServiceUrl()}/settlements?${q}`, { signal: AbortSignal.timeout(800), headers: serviceHeaders() });
+    const response = await fetchImpl(`${getServiceUrl(agent)}/settlements?${q}`, { signal: AbortSignal.timeout(800), headers: serviceHeaders({}, agent) });
     if (!response.ok) return null;
     const data = await response.json();
     return (data?.settlements ?? []).find(s => s?.inside) ?? null;

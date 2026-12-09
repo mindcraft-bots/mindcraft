@@ -618,3 +618,14 @@ test('a stalled shore leg is ended, then the shore is traced', async () => {
     assert.match(result.text, /followed the shoreline/);
 });
 
+test('fetchRoute uses the profile service URL and token', async () => {
+    const agent = makeAgent({ profile: { cartography_service_url: 'http://10.0.0.5:9000/', cartography_token: 'tok' } });
+    const seen = [];
+    const fetchImpl = async (url, init) => {
+        seen.push({ url, auth: init.headers.Authorization });
+        return { ok: true, json: async () => ({ status: 'complete', waypoints: [] }) };
+    };
+    await fetchRoute(agent, { x: 0, z: 0 }, { x: 10, z: 10 }, { fetchImpl });
+    assert.match(seen[0].url, /^http:\/\/10\.0\.0\.5:9000\/route\?/);
+    assert.equal(seen[0].auth, 'Bearer tok');
+});
