@@ -214,7 +214,7 @@ If you try to use an unsupported model, then it will default to a simple word-ov
 
 ## Voice Synthesis Models
 
-Voice synthesis models are used to narrate bot responses and specified with `speak_model`. This field is parsed differently than other models and only supports strings formatted as `"{api}/{model}/{voice}"`, like `"openai/tts-1/echo"`. We only support `openai` and `google` for voice synthesis.
+Voice synthesis models are used to narrate bot responses and specified with `speak_model`. This field is parsed differently than other models and only supports strings formatted as `"{api}/{model}/{voice}"`, like `"openai/tts-1/echo"`. We support `openai`, `google` and `lokutor` for voice synthesis. `lokutor` reads `LOKUTOR_API_KEY` and takes OpenAI's voice names or its own (`F1`-`F5`, `M1`-`M5`), like `"lokutor/tts-1/echo"`.
 
 ## Specifying Profiles via Command Line
 
