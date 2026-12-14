@@ -41,6 +41,12 @@
         .status { display: flex; align-items: center; margin-left: auto; }
         #sessionPick { font: inherit; font-size: 13px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; max-width: 28ch; }
         #sessionPick.unsaved { color: var(--amber); }
+        .pick-label { color: var(--muted); font-size: 13px; margin-right: -8px; }
+        .size { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
+        .size button { font: inherit; padding: 2px 8px; background: transparent; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); cursor: pointer; }
+        .size button:hover:not(:disabled) { background: var(--panel-3); color: var(--text); }
+        .size button:disabled { opacity: 0.4; cursor: default; }
+        .size #sizeNow { min-width: 4ch; text-align: center; font-variant-numeric: tabular-nums; }
         .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
         .dot.on { background: var(--green); }
 
@@ -54,14 +60,14 @@
         .count { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
 
         .wrap { flex: 1; min-height: 0; position: relative; }
-        .log { height: 100%; overflow: auto; padding: 8px 0 16px; font-size: 13px; line-height: 1.45; }
-        .row { display: grid; grid-template-columns: 76px 130px minmax(0, 1fr); gap: 10px; padding: 3px 20px; align-items: baseline; }
+        .log { height: 100%; overflow: auto; padding: 8px 0 16px; font-size: calc(13px * var(--text-scale, 1.25)); line-height: 1.45; }
+        .row { display: grid; grid-template-columns: 5.9em 10em minmax(0, 1fr); gap: 10px; padding: 3px 20px; align-items: baseline; }
         .row:hover { background: var(--panel); }
-        .time { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .time { color: var(--faint); font-size: 0.92em; font-variant-numeric: tabular-nums; white-space: nowrap; }
         .from { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .text { white-space: pre-wrap; overflow-wrap: anywhere; }
         .text mark { background: #6a5320; color: inherit; border-radius: 2px; }
-        .day { text-align: center; font-size: 11px; color: var(--faint); margin: 8px 0 4px; }
+        .day { text-align: center; font-size: 0.85em; color: var(--faint); margin: 8px 0 4px; }
         .note { color: var(--faint); padding: 10px 20px; font-size: 12px; text-align: center; }
         .note button { font: inherit; color: var(--blue); background: none; border: 0; cursor: pointer; padding: 0; }
         .latest { position: absolute; right: 24px; bottom: 16px; font: inherit; font-size: 12px; padding: 6px 12px; border-radius: 999px; background: #2a5a88; color: #f2f7fc; border: 0; cursor: pointer; box-shadow: 0 2px 8px #0008; }
@@ -79,13 +85,38 @@
         <a href="./" title="Back to the agents">← Agents</a>
         <h1>Records</h1>
         <nav class="tabs">
-            <a href="history.html" title="Every turn each bot has had">Bot History</a>
+            <a href="history.html" title="Every turn each bot has had">Histories</a>
             <a href="conversations.html" title="What the bots have sent each other">Conversations</a>
             <a href="firehose.html" aria-current="page" title="Everything the bots say, as they say it">Firehose</a>
         </nav>
-        <select id="sessionPick" aria-label="Session"><option value="">Unsaved</option></select>
+        <label class="pick-label" for="sessionPick">Session</label>
+        <select id="sessionPick"><option value="">Unsaved</option></select>
+        <span class="size" title="Text size of the messages"><button type="button" id="sizeDown" aria-label="Smaller text">−</button><span id="sizeNow"></span><button type="button" id="sizeUp" aria-label="Larger text">+</button></span>
         <span class="status"><span class="dot" id="dot" title="connecting"></span></span>
     </header>
+    <script>
+        // the text size of the messages, the same on the three Records pages and kept between visits
+        (() => {
+            const SIZES = [0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4];
+            const KEY = 'mindcraft_records_text_scale';
+            let scale = 1.25;
+            try { const kept = Number(localStorage.getItem(KEY)); if (SIZES.includes(kept)) scale = kept; } catch { /* storage blocked */ }
+            const show = () => {
+                document.documentElement.style.setProperty('--text-scale', scale);
+                document.getElementById('sizeNow').textContent = scale + '×';
+                document.getElementById('sizeDown').disabled = scale === SIZES[0];
+                document.getElementById('sizeUp').disabled = scale === SIZES[SIZES.length - 1];
+            };
+            const step = (by) => {
+                scale = SIZES[Math.min(SIZES.length - 1, Math.max(0, SIZES.indexOf(scale) + by))];
+                try { localStorage.setItem(KEY, String(scale)); } catch { /* storage blocked */ }
+                show();
+            };
+            document.getElementById('sizeDown').onclick = () => step(-1);
+            document.getElementById('sizeUp').onclick = () => step(1);
+            show();
+        })();
+    </script>
     <div class="bar">
         <input type="search" id="search" placeholder="Search the log" spellcheck="false" autocomplete="off">
         <div class="senders" id="senders"></div>

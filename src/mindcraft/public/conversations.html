@@ -41,6 +41,12 @@
         .status { display: flex; align-items: center; margin-left: auto; }
         #sessionPick { font: inherit; font-size: 13px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; max-width: 28ch; }
         #sessionPick.unsaved { color: var(--amber); }
+        .pick-label { color: var(--muted); font-size: 13px; margin-right: -8px; }
+        .size { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
+        .size button { font: inherit; padding: 2px 8px; background: transparent; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); cursor: pointer; }
+        .size button:hover:not(:disabled) { background: var(--panel-3); color: var(--text); }
+        .size button:disabled { opacity: 0.4; cursor: default; }
+        .size #sizeNow { min-width: 4ch; text-align: center; font-variant-numeric: tabular-nums; }
         .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
         .dot.on { background: var(--green); }
 
@@ -65,15 +71,15 @@
         .seg button[aria-pressed="true"] { background: var(--panel-3); color: var(--text); }
 
         /* text message bubbles, as in the agent page's history: the chosen bot on the right, the others on the left */
-        .messages { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 1.4; }
-        .day { align-self: center; font-size: 11px; color: var(--faint); margin: 6px 0 2px; }
-        .msg { align-self: flex-start; max-width: min(72%, 640px); display: flex; flex-direction: column; }
+        .messages { flex: 1; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 6px; font-size: calc(13px * var(--text-scale, 1.25)); line-height: 1.4; }
+        .day { align-self: center; font-size: 0.85em; color: var(--faint); margin: 6px 0 2px; }
+        .msg { align-self: flex-start; max-width: calc(100% - 160px); display: flex; flex-direction: column; }
         .msg.mine { align-self: flex-end; align-items: flex-end; }
         .bubble { white-space: pre-wrap; overflow-wrap: anywhere; padding: 6px 10px; background: var(--panel-3); border-radius: 14px 14px 14px 4px; }
         .msg.mine .bubble { background: #2a5a88; color: #f2f7fc; border-radius: 14px 14px 4px 14px; }
-        .who { display: block; font-weight: 650; font-size: 11px; margin-bottom: 1px; }
+        .who { display: block; font-weight: 650; font-size: 0.85em; margin-bottom: 1px; }
         .msg.mine .who { color: #cfe6fb !important; }
-        .meta { font-size: 11px; color: var(--faint); margin: 2px 6px 0; display: flex; gap: 8px; }
+        .meta { font-size: 0.85em; color: var(--faint); margin: 2px 6px 0; display: flex; gap: 8px; }
         /* a message sent with interrupt woke the bot it went to: marked on the bubble and under it */
         .msg.interrupt .bubble { box-shadow: 0 0 0 1.5px var(--amber); }
         .meta .flag { color: var(--amber); font-weight: 650; }
@@ -92,13 +98,38 @@
         <a href="./" title="Back to the agents">← Agents</a>
         <h1>Records</h1>
         <nav class="tabs">
-            <a href="history.html" title="Every turn each bot has had">Bot History</a>
+            <a href="history.html" title="Every turn each bot has had">Histories</a>
             <a href="conversations.html" aria-current="page" title="What the bots have sent each other">Conversations</a>
             <a href="firehose.html" title="Everything the bots say, as they say it">Firehose</a>
         </nav>
-        <select id="sessionPick" aria-label="Session"><option value="">Unsaved</option></select>
+        <label class="pick-label" for="sessionPick">Session</label>
+        <select id="sessionPick"><option value="">Unsaved</option></select>
+        <span class="size" title="Text size of the messages"><button type="button" id="sizeDown" aria-label="Smaller text">−</button><span id="sizeNow"></span><button type="button" id="sizeUp" aria-label="Larger text">+</button></span>
         <span class="status"><span class="dot" id="dot" title="connecting"></span></span>
     </header>
+    <script>
+        // the text size of the messages, the same on the three Records pages and kept between visits
+        (() => {
+            const SIZES = [0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4];
+            const KEY = 'mindcraft_records_text_scale';
+            let scale = 1.25;
+            try { const kept = Number(localStorage.getItem(KEY)); if (SIZES.includes(kept)) scale = kept; } catch { /* storage blocked */ }
+            const show = () => {
+                document.documentElement.style.setProperty('--text-scale', scale);
+                document.getElementById('sizeNow').textContent = scale + '×';
+                document.getElementById('sizeDown').disabled = scale === SIZES[0];
+                document.getElementById('sizeUp').disabled = scale === SIZES[SIZES.length - 1];
+            };
+            const step = (by) => {
+                scale = SIZES[Math.min(SIZES.length - 1, Math.max(0, SIZES.indexOf(scale) + by))];
+                try { localStorage.setItem(KEY, String(scale)); } catch { /* storage blocked */ }
+                show();
+            };
+            document.getElementById('sizeDown').onclick = () => step(-1);
+            document.getElementById('sizeUp').onclick = () => step(1);
+            show();
+        })();
+    </script>
     <main>
         <nav class="groups" id="groups"><div class="none">loading…</div></nav>
         <section class="view">
