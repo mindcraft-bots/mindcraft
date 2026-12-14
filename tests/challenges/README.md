@@ -8,6 +8,7 @@ A suite is a folder in `courses/` with courses in it:
 | `pathfinder` | getting around in survival: towering, tunneling, jumping, doors, ladders, water, lava, collecting | [courses/pathfinder/README.md](courses/pathfinder/README.md) |
 | `arena` | chambers with a lineup of mobs drawn from a seed, overworld and nether, and no command given: how many hostiles the agent itself kills on its modes alone, then whether it lives. Not in the evaluation yet | [courses/arena/README.md](courses/arena/README.md) |
 | `combat` | fighting and staying alive: a melee fight, living through an attack on modes alone, a fight with a bow, and agents against each other | [courses/combat/README.md](courses/combat/README.md) |
+| `utility` | the small things an agent does with its hands, in awkward places: giving items to another agent, and emptying or filling a bucket. Not in the evaluation yet | the top of [courses/utility/index.js](courses/utility/index.js) |
 | `lab` | whatever its courses were written for: each isolates one problem somebody was working on. **Never part of an evaluation** | [courses/lab/README.md](courses/lab/README.md) |
 
 No language model is involved. Agents run with the scripted mock model and the runner gives them commands directly,
