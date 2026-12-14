@@ -475,7 +475,60 @@
         .code-note { color: var(--amber); font-size: 12px; cursor: help; flex: 1 1 0; min-width: 0; line-height: 1.35; }
         .code-note.remote { color: var(--red); }
         .create-main .inline input[type="text"] { flex: 1 1 auto; min-width: 0; }
+        .create-main .model-field input[type="text"] { font-size: 14px; }
         .create-main .inline .port { flex: 0 0 90px; width: 90px; }
+        .help-wrap { position: relative; display: inline-flex; align-items: center; flex: none; }
+        .help-btn {
+            width: 20px;
+            height: 20px;
+            padding: 0;
+            border-radius: 50%;
+            font-size: 12px;
+            font-weight: 650;
+            line-height: 1;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--muted);
+            background: var(--panel-2);
+            cursor: help;
+        }
+        .help-btn:hover, .help-btn:focus-visible { color: var(--text); border-color: var(--muted); background: var(--panel-3); }
+        .help-tip {
+            display: none;
+            position: absolute;
+            top: calc(100% + 6px);
+            right: 0;
+            z-index: 20;
+            width: min(390px, calc(100vw - 64px));
+            padding: 10px 12px;
+            background: var(--panel-2);
+            color: var(--text);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+            font-size: 12px;
+            line-height: 1.45;
+            white-space: normal;
+        }
+        /* hover bridge so moving the pointer from the ? onto the tip keeps it open */
+        .help-tip::before { content: ""; position: absolute; left: 0; right: 0; top: -8px; height: 8px; }
+        .help-wrap:hover .help-tip, .help-wrap:focus-within .help-tip { display: block; }
+        .help-title { font-weight: 650; margin-bottom: 4px; color: var(--text); }
+        .help-tip p { margin: 0 0 8px; color: var(--muted); }
+        .help-tip code {
+            font: 11px/1.35 ui-monospace, SFMono-Regular, Consolas, monospace;
+            background: var(--bg);
+            color: var(--text);
+            padding: 1px 4px;
+            border-radius: 4px;
+            border: 1px solid var(--line);
+        }
+        .help-examples { display: flex; flex-direction: column; gap: 4px; }
+        .help-examples > div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+        .help-examples > div > span { color: var(--faint); font-size: 11px; white-space: nowrap; }
+        .help-examples > div.full { display: block; margin-top: 2px; }
+        .help-examples > div.full code { display: block; padding: 4px 6px; overflow-wrap: anywhere; }
         details.advanced { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
         details.advanced summary { cursor: pointer; color: var(--muted); font-size: 13px; user-select: none; }
         details.advanced[open] summary { margin-bottom: 10px; }
@@ -1943,6 +1996,22 @@
         // new agent: the few things that matter up top, the rest under Advanced, the prompts under Prompts.
         // a profile file fills the form in, and what it holds that the form does not show (examples, modes) is kept
         const createDialog = byId('createDialog');
+        const DEFAULT_MODEL = 'openai/gpt-5.6-sol';
+        const MODEL_HELP_HTML = `<span class="help-wrap">
+            <button type="button" class="help-btn" aria-label="Model format help">?</button>
+            <div class="help-tip" role="tooltip">
+                <div class="help-title">Model format</div>
+                <p>Enter <code>provider/model</code>, a bare model name for common providers, or a JSON object for custom URLs or params.</p>
+                <div class="help-examples">
+                    <div><code>openai/gpt-5.6-sol</code><span>OpenAI</span></div>
+                    <div><code>google/gemini-2.5-pro</code><span>Google Gemini</span></div>
+                    <div><code>anthropic/claude-sonnet-4-6</code><span>Anthropic</span></div>
+                    <div><code>ollama/sweaterdog/andy-4:micro-q8_0</code><span>Local Ollama</span></div>
+                    <div><code>openrouter/openai/gpt-5.4-mini</code><span>OpenRouter</span></div>
+                    <div class="full"><code>{"api": "openai", "model": "gpt-5.6-sol", "params": {"reasoning": {"effort": "medium"}}}</code></div>
+                </div>
+            </div>
+        </span>`;
         // the fields an agent is made with and changed with, the same in both dialogs: the few that matter, then
         // Advanced (every other setting, the other models) and Prompts. `sp` begins the ids of settings, `pp` of
         // profile fields, and `ids` names the parts each dialog fills in
@@ -1952,7 +2021,7 @@
                 <label for="${pp}name">Name</label>
                 <input type="text" id="${pp}name" maxlength="16" spellcheck="false" autocomplete="off" title="The agent's name in game">
                 <label for="${pp}model">Model</label>
-                <input type="text" id="${pp}model" spellcheck="false" autocomplete="off" title='The chat model: a name like "claude-code/opus", or an object like {"api": "openai", "model": "gpt-5"}'>
+                <span class="inline model-field"><input type="text" id="${pp}model" spellcheck="false" autocomplete="off" title='Chat model: "provider/model", a bare model name, or a JSON object'>${MODEL_HELP_HTML}</span>
                 <label for="${sp}host">Server</label>
                 <span class="inline"><input type="text" id="${sp}host" spellcheck="false" autocomplete="off" title="The Minecraft server's address">
                     <input type="number" id="${sp}port" class="port" title="The Minecraft server's port. -1 to find it"></span>
@@ -2031,6 +2100,7 @@
                 setCreateStatus(`Copy of ${name}`);
             } else if (was_copy) {
                 fillCreateProfile({}, true);
+                byId('new-model').value = DEFAULT_MODEL;
                 setCreateStatus('');
             }
             await loadCreateDefaults();
@@ -2062,7 +2132,7 @@
             const before = createDefaults;
             createDefaults = res?.defaults || {};
             for (const f of createFields()) byId('new-' + f.key).placeholder = asText(createDefaults[f.key]);
-            if (!createDefaults.model) byId('new-model').placeholder = 'claude-code/opus';
+            if (!createDefaults.model) byId('new-model').placeholder = DEFAULT_MODEL;
             for (const p of PROFILE_PROMPTS) {
                 const input = byId('new-' + p.key);
                 if (input.value === '' || input.value === asText(before[p.key])) input.value = asText(createProfile[p.key] ?? createDefaults[p.key]);
@@ -2104,7 +2174,7 @@
                 auth: like_settings?.auth, minecraft_version: like_settings?.minecraft_version } : {};
             const value = (key) => world[key] ?? settingsSpec[key].default;
             byId('new-name').value = '';
-            byId('new-model').value = '';
+            byId('new-model').value = DEFAULT_MODEL;
             byId('create-host').value = value('host');
             byId('create-port').value = value('port');
             const base = byId('create-base_profile');
@@ -2181,7 +2251,7 @@
         // so the profile keeps following the defaults for it
         const PROFILE_FIELDS = [
             { key: 'name', type: 'text', locked: true, description: 'The name in game. An agent is known by it here, so it cannot be changed: make a new agent instead' },
-            { key: 'model', type: 'model', description: 'The chat model: a name like "claude-code/sonnet", or an object like {"api": "openai", "model": "gpt-5", "params": {}}' },
+            { key: 'model', type: 'model', description: 'The chat model: "provider/model" like "openai/gpt-5.6-sol", a bare model name, or a JSON object like {"api": "openai", "model": "gpt-5.6-sol", "params": {}}' },
             { key: 'code_model', type: 'model', description: 'The model that writes code for newAction. The chat model if empty' },
             { key: 'vision_model', type: 'model', description: 'The model that looks at images. The chat model if empty' },
             { key: 'embedding', type: 'model', description: 'The embedding model, used to pick examples and skills' },
@@ -2204,7 +2274,7 @@
             byId('profile-name').disabled = true;
             byId('profile-name').title = PROFILE_FIELDS[0].description;
             byId('profile-model').value = asText(profile.model);
-            byId('profile-model').placeholder = asText(profileDefaults.model);
+            byId('profile-model').placeholder = asText(profileDefaults.model) || DEFAULT_MODEL;
             byId('profileFields').innerHTML = PROFILE_FIELDS.filter(f => f.key !== 'name' && f.key !== 'model').map(f => {
                 const id = 'profile-' + f.key;
                 return `<div class="setting"><label for="${id}" title="${esc(f.description)}">${esc(f.key)}</label>` +
