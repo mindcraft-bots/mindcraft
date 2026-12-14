@@ -89,6 +89,7 @@ export async function startAgent(options) {
         profiles: [profile_path],
         mindserver_port: port,
         render_bot_view: false,
+        bot_view_distance: 6, // what the test server's cap gave before it was raised for a player
         allow_vision: false,
         allow_insecure_coding: true,
         load_memory: false,

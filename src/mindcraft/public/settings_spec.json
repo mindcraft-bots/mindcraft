@@ -137,6 +137,11 @@
         "description": "Milliseconds to wait after a player's message before answering, so that several messages sent in a row are answered together. 0 answers each at once.",
         "default": 1000
     },
+    "bot_view_distance": {
+        "type": "number",
+        "description": "Chunks around the bot that it asks the server for. The server's own view distance caps it. 0 for the default, 12.",
+        "default": 8
+    },
     "spawn_timeout": {
         "type": "number",
         "description": "Number of seconds allowed for the bot to spawn before throwing an error. Increase when spawning takes a while.",

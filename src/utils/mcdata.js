@@ -65,6 +65,11 @@ export function initBot(username) {
     if (!mc_version || mc_version === "auto") {
         delete options.version;
     }
+    // how many chunks around it the bot asks the server for. The server gives the smaller of this and its own
+    // view-distance, so this is what keeps a bot's world small on a server that lets a player see far
+    // (8 for settings from before there was one, like a saved session's; 0 leaves it to mineflayer, which asks for 12)
+    const view_distance = settings.bot_view_distance ?? 8;
+    if (view_distance > 0) options.viewDistance = view_distance;
 
     const bot = createBot(options);
     // what acts before the pathfinder and the other plugins in a tick: see tick.js

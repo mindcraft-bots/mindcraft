@@ -153,7 +153,7 @@ async function runJob(job, server) {
     });
 
     const job_dir = path.join(out_dir, 'runs', job.label);
-    const solution = new Solution(job.solution, { index: job.number, slot: argv.slot, agents: mine.length, host: server.host, port: server.port, out_dir: job_dir, modes: MODES });
+    const solution = new Solution(job.solution, { index: job.number, slot: argv.slot, agents: mine.length, host: server.host, port: server.port, out_dir: job_dir, modes: MODES, view_distance: 8 }); // the world server's own cap
     running.add(solution);
     // nothing can hurt a bot until the run begins: each is made immune again every second, since dying or
     // rejoining clears that

@@ -162,6 +162,7 @@ export class Solution {
             render_bot_view: false, allow_vision: false, allow_insecure_coding: false,
             code_timeout_mins: -1, log_all_prompts: false, blocked_actions: [], show_command_syntax: 'none',
             spawn_timeout: 120,
+            bot_view_distance: this.options.view_distance ?? 6, // what the test server's cap gave before it was raised for a player
         };
         this.log_path = path.join(out_dir, 'logs', `${this.name}.log`);
         const log = openSync(this.log_path, 'w');
