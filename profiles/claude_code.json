@@ -1,0 +1,5 @@
+{
+    "name": "claude_code",
+
+    "model": "claude-code/sonnet"
+}

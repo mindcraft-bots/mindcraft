@@ -1,0 +1,134 @@
+diff --git a/node_modules/mineflayer/lib/plugins/craft.js b/node_modules/mineflayer/lib/plugins/craft.js
+index fb2766a..0c2c635 100644
+--- a/node_modules/mineflayer/lib/plugins/craft.js
++++ b/node_modules/mineflayer/lib/plugins/craft.js
+@@ -40,7 +40,7 @@ function inject (bot) {
+     if (craftingTable) {
+       if (!windowCraftingTable) {
+         bot.activateBlock(craftingTable)
+-        const [window] = await once(bot, 'windowOpen')
++        const [window] = await bot._waitWindowOpen() // (y1d) short, and can be called off
+         windowCraftingTable = window
+       }
+       if (!windowCraftingTable.type.startsWith('minecraft:crafting')) {
+diff --git a/node_modules/mineflayer/lib/plugins/digging.js b/node_modules/mineflayer/lib/plugins/digging.js
+index 5ae5552..a545a4f 100644
+--- a/node_modules/mineflayer/lib/plugins/digging.js
++++ b/node_modules/mineflayer/lib/plugins/digging.js
+@@ -155,7 +155,23 @@ function inject (bot) {
+       bot.targetDigBlock = null
+       bot.targetDigFace = null
+       bot.lastDigTime = performance.now()
++      const was = block.stateId
+       bot._updateBlockState(block.position, 0)
++      // (main agent) The block is air here from now on, on the bot's word alone. A server that did not take the dig
++      // (it drops one without a word when it holds the player too far off, and answers the finish the same way)
++      // says nothing: the block stands, and the bot can no longer see it, walks through where it is, and reports
++      // there is none left. A block the server broke is always told back, so one that is not within two seconds
++      // is put back as it was, to be seen and dug again.
++      if (was) {
++        const position = block.position.clone()
++        const told = `blockUpdate:${position}`
++        const heard = () => clearTimeout(unheard)
++        const unheard = setTimeout(() => {
++          bot.removeListener(told, heard)
++          if (bot.blockAt(position)?.type === 0) bot._updateBlockState(position, was)
++        }, 2000)
++        bot.once(told, heard)
++      }
+     }
+ 
+     const eventName = `blockUpdate:${block.position}`
+@@ -244,6 +260,9 @@ function inject (bot) {
+       enchantments = enchantments.concat(helmetEnchantments)
+     }
+ 
++    if (block.material === 'incorrect_for_wooden_tool')
++      block.material = 'mineable/pickaxe'
++
+     const creative = bot.game.gameMode === 'creative'
+     return block.digTime(
+       type,
+diff --git a/node_modules/mineflayer/lib/plugins/inventory.js b/node_modules/mineflayer/lib/plugins/inventory.js
+index bab0eef..79287d3 100644
+--- a/node_modules/mineflayer/lib/plugins/inventory.js
++++ b/node_modules/mineflayer/lib/plugins/inventory.js
+@@ -1,6 +1,6 @@
+ const assert = require('assert')
+ const { Vec3 } = require('vec3')
+-const { once, sleep, createDoneTask, createTask, withTimeout } = require('../promise_utils')
++const { once, sleep, createDoneTask, createTask, withTimeout, onceWithCleanup } = require('../promise_utils')
+ const { toNotchianYaw, toNotchianPitch } = require('../conversions')
+ 
+ module.exports = inject
+@@ -30,9 +30,12 @@ function inject (bot, { hideErrors }) {
+   let sequence = 0
+ 
+   let nextActionNumber = 0 // < 1.17
+-  let stateId = -1
++  // Each window has its own state id, like in the vanilla client. With one shared id, the player inventory's
++  // updates that keep arriving while a crafting table or chest is open replaced the open window's id, every click
++  // in it went out with the wrong one, and the server answered each with a full resync that undid the clicks after it.
++  const stateIds = {}
+   if (bot.supportFeature('stateIdUsed')) {
+-    const listener = packet => { stateId = packet.stateId }
++    const listener = packet => { if (packet.windowId >= 0) stateIds[packet.windowId] = packet.stateId }
+     bot._client.on('window_items', listener)
+     bot._client.on('set_slot', listener)
+   }
+@@ -370,7 +373,8 @@ function inject (bot, { hideErrors }) {
+     }
+ 
+     window.withdraw = async (itemType, metadata, count, nbt) => {
+-      if (bot.inventory.emptySlotCount() === 0) {
++      // (y2d) no empty slot is not full while a stack of the same item has room
++      if (bot.inventory.emptySlotCount() === 0 && !window.findItemRange(window.inventoryStart, window.inventoryEnd, itemType, metadata, true, nbt)) {
+         throw new Error('Unable to withdraw, Bot inventory is full.')
+       }
+       const options = {
+@@ -402,16 +406,34 @@ function inject (bot, { hideErrors }) {
+     }
+   }
+ 
++  // (y1d) The wait for a window to open. A server that will not open one says nothing: a chest with a block
++  // on it, a block out of reach, a player who was moved away. The wait was 20 s and could not be called off,
++  // so whatever had asked for the window could not be stopped for that long. It is bot.windowOpenTimeout now
++  // (4 s; a window opens within a tick or two), and bot.cancelWindowOpen() ends it at once.
++  bot.windowOpenTimeout = 4000
++  let cancelOpen = null
++  async function waitWindowOpen () {
++    const controller = new AbortController()
++    cancelOpen = () => controller.abort(new Error('the wait for a window to open was called off'))
++    try {
++      return await onceWithCleanup(bot, 'windowOpen', { timeout: bot.windowOpenTimeout, signal: controller.signal })
++    } finally {
++      cancelOpen = null
++    }
++  }
++  bot._waitWindowOpen = waitWindowOpen
++  bot.cancelWindowOpen = () => { if (cancelOpen) cancelOpen() }
++
+   async function openBlock (block, direction, cursorPos) {
+     bot.activateBlock(block, direction, cursorPos)
+-    const [window] = await once(bot, 'windowOpen')
++    const [window] = await waitWindowOpen()
+     extendWindow(window)
+     return window
+   }
+ 
+   async function openEntity (entity) {
+     bot.activateEntity(entity)
+-    const [window] = await once(bot, 'windowOpen')
++    const [window] = await waitWindowOpen()
+     extendWindow(window)
+     return window
+   }
+@@ -629,7 +651,7 @@ function inject (bot, { hideErrors }) {
+     if (bot.supportFeature('stateIdUsed')) { // 1.17.1 +
+       bot._client.write('window_click', {
+         windowId: window.id,
+-        stateId,
++        stateId: stateIds[window.id] ?? -1,
+         slot,
+         mouseButton,
+         mode,

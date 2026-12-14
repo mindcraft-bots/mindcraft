@@ -1,5 +1,5 @@
 import { cosineSimilarity } from '../../utils/math.js';
-import { getSkillDocs } from './index.js';
+import { getSkillDocs, getSkillSignatures } from './index.js';
 import { wordOverlapScore } from '../../utils/text.js';
 
 export class SkillLibrary {
@@ -13,6 +13,7 @@ export class SkillLibrary {
     async initSkillLibrary() {
         const skillDocs = getSkillDocs();
         this.skill_docs = skillDocs;
+        this.skill_signatures = getSkillSignatures();
         if (this.embedding_model) {
             try {
                 const embeddingPromises = skillDocs.map((doc) => {
@@ -43,17 +44,17 @@ export class SkillLibrary {
         let skill_doc_similarities = [];
 
         if (select_num === -1) {
-            skill_doc_similarities = Object.keys(this.skill_docs_embeddings)
+            skill_doc_similarities = this.skill_docs
             .map(doc_key => ({
                 doc_key,
                 similarity_score: 0
             }));
         }
         else if (!this.embedding_model) {
-            skill_doc_similarities = Object.keys(this.skill_docs_embeddings)
+            skill_doc_similarities = this.skill_docs
                 .map(doc_key => ({
                     doc_key,
-                    similarity_score: wordOverlapScore(message, this.skill_docs_embeddings[doc_key])
+                    similarity_score: wordOverlapScore(message, doc_key.split('\n').slice(0, 2).join(' '))
                 }))
                 .sort((a, b) => b.similarity_score - a.similarity_score);
         }
@@ -83,6 +84,15 @@ export class SkillLibrary {
         
         let relevant_skill_docs = '#### RELEVANT CODE DOCS ###\nThe following functions are available to use:\n';
         relevant_skill_docs += Array.from(selected_docs).join('\n### ');
+
+        // list the rest by signature so the agent still knows they exist
+        const other_signatures = this.skill_docs
+            .filter(doc => !selected_docs.has(doc))
+            .map(doc => this.skill_signatures[doc.split('\n')[0]])
+            .filter(signature => signature);
+        if (other_signatures.length > 0) {
+            relevant_skill_docs += '\n### Other available functions, with their full docs left out:\n' + other_signatures.join('\n');
+        }
 
         console.log('Selected skill docs:', Array.from(selected_docs).map(doc => {
             const first_line_break = doc.indexOf('\n');

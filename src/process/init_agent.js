@@ -4,7 +4,7 @@ import yargs from 'yargs';
 
 const args = process.argv.slice(2);
 if (args.length < 1) {
-    console.log('Usage: node init_agent.js -n <agent_name> -p <port> -l <load_memory> -m <init_message> -c <count_id>');
+    console.log('Usage: node init_agent.js -n <agent_name> -p <port> -l <load_memory> -m <init_message>');
     process.exit(1);
 }
 
@@ -24,11 +24,10 @@ const argv = yargs(args)
         type: 'string',
         description: 'automatically prompt the agent on startup'
     })
-    .option('count_id', {
-        alias: 'c',
-        type: 'number',
-        default: 0,
-        description: 'identifying count for multi-agent scenarios',
+    .option('note', {
+        alias: 'q',
+        type: 'string',
+        description: 'put in the agent\'s recent behaviors log on startup, without prompting it'
     })
     .option('port', {
         alias: 'p',
@@ -44,7 +43,7 @@ const argv = yargs(args)
         console.log('Starting agent');
         const agent = new Agent();
         serverProxy.setAgent(agent);
-        await agent.start(argv.load_memory, argv.init_message, argv.count_id);
+        await agent.start(argv.load_memory, argv.init_message, argv.note);
     } catch (error) {
         console.error('Failed to start agent process:');
         console.error(error.message);

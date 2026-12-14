@@ -1,965 +1,2412 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <title>Mindcraft</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>mindcraft</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <script src="/socket.io/socket.io.js"></script>
     <style>
+        :root {
+            --bg: #141517;
+            --panel: #1e2023;
+            --panel-2: #26292d;
+            --panel-3: #2f3338;
+            --line: #363a40;
+            --text: #e6e6e6;
+            --muted: #9a9fa6;
+            --faint: #6b7078;
+            --green: #5fbf6a;
+            --green-dark: #3f9a4b;
+            --red: #e05a4f;
+            --red-dark: #b8443a;
+            --amber: #e0a54f;
+            --blue: #5fa8e0;
+            --health: #e0574f;
+            --food: #c98a3d;
+            --radius: 8px;
+        }
+        * { box-sizing: border-box; }
+        html, body { margin: 0; }
         body {
-            font-family: Arial, sans-serif;
-            margin: 20px;
-            background: #1a1a1a;
-            color: #e0e0e0;
-        }
-        #agents {
-            background: #2d2d2d;
-            padding: 20px;
-            border-radius: 8px;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.2);
-        }
-        h1 {
-            color: #ffffff;
-        }
-        .agent {
-            margin: 10px 0;
-            padding: 10px;
-            background: #363636;
-            border-radius: 4px;
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            font-size: 14px;
+            min-height: 100vh;
             display: flex;
             flex-direction: column;
-            align-items: stretch;
         }
-        .restart-btn, .start-btn, .stop-btn {
-            color: white;
-            border: none;
-            padding: 5px 10px;
-            border-radius: 4px;
-            cursor: pointer;
-            margin-left: 5px;
-        }
-        .restart-btn {
-            background: #4CAF50;
-        }
-        .start-btn {
-            background: #2196F3;
-        }
-        .stop-btn {
-            background: #f44336;
-        }
-        .restart-btn:hover { background: #45a049; }
-        .start-btn:hover { background: #1976D2; }
-        .stop-btn:hover { background: #d32f2f; }
-        .gear-btn {
-            background: #505050;
-            color: #fff;
-            border: none;
-            border-radius: 4px;
-            padding: 2px 6px;
-            cursor: pointer;
-            margin-left: 6px;
-            font-size: 0.9em;
-        }
-        .gear-btn:hover { background: #5a5a5a; }
-        .status-icon {
-            font-size: 12px;
-            margin-right: 8px;
-        }
-        .status-icon.online {
-            color: #4CAF50;
-        }
-        .status-icon.offline {
-            color: #f44336;
-        }
-        #settingsForm {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-            gap: 8px;
-            margin-top: 10px;
-        }
-        .setting-wrapper {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            background: #3a3a3a;
-            padding: 6px 8px;
-            border-radius: 4px;
-            width: 100%;
-            box-sizing: border-box;
-            min-width: 0;
-        }
-        .setting-wrapper label {
-            flex: 0 0 50%;
-            font-size: 0.9em;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        .setting-wrapper input[type="text"],
-        .setting-wrapper input[type="number"] {
-            flex: 1 1 0;
-            background: #262626;
-            border: 1px solid #555;
-            color: #e0e0e0;
-            border-radius: 4px;
-            padding: 4px 6px;
-            max-width: 100%;
-            min-width: 0;
-        }
-        .setting-wrapper input[type="checkbox"] {
-            transform: scale(1.2);
-        }
-        .agent-view-container {
-            width: 100%;
-            height: 100%;
-            aspect-ratio: 4/3;
-            overflow: hidden;
-        }
-        .agent-viewer {
-            width: 100%;
-            height: 100%;
-            border: none;
-            display: block;
-        }
-        .last-message {
-            font-style: italic;
-            color: #aaa;
-            margin-top: 5px;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            width: 100%;
-        }
-        .start-btn:disabled {
-            opacity: 0.4;
-            cursor: not-allowed;
-        }
-        .agent-view-container {
-            margin-top: 6px;
-            display: flex;
-            justify-content: flex-start;
-        }
-        .agent-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-            gap: 8px;
-            width: 100%;
-            align-items: start;
-        }
-        .agent-grid .cell {
-            background: #3a3a3a;
-            padding: 6px 8px;
-            border-radius: 4px;
-        }
-        .agent-grid .cell.title {
-            background: transparent;
-            padding: 0;
-        }
-        .agent-inventory {
-            margin-top: 8px;
-            background: #2f2f2f;
+        button {
+            font: inherit;
+            color: var(--text);
+            background: var(--panel-3);
+            border: 1px solid var(--line);
             border-radius: 6px;
-            padding: 8px;
-        }
-        .agent-inventory h3 { margin: 0 0 6px 0; font-size: 1em; }
-        .inventory-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-            gap: 6px;
-        }
-        .agent-details-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 6px;
-            width: 100%;
-        }
-        .controls-row {
-            margin-top: 8px;
-            display: grid;
-            grid-template-columns: auto minmax(100px, 1fr) repeat(5, auto);
-            gap: 8px;
-            align-items: center;
-        }
-        .msg-input {
-            width: calc(100% - 8px);
-            background: #262626;
-            border: 1px solid #555;
-            color: #e0e0e0;
-            border-radius: 4px;
-            padding: 4px 6px;
-        }
-        .neutral-btn {
-            color: white;
-            border: none;
-            padding: 5px 10px;
-            border-radius: 4px;
+            padding: 5px 11px;
             cursor: pointer;
-            margin-left: 5px;
-            background: #505050;
+            white-space: nowrap;
         }
-        .neutral-btn:hover { background: #5a5a5a; }
-        .neutral-btn:disabled {
-            background: #383838;
-            color: #666;
-            cursor: not-allowed;
+        button:hover:not(:disabled) { background: #3a3f45; }
+        button:disabled { opacity: 0.4; cursor: not-allowed; }
+        button.primary { background: var(--green-dark); border-color: var(--green-dark); color: #fff; }
+        button.primary:hover:not(:disabled) { background: var(--green); }
+        button.danger { color: #f2b2ac; }
+        button.danger:hover:not(:disabled) { background: var(--red-dark); border-color: var(--red-dark); color: #fff; }
+        button.quiet { background: transparent; border-color: transparent; color: var(--muted); }
+        button.quiet:hover:not(:disabled) { background: var(--panel-3); color: var(--text); }
+        input[type="text"], input[type="number"] {
+            font: inherit;
+            background: var(--bg);
+            color: var(--text);
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            padding: 6px 9px;
+            min-width: 0;
         }
-        .msg-input:disabled {
-            background: #1a1a1a;
-            color: #666;
-            cursor: not-allowed;
-        }
-        .page-footer {
-            position: fixed;
-            bottom: 0;
-            left: 0;
-            right: 0;
-            background: #2d2d2d;
-            padding: 16px;
+        input:focus-visible, button:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+        input:disabled { opacity: 0.5; }
+
+        /* header */
+        header {
+            position: sticky;
+            top: 0;
+            z-index: 10;
             display: flex;
+            align-items: center;
             gap: 12px;
-            justify-content: space-between;
-            box-shadow: 0 -2px 10px rgba(0,0,0,0.2);
+            padding: 10px 20px;
+            background: rgba(20, 21, 23, 0.92);
+            backdrop-filter: blur(6px);
+            border-bottom: 1px solid var(--line);
         }
-        body {
-            padding-bottom: 80px;  /* Make room for footer */
-        }
-        .agent-stats-row {
-            display: grid;
-            grid-template-columns: repeat(5, 1fr);
-            gap: 8px;
-            margin: 6px 0;
-            font-size: 0.9em;
-            color: #cccccc;
-            width: 100%;
-            box-sizing: border-box;
-        }
-        .agent-stats-row .stat {
-            background: #3a3a3a;
-            padding: 6px 8px;
-            border-radius: 4px;
-        }
-        .status-badge {
-            font-size: 0.75em;
-            margin-left: 8px;
-            padding: 2px 6px;
-            border-radius: 4px;
-            background: #3a3a3a;
-            color: #cccccc;
-            text-transform: lowercase;
-        }
-        .status-badge.online { color: #4CAF50; }
-        .status-badge.offline { color: #f44336; }
-        .title-row {
+        .brand {
             display: flex;
             align-items: center;
             gap: 10px;
+            cursor: pointer;
+            user-select: none;
+            background: none;
+            border: none;
+            padding: 0;
         }
-        .title-left {
+        .brand:hover { background: none !important; }
+        #brain { width: 50px; height: 43px; image-rendering: pixelated; } /* exact size set in sizeBrain() */
+        .brand h1 {
+            margin: 0;
+            font-size: 26px;
+            font-weight: 750;
+            letter-spacing: -0.02em;
+        }
+        .server-status {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 12px;
+            color: var(--muted);
+        }
+        .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+        .dot.on { background: var(--green); }
+        .dot.off { background: var(--red); }
+        .dot.wait { background: var(--amber); }
+        .header-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+        .username { width: 150px; }
+
+        main { padding: 12px 14px 16px; flex: 1; }
+        /* always at the bottom of the window: saving on the left, a new agent on the right */
+        footer {
+            position: sticky;
+            bottom: 0;
+            z-index: 10;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 8px 20px;
+            background: rgba(20, 21, 23, 0.92);
+            backdrop-filter: blur(6px);
+            border-top: 1px solid var(--line);
+        }
+        /* columns of cards, each its own stack: a card that grows only pushes down the ones under it. layoutColumns() fills them */
+        #agents { display: flex; gap: 10px; align-items: flex-start; }
+        .agent-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+        /* controls for all the agents at once, or all the ones the search leaves */
+        dialog.small { width: min(400px, calc(100vw - 32px)); }
+        /* the session, on the left of the footer: where the agents are, save and load, autosave, and its name */
+        .session { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+        .session .autosave { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
+        .session .session-name { font-size: 13px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 32ch; }
+        .session .session-name.unsaved { color: var(--amber); }
+        .session .autosave.off { opacity: 0.45; cursor: default; }
+        .session .session-saved { font-size: 12px; color: var(--muted); white-space: nowrap; }
+        .form-rows { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; align-items: center; }
+        .form-rows > label { color: var(--muted); font-size: 13px; }
+        .form-rows input:not([type="checkbox"]), .form-rows select { font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-width: 0; width: 100%; }
+        .form-rows textarea { font: inherit; font-size: 13px; min-height: 0; padding: 5px 9px; }
+        .form-rows .inline { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); min-width: 0; }
+        .form-rows .meta { grid-column: 2; font-size: 12px; color: var(--muted); margin-top: -4px; overflow-wrap: anywhere; }
+        .form-rows .meta:empty { display: none; }
+        .warn { color: var(--amber); font-size: 13px; margin: 10px 0 0; }
+        .warn:empty { display: none; }
+        /* the filter: a long button over the row of controls, that opens into a box to type in */
+        .filter-bar { flex: 1 1 0; min-width: 160px; } /* a third of the room the buttons leave, and the message box the rest */
+        .filter-toggle { width: 100%; color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 6px; }
+        .filter-icon { display: flex; color: var(--muted); flex: none; }
+        .filter-bar.on .filter-icon { color: var(--amber); }
+        .filter-toggle:hover:not(:disabled) { color: var(--text); }
+        .filter-open { display: flex; align-items: center; gap: 8px; }
+        .filter-open[hidden], .filter-toggle[hidden] { display: none; }
+        .group-bar .filter-open input { flex: 1 1 auto; font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-width: 0; }
+        .filter-bar.on input { border-color: var(--amber); }
+        /* with a filter on there is a box, a note and a button to fit: it takes the room for them, and the row wraps if it must */
+        .filter-bar.on { flex-basis: 360px; }
+        .group-bar .filter-open input { min-width: 90px; }
+        .filter-note { color: var(--amber); font-weight: 650; font-size: 13px; white-space: nowrap; }
+        .filter-note:empty { display: none; }
+        /* while a filter is on, the controls that act on what it leaves are marked as well */
+        .group-bar.filtered > button, .group-bar.filtered .message-all > button { box-shadow: inset 0 -2px 0 var(--amber); }
+        .group-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; } /* the filter on the left, the buttons that act on what it leaves, a message to them on the right */
+        .group-bar .message-all { display: flex; gap: 6px; flex: 2 1 0; min-width: 220px; }
+        .group-bar .message-all input { flex: 1 1 auto; }
+        .group-bar input { flex: 0 1 240px; font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-width: 0; }
+        .agent[hidden] { display: none; }
+        .nav-link { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 6px; }
+        .nav-link:hover { background: var(--panel-3); color: var(--text); }
+        .username-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+        .empty-state {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 12px;
+            padding: 60px 0;
+            color: var(--muted);
+        }
+
+        /* agent card */
+        .agent {
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: var(--radius);
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+        .agent.offline { opacity: 0.75; }
+        /* a card is moved by the grip at the left of its head: where it will land is a line on that side of the
+           card under the pointer. A click anywhere else on the head folds the card or opens it again */
+        .agent-head { cursor: pointer; }
+        .agent-head .grip { display: flex; align-items: center; color: var(--faint); cursor: grab; padding: 2px 2px 2px 0; margin-left: -2px; }
+        .agent-head .grip:hover { color: var(--text); }
+        .agent-head .grip:active { cursor: grabbing; }
+        .agent.dragging { opacity: 0.4; }
+        .agent.drop-before { box-shadow: -4px 0 0 var(--blue); }
+        .agent.drop-after { box-shadow: 4px 0 0 var(--blue); }
+        .agent.drop-before.stacked { box-shadow: 0 -4px 0 var(--blue); }
+        .agent.drop-after.stacked { box-shadow: 0 4px 0 var(--blue); }
+        .agent-head {
             display: flex;
             align-items: center;
             gap: 8px;
+            padding: 5px 8px 5px 10px;
+            border-bottom: 1px solid var(--line);
+            flex-wrap: wrap;
         }
-        .title-spacer { flex: 1; }
-        /* Modal styles */
-        .modal-backdrop {
-            position: fixed;
-            top: 0; left: 0; right: 0; bottom: 0;
-            background: rgba(0,0,0,0.5);
-            display: none;
+        .agent-name { font-weight: 650; font-size: 16px; }
+        .pill {
+            font-size: 12px;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: var(--panel-3);
+            color: var(--muted);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            max-width: 220px;
+        }
+        .pill.acting { color: var(--green); }
+        .pill.thinking { color: var(--text); }
+        /* a request to the model is out: three dots after the pill's text, one after another */
+        .pill.stopped { color: var(--red); }
+        .pill.warn { color: var(--amber); }
+        .agent-head .actions { margin-left: auto; display: flex; gap: 2px; }
+        .agent-head .actions button { padding: 5px; }
+        /* minimized: the name, what it is doing and the buttons */
+        .agent.min > :not(.agent-head) { display: none; }
+        .agent.min .agent-head { border-bottom: none; }
+
+        .agent-body { display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 2px; }
+        /* the stage holds health, food and where the agent is. with the view on it is the view, and those are drawn over it like the game's own screen */
+        .stage { position: relative; }
+        /* the view is never taller than the window less the page's and the card's top rows and a strip of the controls
+           under it. The stage is made narrower for that, not the view shorter, so the picture keeps its shape and what
+           is drawn over it stays on it */
+        .stage.with-view { --view-room: 240px; align-self: flex-start; width: 100%; user-select: none; -webkit-user-select: none; max-width: max(240px, calc((100vh - var(--view-room)) * 800 / 512)); }
+        .agent.full .stage.with-view { --view-room: 120px; }
+        .view { aspect-ratio: 800 / 512; background: #0c0d0e; border-radius: 6px; overflow: hidden; }
+        .view[hidden] { display: none; }
+        .view img { width: 100%; height: 100%; object-fit: cover; display: block; -webkit-user-drag: none; pointer-events: none; }
+        .hud { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+        .vitals { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; } /* health left, food right, as in game */
+        .view-ctl { position: absolute; right: 0; bottom: 0; display: flex; align-items: center; gap: 6px; }
+        .view-ctl .pill { background: none; padding: 0; }
+        .view-eye { display: flex; padding: 6px; }
+        button.icon { display: flex; align-items: center; padding: 5px 8px; }
+        button.icon.on { color: var(--green); }
+        .stage.with-view .hud {
+            position: absolute;
+            inset: 0;
+            padding: 10px;
+            flex-direction: column-reverse; /* facts in the top corner, hearts and food along the bottom */
+            justify-content: space-between;
+            align-items: stretch;
+            pointer-events: none;
+        }
+        .stage.with-view .facts {
+            align-self: flex-start;
+            padding: 4px 8px;
+            background: rgba(0, 0, 0, 0.4);
+            border-radius: 4px;
+            color: #fff;
+            text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.8);
+            max-width: calc(100% - 50px);
+        }
+        .stage.with-view .facts dt { color: #d0d3d8; }
+        .stage.with-view .icons { filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.6)); }
+        .stage.with-view .view-ctl { top: 8px; right: 8px; bottom: auto; }
+        /* full view: under its top row the card is only its view, with what is drawn over it. it needs the view to be showing */
+        .view-ctl .full-btn { display: none; }
+        .stage.with-view .view-ctl .full-btn { display: flex; }
+        .agent.full:has(.stage.with-view) > :not(.agent-head, .agent-body) { display: none; }
+        .agent.full:has(.stage.with-view) .agent-body { padding: 0; }
+        .agent.full:has(.stage.with-view) .view { border-radius: 0; }
+        /* what it holds and wears: one row under the facts, or on the view the hands above the hearts and food and the armor under the eye */
+        .gear { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
+        .stage.with-view .gear { display: contents; }
+        .stage.with-view .slot { background: rgba(0, 0, 0, 0.4); border-color: rgba(255, 255, 255, 0.22); }
+        .stage.with-view .hands { position: absolute; left: 10px; right: 10px; bottom: 34px; justify-content: space-between; pointer-events: none; }
+        .stage.with-view .hands .slot { width: 50px; height: 50px; pointer-events: auto; }
+        .stage.with-view .hands .slot img { width: 40px; height: 40px; }
+        .stage.with-view .hands .slot.empty { visibility: hidden; }
+        .stage.with-view .armor { position: absolute; top: 42px; right: 8px; flex-direction: column; flex-wrap: nowrap; gap: 3px; }
+        .stage.with-view .armor .slot { width: 34px; height: 34px; }
+        .stage.with-view .armor .slot img { width: 26px; height: 26px; }
+        .stage.with-view .armor .slot.empty { display: none; }
+        .stage.with-view .view-eye { background: rgba(0, 0, 0, 0.45); border-color: transparent; color: #fff; }
+        .stage.with-view .view-eye:hover:not(:disabled) { background: rgba(0, 0, 0, 0.7); }
+        .icons { display: flex; min-height: 18px; }
+        .icons .icon { position: relative; width: 16px; height: 18px; } /* 9 pixel icons every 8 pixels, as the game spaces them */
+        .icons img { position: absolute; inset: 0; width: 18px; height: 18px; image-rendering: pixelated; }
+        .facts { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 1px 10px; font-size: 13px; }
+        .facts dt { color: var(--muted); }
+        .facts dd { margin: 0; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* with no view the four facts are one line: the values alone, a dot between them */
+        .stage:not(.with-view) .facts { display: flex; gap: 0; color: var(--muted); white-space: nowrap; overflow: hidden; }
+        .stage:not(.with-view) .facts dt { display: none; }
+        .stage:not(.with-view) .facts dd { flex: 0 1 auto; min-width: 0; }
+        .stage:not(.with-view) .facts dd ~ dd::before { content: '·'; margin: 0 6px; color: var(--faint); }
+        .head-biome { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+        .slots { display: flex; gap: 4px; flex-wrap: wrap; }
+
+        .slot {
+            position: relative;
+            width: 38px;
+            height: 38px;
+            background: var(--panel-2);
+            border: 1px solid var(--line);
+            border-radius: 5px;
+            display: flex;
             align-items: center;
             justify-content: center;
-            z-index: 1000;
         }
-        .modal {
-            background: #2d2d2d;
-            border-radius: 8px;
-            width: 80vw;
-            height: 80vh;
-            display: flex;
-            flex-direction: column;
-            overflow: hidden;
-            box-shadow: 0 4px 12px rgba(0,0,0,0.4);
-        }
-        .modal-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 12px 16px;
-            border-bottom: 1px solid #3a3a3a;
-        }
-        .modal-close-btn {
-            background: #f44336;
+        .slot img { width: 29px; height: 29px; image-rendering: pixelated; }
+        .slot.empty::after { content: ""; width: 10px; height: 2px; background: var(--line); }
+        .slot .count {
+            position: absolute;
+            right: 3px;
+            bottom: 1px;
+            font-size: 12px;
+            font-weight: 700;
             color: #fff;
-            border: none;
-            border-radius: 4px;
+            text-shadow: 1px 1px 0 #000;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* the agent's latest message, beside the History title */
+        .inv-toggle .last { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .history { margin: 0 6px 6px; white-space: normal; padding: 6px 8px; max-height: 380px; overflow: auto; background: var(--panel); border-radius: 6px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; line-height: 1.4; }
+        .history-wrap[hidden] { display: none; }
+        .history-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 0 8px 5px; font-size: 12px; color: var(--muted); }
+        .history-bar label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+        .turn .cmd { font-style: italic; color: var(--blue); }
+        .history .none { color: var(--faint); }
+        /* text message bubbles: the agent's own on the right, everyone else's on the left, each under its sender's name */
+        .history { gap: 6px; }
+        .turn { white-space: pre-wrap; overflow-wrap: anywhere; align-self: flex-start; max-width: 82%; padding: 6px 10px; background: var(--panel-3); border-radius: 14px 14px 14px 4px; }
+        .turn .who { display: block; font-weight: 650; font-size: 11px; margin-bottom: 1px; }
+        .turn.assistant { align-self: flex-end; background: #2a5a88; color: #f2f7fc; border-radius: 14px 14px 4px 14px; }
+        .turn.assistant .cmd { color: #bcdcf7; }
+        .turn.system { color: var(--muted); font-size: 12px; }
+        .turn.prompt { align-self: stretch; max-width: none; border-radius: 6px; background: transparent; border: 1px dashed var(--line); color: var(--muted); font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
+        .turn.prompt .who { font: 650 11px system-ui, sans-serif; color: var(--amber); cursor: pointer; margin: 0; display: list-item; }
+        .turn.prompt[open] .who { margin-bottom: 4px; }
+        .turn.system { color: var(--muted); font-size: 12px; }
+        .turn.system .who { color: var(--amber); }
+        .turn.assistant .who { color: #cfe6fb; }
+        /* the agent is waiting on the model: a bubble of its own with three dots, as someone typing */
+        .turn.typing .dots { display: inline-flex; gap: 4px; padding: 5px 1px 3px; }
+        .turn.typing .dots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .35; animation: typing 1.2s infinite; }
+        .turn.typing .dots i:nth-child(2) { animation-delay: .2s; }
+        .turn.typing .dots i:nth-child(3) { animation-delay: .4s; }
+        @keyframes typing { 0%, 60%, 100% { opacity: .35; transform: none; } 30% { opacity: 1; transform: translateY(-2px); } }
+        @media (prefers-reduced-motion: reduce) { .turn.typing .dots i { animation: none; opacity: .7; } }
+
+        /* a section's title and, when open, its contents share one background */
+        .section { margin: 4px 8px 0; background: var(--panel-2); border-radius: 6px; }
+        .section .slot { background: var(--panel); }
+        .inv-toggle {
+            width: 100%;
             padding: 4px 8px;
-            cursor: pointer;
-        }
-        .modal-body {
-            flex: 1 1 auto;
-            overflow: auto;
-            padding: 12px 16px;
-        }
-        .modal-footer {
             display: flex;
             align-items: center;
-            justify-content: space-between;
-            padding: 12px 16px;
-            border-top: 1px solid #3a3a3a;
+            gap: 7px;
+            background: transparent;
+            border-color: transparent;
+            text-align: left;
         }
-        .footer-left { color: #cccccc; font-style: italic; }
+        .inv-toggle .chev { transition: transform 0.15s; color: var(--muted); }
+        .inv-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
+        .inv-toggle .meta { margin-left: auto; color: var(--muted); font-size: 12px; }
+        .inv-toggle .ico { width: 20px; height: 20px; margin: -2px 0; image-rendering: pixelated; flex: none; } /* the margin keeps the row its height */
+        .inventory {
+            padding: 2px 6px 6px;
+            display: grid;
+            grid-template-columns: repeat(auto-fill, 38px);
+            gap: 4px;
+        }
+        .inventory[hidden] { display: none; }
+        .inventory .none { grid-column: 1 / -1; color: var(--faint); font-size: 13px; padding: 4px 0; }
+
+        /* in the order the agent runs them, which is their priority: down the first column, then the next */
+        .modes { columns: 180px; column-gap: 10px; margin: 0 -4px; }
+        .sub-head { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+        .sub-head span { color: var(--faint); }
+        .modes .none { color: var(--faint); font-size: 13px; padding: 4px 0; }
+        .mode { break-inside: avoid; display: flex; align-items: center; gap: 8px; padding: 2px 4px; font-size: 13px; border-radius: 5px; cursor: pointer; min-width: 0; }
+        .mode:hover { background: var(--panel-3); }
+        .mode .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+        .commands { padding: 2px 6px 6px; display: flex; flex-direction: column; gap: 6px; }
+        .commands[hidden] { display: none; }
+        .commands .none { color: var(--faint); font-size: 13px; }
+        .cmd-list { display: flex; flex-direction: column; gap: 4px; }
+        .cmd-group { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+        .cmd-group > span { width: 56px; color: var(--faint); font-size: 12px; }
+        .cmd-chip { padding: 3px 9px; font-size: 12px; border-radius: 999px; background: var(--panel-3); }
+        .cmd-chip.selected { background: var(--green-dark); border-color: var(--green-dark); color: #fff; }
+        .cmd-form { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--panel); border-radius: 6px; }
+        .cmd-form[hidden] { display: none; }
+        .cmd-head { display: flex; gap: 10px; align-items: baseline; font-size: 13px; }
+        .cmd-head span { color: var(--muted); }
+        .cmd-actions { display: flex; justify-content: flex-end; }
+        .cmd-result {
+            margin: 0;
+            padding: 8px 10px;
+            background: var(--bg);
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            font-size: 12px;
+            white-space: pre-wrap;
+            max-height: 220px;
+            overflow: auto;
+        }
+        .cmd-result.error { color: var(--red); }
+
+        .message-row { display: flex; gap: 6px; padding: 6px 8px 8px; }
+        .message-row input { flex: 1; }
+
+        /* dialogs */
+        dialog {
+            background: var(--panel);
+            color: var(--text);
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            padding: 0;
+            width: min(960px, calc(100vw - 32px));
+            max-height: calc(100vh - 48px);
+        }
+        dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+        dialog[open] { display: flex; flex-direction: column; }
+        .dialog-head, .dialog-foot {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 12px 16px;
+        }
+        .dialog-head { border-bottom: 1px solid var(--line); }
+        .dialog-head h2 { margin: 0; font-size: 17px; font-weight: 650; }
+        .dialog-head button { margin-left: auto; }
+        .dialog-foot { border-top: 1px solid var(--line); justify-content: flex-end; }
+        .dialog-foot .status { margin-right: auto; color: var(--muted); font-size: 13px; }
+        .dialog-foot .status.error { color: var(--red); }
+        .dialog-body { overflow: auto; padding: 14px 16px; }
+        .settings-form {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+            gap: 6px;
+        }
+        .setting {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 8px;
+            background: var(--panel-2);
+            border-radius: 6px;
+            min-width: 0;
+        }
+        .setting label {
+            flex: 1 1 50%;
+            font-size: 13px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            cursor: help;
+        }
+        .setting input[type="text"], .setting input[type="number"], .setting select { flex: 1 1 50%; padding: 4px 7px; min-width: 0; }
+        .setting .target-field { flex: 1 1 auto; display: flex; gap: 4px; min-width: 0; }
+        .setting:has(.target-field) label { flex: 0 0 auto; } /* two controls: the label keeps only its own width */
+        .setting .target-field select { flex: 0 0 auto; }
+        .setting .target-field input[type="text"] { flex: 1 1 auto; }
+        .create-main > input, .create-main > select, .create-main > .inline:not(:has(.code-note)) { max-width: 372px; } /* the fields keep their width; the note beside Enable Coding has the dialog's */
+        .code-note { color: var(--amber); font-size: 12px; cursor: help; flex: 1 1 0; min-width: 0; line-height: 1.35; }
+        .code-note.remote { color: var(--red); }
+        .create-main .inline input[type="text"] { flex: 1 1 auto; min-width: 0; }
+        .create-main .model-field input[type="text"] { font-size: 14px; }
+        .create-main .inline .port { flex: 0 0 90px; width: 90px; }
+        .help-wrap { position: relative; display: inline-flex; align-items: center; flex: none; }
+        .help-btn {
+            width: 20px;
+            height: 20px;
+            padding: 0;
+            border-radius: 50%;
+            font-size: 12px;
+            font-weight: 650;
+            line-height: 1;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--muted);
+            background: var(--panel-2);
+            cursor: help;
+        }
+        .help-btn:hover, .help-btn:focus-visible { color: var(--text); border-color: var(--muted); background: var(--panel-3); }
+        .help-tip {
+            display: none;
+            position: absolute;
+            top: calc(100% + 6px);
+            right: 0;
+            z-index: 20;
+            width: min(390px, calc(100vw - 64px));
+            padding: 10px 12px;
+            background: var(--panel-2);
+            color: var(--text);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+            font-size: 12px;
+            line-height: 1.45;
+            white-space: normal;
+        }
+        /* hover bridge so moving the pointer from the ? onto the tip keeps it open */
+        .help-tip::before { content: ""; position: absolute; left: 0; right: 0; top: -8px; height: 8px; }
+        .help-wrap:hover .help-tip, .help-wrap:focus-within .help-tip { display: block; }
+        .help-title { font-weight: 650; margin-bottom: 4px; color: var(--text); }
+        .help-tip p { margin: 0 0 8px; color: var(--muted); }
+        .help-tip code {
+            font: 11px/1.35 ui-monospace, SFMono-Regular, Consolas, monospace;
+            background: var(--bg);
+            color: var(--text);
+            padding: 1px 4px;
+            border-radius: 4px;
+            border: 1px solid var(--line);
+        }
+        .help-examples { display: flex; flex-direction: column; gap: 4px; }
+        .help-examples > div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+        .help-examples > div > span { color: var(--faint); font-size: 11px; white-space: nowrap; }
+        .help-examples > div.full { display: block; margin-top: 2px; }
+        .help-examples > div.full code { display: block; padding: 4px 6px; overflow-wrap: anywhere; }
+        details.advanced { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+        details.advanced summary { cursor: pointer; color: var(--muted); font-size: 13px; user-select: none; }
+        details.advanced[open] summary { margin-bottom: 10px; }
+        details.advanced .settings-form + .settings-form { margin-top: 6px; }
+        .tabs { display: flex; gap: 2px; margin-left: 14px; }
+        .dialog-head .tabs button { margin-left: 0; }
+        .tabs button[aria-selected="true"] { background: var(--panel-3); color: var(--text); }
+        .tab-pane[hidden] { display: none; }
+        .prompts { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+        .prompt { display: flex; flex-direction: column; gap: 4px; }
+        .prompt-head { display: flex; align-items: center; gap: 8px; font-size: 13px; min-height: 24px; }
+        .prompt-head label { cursor: help; }
+        .prompt-head .state { color: var(--faint); font-size: 12px; }
+        .prompt-head button { margin-left: auto; padding: 2px 8px; font-size: 12px; }
+        textarea {
+            font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+            background: var(--bg);
+            color: var(--text);
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            padding: 8px 9px;
+            min-height: 150px;
+            resize: vertical;
+            width: 100%;
+        }
+        textarea:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+        .pane-note { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
+        .pane-note:empty { display: none; }
+        select {
+            font: inherit;
+            background: var(--bg);
+            color: var(--text);
+            border: 1px solid var(--line);
+            border-radius: 6px;
+        }
+        .switch { position: relative; width: 34px; height: 20px; flex: none; }
+        .switch input { opacity: 0; width: 100%; height: 100%; margin: 0; position: absolute; cursor: pointer; z-index: 1; }
+        .switch span {
+            position: absolute;
+            inset: 0;
+            background: var(--panel-3);
+            border: 1px solid var(--line);
+            border-radius: 999px;
+            transition: background 0.15s;
+        }
+        .switch span::after {
+            content: "";
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            width: 14px;
+            height: 14px;
+            background: var(--muted);
+            border-radius: 50%;
+            transition: transform 0.15s, background 0.15s;
+        }
+        .switch input:checked + span { background: var(--green-dark); border-color: var(--green-dark); }
+        .switch input:checked + span::after { transform: translateX(14px); background: #fff; }
+        .switch input:focus-visible + span { outline: 2px solid var(--blue); outline-offset: 1px; }
+
+        @media (max-width: 640px) {
+            header { padding: 10px 12px; flex-wrap: wrap; }
+            main { padding: 12px; }
+            footer { padding: 8px 12px; }
+        }
     </style>
 </head>
 <body>
-    <div class="title-row">
-        <div class="title-left">
-            <h1 style="margin: 0;">Mindcraft</h1>
-            <span id="msStatus" class="status-badge offline">mindserver offline</span>
+    <header>
+        <button class="brand" id="brand" title="replay">
+            <canvas id="brain" width="16" height="14"></canvas>
+            <h1>mindcraft</h1>
+        </button>
+        <span class="server-status" id="serverStatus" title="connecting"><span class="dot wait" id="serverDot"></span></span>
+        <button class="danger" onclick="confirmShutdown()">Shut down</button>
+        <div class="header-actions">
+            <label class="username-label" title="Messages and commands from this page are sent under this name">username
+                <input type="text" id="username" class="username" placeholder="ADMIN" maxlength="16" spellcheck="false" autocomplete="off">
+            </label>
+            <a class="nav-link" href="history.html" title="What the bots have said: each bot's history, their conversations with each other, and the firehose of everything">Records →</a>
         </div>
-        <div class="title-spacer"></div>
-    </div>
-    <div id="agents"></div>
+    </header>
 
-    <div class="page-footer">
-        <div>
-            <button id="openCreateAgentBtn" class="start-btn">New Agent</button>
+    <main>
+        <div class="group-bar" id="groupBar">
+            <div class="filter-bar" id="filterBar">
+                <button class="filter-toggle" id="filterBtn" onclick="openFilter()"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.5 10 19 14 21 14 12.5 22 3"/></svg>Filter agents</button>
+                <div class="filter-open" id="filterOpen" hidden>
+                    <span class="filter-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.5 10 19 14 21 14 12.5 22 3"/></svg></span>
+                    <input type="search" id="agentSearch" placeholder="Filter agents by name" spellcheck="false" autocomplete="off" oninput="layoutColumns()">
+                    <span class="filter-note" id="filterNote"></span>
+                    <button class="quiet" onclick="closeFilter()" title="Show every agent again">Clear</button>
+                </div>
+            </div>
+            <button id="stayAllBtn" onclick="stayAllAgents()" title="Stop and stay quiet until spoken to. Clears goals and timers.">Stay all</button>
+            <button id="connectAllBtn" onclick="connectAllAgents()">Connect all</button>
+            <button id="restartAllBtn" onclick="restartAllAgents()" title="Restart each connected agent, to pick up new code.">Restart all</button>
+            <button id="disconnectAllBtn" onclick="disconnectAllAgents()">Disconnect all</button>
+            <button id="removeAllBtn" class="danger" onclick="removeAllAgents()">Remove all</button>
+            <div class="message-all">
+                <input type="text" id="messageAll" placeholder="Message all as ADMIN" autocomplete="off" onkeydown='if (event.key === "Enter") sendToAll()'>
+                <button class="primary" id="messageAllBtn" onclick="sendToAll()">Send</button>
+            </div>
         </div>
-        <div style="display:flex; gap:12px;">
-            <button class="stop-btn" onclick="disconnectAllAgents()">Disconnect All Agents</button>
-            <button class="stop-btn" onclick="confirmShutdown()">Full Shutdown</button>
-        </div>
-    </div>
+        <div id="agents"></div>
+    </main>
 
-    <!-- Modal -->
-    <div id="createAgentModal" class="modal-backdrop">
-        <div class="modal">
-            <div class="modal-header">
-                <h2 style="margin:0;">Create Agent</h2>
-                <button id="closeCreateAgentBtn" class="modal-close-btn">Close</button>
-            </div>
-            <div class="modal-body">
-                <div id="createAgentSection">
-                    <div id="profileStatus" style="margin:6px 0;">Profile: Not uploaded</div>
-                    <div id="settingsForm"></div>
-                    <div id="createError" style="color:#f44336;margin-top:10px;"></div>
-                    <input type="file" id="profileFileInput" accept=".json,application/json" style="display:none">
-                </div>
-            </div>
-            <div class="modal-footer">
-                <div class="footer-left" id="footerStatus">Configure settings, then upload a profile and create the agent.</div>
-                <div class="footer-actions">
-                    <button id="uploadProfileBtn" class="start-btn">Upload Profile</button>
-                    <button id="submitCreateAgentBtn" class="start-btn" disabled>Create Agent</button>
-                </div>
-            </div>
+    <footer>
+        <div class="session">
+            <span class="session-name" id="sessionText"></span>
+            <button id="saveBtn" onclick="openSaveDialog()">Save</button>
+            <button id="loadBtn" onclick="openLoadDialog()">Load</button>
+            <button id="endBtn" onclick="openEndDialog()" title="Stop saving to this session">End</button>
+            <label class="autosave" id="autosaveLabel"><span class="switch"><input type="checkbox" id="autosaveBox" onchange="toggleAutosave(this)"><span></span></span>Autosave</label>
+            <span class="session-saved" id="savedText"></span>
         </div>
-    </div>
+        <button class="primary" onclick="openCreateDialog()">+ New agent</button>
+    </footer>
 
-    <!-- Agent Settings Modal -->
-    <div id="agentSettingsModal" class="modal-backdrop">
-        <div class="modal">
-            <div class="modal-header">
-                <h2 id="agentSettingsTitle" style="margin:0;">Agent Settings</h2>
-                <button id="closeAgentSettingsBtn" class="modal-close-btn">Close</button>
+    <dialog id="saveDialog" class="small">
+        <div class="dialog-head">
+            <h2>Save session</h2>
+            <button class="quiet" onclick="saveDialog.close()">Close</button>
+        </div>
+        <div class="dialog-body">
+            <div class="form-rows">
+                <label for="saveName">Name</label><input type="text" id="saveName" maxlength="64" spellcheck="false" autocomplete="off">
+                <label for="saveHost">Host</label><input type="text" id="saveHost" spellcheck="false" autocomplete="off">
+                <label for="savePort">Port</label><input type="number" id="savePort">
+                <label for="saveVersion">Version</label><input type="text" id="saveVersion" spellcheck="false" autocomplete="off">
+                <label for="saveAuth">Auth</label><select id="saveAuth"><option>offline</option><option>microsoft</option></select>
             </div>
-            <div class="modal-body">
-                <div id="agentSettingsSection">
-                    <div id="agentSettingsForm"></div>
-                    <div id="agentSettingsError" style="color:#f44336;margin-top:10px;"></div>
-                </div>
-            </div>
-            <div class="modal-footer">
-                <div class="footer-left" id="agentSettingsFooter">Modify settings then apply to restart the agent.</div>
-                <div class="footer-actions">
-                    <button id="discardAgentSettingsBtn" class="stop-btn" style="background:#777;">Discard Changes</button>
-                    <button id="applyAgentSettingsBtn" class="start-btn" disabled>Apply & Restart</button>
-                </div>
+            <p class="warn" id="saveWarn"></p>
+        </div>
+        <div class="dialog-foot">
+            <span class="status" id="saveStatus"></span>
+            <button class="primary" id="saveGo" onclick="saveSession()">Save</button>
+        </div>
+    </dialog>
+
+    <dialog id="endDialog" class="small">
+        <div class="dialog-head">
+            <h2 id="endTitle">End session</h2>
+            <button class="quiet" onclick="endDialog.close()">Close</button>
+        </div>
+        <div class="dialog-body">
+            <div class="form-rows">
+                <label for="endSave" title="Save the session once more before it ends">One Last save</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="endSave" checked><span></span></span></span>
+                <label for="endRemove" title="Stop every agent and take it off this page, after the save">Remove all bots</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="endRemove"><span></span></span></span>
             </div>
         </div>
-    </div>
+        <div class="dialog-foot">
+            <span class="status" id="endStatus"></span>
+            <button class="primary" id="endGo" onclick="endSession()">End Session</button>
+        </div>
+    </dialog>
+
+    <dialog id="loadDialog" class="small">
+        <div class="dialog-head">
+            <h2>Load session</h2>
+            <button class="quiet" onclick="loadDialog.close()">Close</button>
+        </div>
+        <div class="dialog-body">
+            <div class="form-rows">
+                <label for="loadName">Session</label><select id="loadName" onchange="fillLoadWorld()"></select>
+                <span class="meta" id="loadMeta"></span>
+                <label for="loadHost">Host</label><input type="text" id="loadHost" spellcheck="false" autocomplete="off">
+                <label for="loadPort">Port</label><input type="number" id="loadPort">
+                <label for="loadVersion">Version</label><input type="text" id="loadVersion" spellcheck="false" autocomplete="off">
+                <label for="loadAuth">Auth</label><select id="loadAuth"><option>offline</option><option>microsoft</option></select>
+                <label for="loadCopy" title="Load a copy under a new name, and leave this save as it is. Off: saves go over it">New copy</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="loadCopy" onchange="fillLoadWorld(true)"><span></span></span><span id="loadCopyName"></span></span>
+                <label for="loadWake" title="Prompt the connected bots to carry on once they are in the game. Off: they wait to be spoken to">Wake bots</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="loadWake"><span></span></span></span>
+                <label for="loadNote" title="Added to each bot's context when it starts. They read it with their next prompt: turn on Wake bots to have them read it now">Note</label><textarea id="loadNote" rows="2" maxlength="2000" spellcheck="false" placeholder="Optional"></textarea>
+            </div>
+            <p class="warn" id="loadWarn"></p>
+        </div>
+        <div class="dialog-foot">
+            <span class="status" id="loadStatus"></span>
+            <button class="primary" id="loadGo" onclick="loadSession()">Load</button>
+        </div>
+    </dialog>
+
+    <dialog id="createDialog">
+        <div class="dialog-head">
+            <h2>New agent</h2>
+            <button class="quiet" onclick="createDialog.close()">Close</button>
+        </div>
+        <div class="dialog-body">
+            <div id="createFields"></div>
+            <input type="file" id="profileFileInput" accept=".json,application/json" hidden>
+        </div>
+        <div class="dialog-foot">
+            <span class="status" id="createStatus"></span>
+            <button id="uploadProfileBtn" title="Fill this in from a profile file">Upload profile</button>
+            <button class="primary" id="createBtn" disabled>Create</button>
+        </div>
+    </dialog>
+
+    <dialog id="settingsDialog">
+        <div class="dialog-head">
+            <h2 id="settingsTitle">Settings</h2>
+            <button class="quiet" onclick="settingsDialog.close()">Close</button>
+        </div>
+        <div class="dialog-body">
+            <div id="settingsFields"></div>
+        </div>
+        <div class="dialog-foot">
+            <button id="saveProfileBtn" style="margin-right: auto" title="Download file with agent's name, model, and prompts">Save profile</button>
+            <button id="discardSettingsBtn">Discard changes</button>
+            <button id="applyOnlyBtn" disabled hidden title="Keep the changes for when it is next connected">Apply</button>
+            <button class="primary" id="applySettingsBtn" disabled>Apply and restart</button>
+        </div>
+    </dialog>
 
     <script>
-        const socket = io({ path: window.location.pathname + 'socket.io' })
-        const agentsDiv = document.getElementById('agents');
+        // ---- pixel brain ----
+        // . empty, o outline, D dark red, m red, s salmon, p pink, l highlight, b bright
+        const BRAIN = [
+            '.......ooooooo.......',
+            '.....ooppmoolpoo.....',
+            '...oolmlmollpppmoo...',
+            '..olppppoplppmplpmo..',
+            '.ollmmpmoppmmpplpmo..',
+            '.opmmlpolpmllpmmpDmo.',
+            'ollpppmolmllpppmppmmo',
+            'opplpmoppmlppmDDmpmDo',
+            'oplsppopllsppDssoDDDo',
+            'ompslposlssmDssmDmmDo',
+            'oDsssmomssmDssmDDomDo',
+            '.ommmDoDmDssmmDDDmDo.',
+            '..ooDDooDmmmooDmmDDo.',
+            '....ooooooooDmmmDDo..',
+            '.........oDDoDDmoo...',
+            '..........oDDooo.....',
+            '...........obmo......',
+            '............ooo......',
+        ];
+        const BRAIN_COLORS = { o: '#5e1f20', D: '#8a3330', m: '#bb4e44', s: '#e9826c', p: '#f5977f', l: '#fdb8a0', b: '#ea6a58' };
+        const brainCanvas = document.getElementById('brain');
+        const brainCtx = brainCanvas.getContext('2d');
+        // every block is a whole number of screen pixels: scaling the canvas by a fraction makes
+        // some blocks a pixel wider than others and warps the art. ~2.4 CSS px per block, and the
+        // canvas is drawn at screen resolution so a block can still pop from a point
+        let BRAIN_SCALE = 4;
+        function sizeBrain() {
+            const dpr = window.devicePixelRatio || 1;
+            BRAIN_SCALE = Math.max(2, Math.round(2.4 * dpr));
+            brainCanvas.width = BRAIN[0].length * BRAIN_SCALE;
+            brainCanvas.height = BRAIN.length * BRAIN_SCALE;
+            brainCanvas.style.width = brainCanvas.width / dpr + 'px';
+            brainCanvas.style.height = brainCanvas.height / dpr + 'px';
+        }
+        let brainRun = 0;
+        let brainShown = new Set(); // the blocks drawn in the last frame, as "x,y"
+        // collapse: the brain there is shrinks first, whole, as if zoomed out from, down to the one block it grows from
+        function playBrain(collapse = false) {
+            sizeBrain(); // again on each play, in case the page zoom changed
+            const run = ++brainRun;
+            const blocks = [];
+            BRAIN.forEach((row, y) => [...row].forEach((c, x) => { if (BRAIN_COLORS[c]) blocks.push({ x, y, c }); }));
+            // blocks grow outward from the brain's centre, with a little jitter so the front is ragged
+            const cx = blocks.reduce((s, b) => s + b.x, 0) / blocks.length;
+            const cy = blocks.reduce((s, b) => s + b.y, 0) / blocks.length;
+            blocks.forEach(b => b.dist = Math.hypot(b.x - cx, b.y - cy) + Math.random() * 1.5);
+            blocks.sort((a, b) => a.dist - b.dist);
+            const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+            // delay grows with the square root of the block's rank, so the first few blocks
+            // land one at a time and the rate keeps climbing until the outer shell fills in a rush
+            const spread = 1800, pop = 180;
+            blocks.forEach((b, i) => b.delay = spread * Math.sqrt(i / (blocks.length - 1)));
+            // the whole brain is drawn smaller and smaller about the seed block, until it is the size of one block,
+            // and the seed block fades in over it at the end, so that one turns into the other
+            const shrink = collapse && !reduce && brainShown.size > 1 ? 380 : 0;
+            const was_shown = brainShown;
+            blocks.forEach((b, i) => {
+                b.seed = shrink > 0 && i === 0;
+                b.was = was_shown.has(b.x + ',' + b.y);
+            });
+            const seed = blocks[0];
+            const grow_from = shrink;
+            // the brain as it is, as one picture: blocks drawn one by one at a scale leave seams the page shows through
+            let picture = null;
+            if (shrink > 0) {
+                picture = document.createElement('canvas');
+                picture.width = brainCanvas.width;
+                picture.height = brainCanvas.height;
+                const pen = picture.getContext('2d');
+                for (const b of blocks) {
+                    if (!b.was) continue;
+                    pen.fillStyle = BRAIN_COLORS[b.c];
+                    pen.fillRect(b.x * BRAIN_SCALE, b.y * BRAIN_SCALE, BRAIN_SCALE, BRAIN_SCALE);
+                }
+            }
+            const start = performance.now();
+            const draw = (b, size) => {
+                const off = (BRAIN_SCALE - size) / 2;
+                brainCtx.fillStyle = BRAIN_COLORS[b.c];
+                brainCtx.fillRect(b.x * BRAIN_SCALE + off, b.y * BRAIN_SCALE + off, size, size);
+            };
+            const frame = (now) => {
+                if (run !== brainRun) return;
+                brainCtx.clearRect(0, 0, brainCanvas.width, brainCanvas.height);
+                const shown = new Set();
+                const elapsed = now - start;
+                let done = true;
+                if (picture && elapsed < grow_from) { // (the first frame's time can be a moment before `start`)
+                    const t = Math.max(0, elapsed / shrink);
+                    const eased = t * t * (3 - 2 * t);
+                    const scale = 1 + (1 / BRAIN[0].length - 1) * eased; // down to one block wide
+                    const px = (seed.x + 0.5) * BRAIN_SCALE, py = (seed.y + 0.5) * BRAIN_SCALE;
+                    brainCtx.imageSmoothingEnabled = false; // crisp: smoothed, the blocks softened and seemed to move the moment it began
+                    brainCtx.drawImage(picture, px - px * scale, py - py * scale, picture.width * scale, picture.height * scale);
+                    brainCtx.globalAlpha = Math.max(0, (t - 0.6) / 0.4);
+                    draw(seed, BRAIN_SCALE);
+                    brainCtx.globalAlpha = 1;
+                    brainShown = new Set(blocks.filter(b => b.was).map(b => b.x + ',' + b.y)); // still the whole of it, if it is clicked again now
+                    requestAnimationFrame(frame);
+                    return;
+                }
+                for (const b of blocks) {
+                    const t = reduce || b.seed ? 1 : (elapsed - grow_from - b.delay) / pop;
+                    if (t <= 0) { done = false; continue; }
+                    if (t < 1) done = false;
+                    // grows past full size and settles back, like a block being placed
+                    const k = Math.min(t, 1);
+                    draw(b, k < 1 ? BRAIN_SCALE * (1 + 0.5 * Math.sin(k * Math.PI)) * Math.min(1, k * 1.6) : BRAIN_SCALE);
+                    shown.add(b.x + ',' + b.y);
+                }
+                brainShown = shown;
+                if (!done) requestAnimationFrame(frame);
+            };
+            requestAnimationFrame(frame);
+        }
+        document.getElementById('brand').addEventListener('click', () => playBrain(true));
+        playBrain();
+
+        // ---- state ----
+        const socket = io({ path: window.location.pathname + 'socket.io' });
+        const agentsEl = document.getElementById('agents');
         let settingsSpec = {};
-        let profileData = null;
         const agentSettings = {};
-        const agentLastMessage = {};
+        const lastMessage = {};
         const inventoryOpen = {};
+        const views = {}; // name -> { url, status, at }
         let currentAgents = [];
 
-        const statusEl = document.getElementById('msStatus');
-        function updateStatus(connected) {
-            if (!statusEl) return;
-            if (connected) {
-                statusEl.textContent = 'MindServer online';
-                statusEl.classList.remove('offline');
-                statusEl.classList.add('online');
-            } else {
-                statusEl.textContent = 'MindServer offline';
-                statusEl.classList.remove('online');
-                statusEl.classList.add('offline');
-            }
+        const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const pretty = (name) => String(name || '').replace(/_/g, ' ');
+        const byId = (id) => document.getElementById(id);
+        const agentEl = (name, part) => document.querySelector(`[data-agent="${CSS.escape(name)}"] [data-part="${part}"]`);
+
+        // ---- server status ----
+        function setServerStatus(state) {
+            byId('serverDot').className = 'dot ' + (state === 'online' ? 'on' : state === 'offline' ? 'off' : 'wait');
+            // only the dot shows: what it means is said on hover, and to a screen reader
+            const text = state === 'online' ? 'mindserver online' : state === 'offline' ? 'mindserver offline' : 'connecting';
+            byId('serverStatus').title = text;
+            byId('serverDot').setAttribute('aria-label', text);
         }
-        function subscribeToState() {
-            socket.emit('listen-to-agents');
-        }
-        // Initial status
-        updateStatus(false);
         socket.on('connect', () => {
-            updateStatus(true);
-            subscribeToState();
-            // Clear all cached settings on reconnect
+            setServerStatus('online');
+            socket.emit('listen-to-agents');
             Object.keys(agentSettings).forEach(name => delete agentSettings[name]);
         });
-        socket.on('disconnect', () => {
-            updateStatus(false);
-        });
-        socket.on('connect_error', () => {
-            updateStatus(false);
-        });
+        socket.on('disconnect', () => setServerStatus('offline'));
+        socket.on('connect_error', () => setServerStatus('offline'));
 
-        fetch('/settings_spec.json')
-            .then(r => r.json())
-            .then(spec => {
-                settingsSpec = spec;
-                buildSettingsForm();
+        // ---- item icons ----
+        function iconUrls(item, agent) {
+            const version = agentSettings[agent]?.minecraft_version;
+            const versions = [...new Set([version && version !== 'auto' ? String(version) : null, '1.21.8'].filter(Boolean))];
+            // first the icon as the inventory draws it (a block as a little cube, a chest as a chest), rendered by
+            // rendermite and served from its CDN. the plain textures after it are what shows offline, or for an item it lacks
+            const urls = versions.map(v => `https://assets.rendermite.dev/icons/${v}/items/minecraft/${encodeURIComponent(item)}.png`);
+            urls.push(`/assets/item/${encodeURIComponent(agent)}/${encodeURIComponent(item)}.png`);
+            for (const v of versions)
+                for (const p of ['items', 'blocks'])
+                    urls.push(`https://raw.githubusercontent.com/PrismarineJS/minecraft-assets/master/data/${v}/${p}/${item}.png`);
+            return urls;
+        }
+        function nextIcon(img) {
+            const urls = img.dataset.urls.split('||');
+            const i = Number(img.dataset.i) + 1;
+            if (i < urls.length) { img.dataset.i = i; img.src = urls[i]; }
+            else { img.onerror = null; img.replaceWith(Object.assign(document.createElement('span'), { textContent: '?', style: 'color:var(--faint)' })); }
+        }
+        function slotHTML(item, count, title, agent) {
+            if (!item) return `<div class="slot empty" title="${esc(title)}: none"></div>`;
+            const urls = iconUrls(item, agent);
+            return `<div class="slot" title="${esc(title ? `${title}: ${pretty(item)}` : pretty(item))}">` +
+                `<img src="${esc(urls[0])}" data-urls="${esc(urls.join('||'))}" data-i="0" onerror="nextIcon(this)" alt="">` +
+                (count > 1 ? `<span class="count">${count}</span>` : '') + `</div>`;
+        }
+
+        // the game's own texture for an item, beside a panel's name
+        function toggleIcon(item, agent) {
+            const urls = iconUrls(item, agent);
+            return `<img class="ico" src="${esc(urls[0])}" data-urls="${esc(urls.join('||'))}" data-i="0" onerror="nextIcon(this)" alt="">`;
+        }
+
+        // ---- agent cards ----
+        function viewWanted(agent) {
+            return agent.in_game && agent.view_on === true;
+        }
+
+        const EYE = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+        const EYE_OFF = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/></svg>';
+
+        const svg = (paths) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+        const ICON = {
+            hand: svg('<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>'),
+            gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
+            restart: svg('<path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>'),
+            pause: svg('<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>'),
+            expand: svg('<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>'),
+            shrink: svg('<path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/>'),
+            stop: svg('<rect x="5" y="5" width="14" height="14" rx="1"/>'),
+            play: svg('<polygon points="6 3 20 12 6 21 6 3"/>'),
+            x: svg('<path d="M18 6L6 18M6 6l12 12"/>'),
+            minimize: svg('<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>'),
+            maximize: svg('<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>'),
+        };
+
+        // cards showing only their top row and their view. it applies while the view is showing, and the card is whole again when it is not
+        const fullView = {};
+        function toggleFull(n) {
+            fullView[n] = !fullView[n];
+            document.querySelector(`[data-agent="${CSS.escape(n)}"]`)?.classList.toggle('full', fullView[n]);
+            const btn = agentEl(n, 'fullBtn');
+            if (btn) { btn.innerHTML = fullView[n] ? ICON.shrink : ICON.expand; btn.title = fullView[n] ? 'Leave full view' : 'Full view'; }
+        }
+
+        // cards the user has minimized, kept in this browser
+        const minimized = {};
+        try { Object.assign(minimized, JSON.parse(localStorage.getItem('mindcraft_minimized') || '{}')); } catch { /* storage blocked */ }
+        function toggleMinimized(n) {
+            if (minimized[n]) delete minimized[n]; else minimized[n] = true;
+            try { localStorage.setItem('mindcraft_minimized', JSON.stringify(minimized)); } catch { /* storage blocked */ }
+            const card = document.querySelector(`[data-agent="${CSS.escape(n)}"]`);
+            card?.classList.toggle('min', !!minimized[n]);
+            const btn = agentEl(n, 'minBtn');
+            if (btn) { btn.innerHTML = minimized[n] ? ICON.maximize : ICON.minimize; btn.title = minimized[n] ? 'Maximize' : 'Minimize'; }
+        }
+
+        // the agent only renders its view while it is shown here, so hiding it frees the CPU and memory it takes
+        function toggleView(n) {
+            const agent = currentAgents.find(a => a.name === n);
+            if (!agent) return;
+            agent.view_on = !agent.view_on;
+            if (!agent.view_on) {
+                if (views[n]?.url) URL.revokeObjectURL(views[n].url);
+                delete views[n];
+            }
+            socket.emit('set-view', n, agent.view_on);
+            applyView(n);
+        }
+
+        function cardHTML(agent) {
+            const n = esc(agent.name);
+            const q = esc(JSON.stringify(agent.name));
+            const state = agent.in_game ? 'on' : agent.socket_connected ? 'wait' : 'off';
+            const connectBtn = agent.in_game
+                ? `<button class="quiet icon" title="Disconnect" aria-label="Disconnect" onclick='disconnectAgent(${q})'>${ICON.stop}</button>`
+                : `<button class="quiet icon" ${agent.socket_connected ? 'disabled' : ''} title="${agent.socket_connected ? 'Joining…' : 'Connect'}" aria-label="Connect" onclick='startAgent(${q}, this)'>${ICON.play}</button>`;
+            const disabled = agent.in_game ? '' : 'disabled';
+            const open = inventoryOpen[agent.name] === true;
+            const min = !!minimized[agent.name];
+            const full = !!fullView[agent.name];
+            return `
+                <article class="agent ${agent.in_game ? '' : 'offline'} ${min ? 'min' : ''} ${full ? 'full' : ''}" data-agent="${n}">
+                    <div class="agent-head">
+                        <span class="grip" draggable="true" title="Drag to move this agent" aria-label="Move"><svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"><g fill="currentColor"><circle cx="2.5" cy="3" r="1.4"/><circle cx="7.5" cy="3" r="1.4"/><circle cx="2.5" cy="8" r="1.4"/><circle cx="7.5" cy="8" r="1.4"/><circle cx="2.5" cy="13" r="1.4"/><circle cx="7.5" cy="13" r="1.4"/></g></svg></span>
+                        <span class="dot ${state}" title="${agent.in_game ? 'in game' : agent.socket_connected ? 'joining' : 'not connected'}"></span>
+                        <span class="agent-name">${n}</span>
+                        <span class="pill" data-part="action">${agent.in_game ? 'idle' : agent.socket_connected ? 'joining' : 'offline'}</span>
+                        <span class="head-biome" data-part="headBiome"></span>
+                        <div class="actions">
+                            <button class="quiet icon" title="Stop and stay quiet until spoken to. Clears goals and timers." aria-label="Stay" ${disabled} onclick='stayAgent(${q})'>${ICON.hand}</button>
+                            <button class="quiet icon" title="Settings" aria-label="Settings" onclick='openAgentSettings(${q})'>${ICON.gear}</button>
+                            <button class="quiet icon" title="Restart" aria-label="Restart" ${disabled} onclick='restartAgent(${q})'>${ICON.restart}</button>
+                            ${connectBtn}
+                            <button class="quiet icon danger" title="Remove" aria-label="Remove" onclick='removeAgent(${q})'>${ICON.x}</button>
+                            <button class="quiet icon" data-part="minBtn" title="${min ? 'Maximize' : 'Minimize'}" onclick='toggleMinimized(${q})'>${min ? ICON.maximize : ICON.minimize}</button>
+                        </div>
+                    </div>
+                    <div class="agent-body">
+                        <div class="stage" data-part="body">
+                            <div class="view" data-part="view" hidden><img alt="${n}'s view" data-part="viewImg"></div>
+                            <div class="hud">
+                                <div class="vitals">
+                                    <div class="icons" data-part="health"></div>
+                                    <div class="icons" data-part="food"></div>
+                                </div>
+                                <dl class="facts">
+                                    <dt>position</dt><dd data-part="pos">–</dd>
+                                    <dt>biome</dt><dd data-part="biome">–</dd>
+                                    <dt>time</dt><dd data-part="time">–</dd>
+                                    <dt>mode</dt><dd data-part="mode">–</dd>
+                                </dl>
+                            </div>
+                            <div class="view-ctl">
+                                <span class="pill warn" data-part="viewStatus" hidden></span>
+                                <button class="quiet icon view-eye full-btn" data-part="fullBtn" title="${full ? 'Leave full view' : 'Full view'}" onclick='toggleFull(${q})'>${full ? ICON.shrink : ICON.expand}</button>
+                                <button class="quiet icon view-eye" data-part="eyeBtn" ${disabled} onclick='toggleView(${q})'></button>
+                            </div>
+                            <div class="gear">
+                                <div class="slots hands" data-part="hands"></div>
+                                <div class="slots armor" data-part="armor"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="section">
+                        <button class="inv-toggle" aria-expanded="${open}" data-part="invToggle" onclick='toggleInventory(${q})'>
+                            <span class="chev">▸</span> ${toggleIcon('chest', agent.name)} Inventory <span class="meta" data-part="invMeta"></span>
+                        </button>
+                        <div class="inventory" data-part="inventory" ${open ? '' : 'hidden'}><span class="none">empty</span></div>
+                    </div>
+                    <div class="section">
+                        <button class="inv-toggle" aria-expanded="${!!commandsOpen[agent.name]}" data-part="cmdToggle" ${disabled} onclick='toggleCommands(${q})'>
+                            <span class="chev">▸</span> ${toggleIcon('diamond_pickaxe', agent.name)} Commands <span class="meta" data-part="cmdMeta"></span>
+                        </button>
+                        <div class="commands" data-part="commands" ${commandsOpen[agent.name] && agent.in_game ? '' : 'hidden'}>
+                            <div class="sub-head">Auto actions <span data-part="modesMeta"></span></div>
+                            <div class="modes" data-part="modes"><span class="none">loading…</span></div>
+                            <div class="sub-head">Commands</div>
+                            <div class="cmd-list" data-part="cmdList"></div>
+                            <form class="cmd-form" data-part="cmdForm" hidden onsubmit='event.preventDefault(); runCommand(${q})'></form>
+                            <pre class="cmd-result" data-part="cmdResult" hidden></pre>
+                        </div>
+                    </div>
+                    <div class="section">
+                        <button class="inv-toggle" aria-expanded="${!!historyOpen[agent.name]}" data-part="historyToggle" onclick='toggleHistory(${q})'>
+                            <span class="chev">▸</span> ${toggleIcon('writable_book', agent.name)} History <span class="last" data-part="message" title="${esc(lastMessage[agent.name] || '')}">${esc(lastMessage[agent.name] || '')}</span>
+                        </button>
+                        <div class="history-wrap" data-part="historyWrap" ${historyOpen[agent.name] ? '' : 'hidden'}>
+                            <div class="history-bar">
+                                <label title="Show the commands the agent ran as short lines, not as the blocks it wrote"><span class="switch"><input type="checkbox" class="readable-box" ${readableCommands ? 'checked' : ''} onchange="setReadable(this.checked)"><span></span></span>Readable commands</label>
+                            </div>
+                            <div class="history" data-part="history"><span class="none">loading…</span></div>
+                        </div>
+                    </div>
+                    <div class="message-row">
+                        <input type="text" placeholder="${esc(messagePlaceholder(agent.name))}" data-agent="${n}" ${disabled} data-part="input"
+                            onkeydown='if (event.key === "Enter") sendFromInput(${q})'>
+                        <button class="primary" ${disabled} onclick='sendFromInput(${q})'>Send</button>
+                    </div>
+                </article>`;
+        }
+
+        // deals the cards into as many columns as fit, in order across them, so the first row still reads left to right.
+        // a card is only moved when it is in the wrong place, since moving one resets what is scrolled inside it
+        const CARD_MIN = 560, CARD_GAP = 10;
+        function layoutColumns() {
+            const all = currentAgents.map(a => agentsEl.querySelector(`[data-agent="${CSS.escape(a.name)}"]`)).filter(Boolean);
+            if (!all.length) { updateGroupBar(); return; }
+            // the search leaves the cards whose name has its text. the rest are hidden, and parked after the shown ones
+            const shown = new Set(shownAgents().map(a => a.name));
+            all.forEach(card => { card.hidden = !shown.has(card.dataset.agent); });
+            const cards = all.filter(card => !card.hidden);
+            updateGroupBar();
+            const count = Math.max(1, Math.min(cards.length, Math.floor((agentsEl.clientWidth + CARD_GAP) / (CARD_MIN + CARD_GAP))));
+            let cols = [...agentsEl.querySelectorAll(':scope > .agent-col')];
+            while (cols.length < count) cols.push(agentsEl.appendChild(Object.assign(document.createElement('div'), { className: 'agent-col' })));
+            cards.forEach((card, i) => {
+                const col = cols[i % count], at = Math.floor(i / count);
+                if (col.children[at] !== card) col.insertBefore(card, col.children[at] ?? null);
             });
+            all.filter(card => card.hidden).forEach(card => { if (card.parentElement !== cols[0]) cols[0].appendChild(card); });
+            cols.slice(count).forEach(col => { cols[0].append(...col.children); col.remove(); });
+        }
 
-        function buildSettingsForm() {
-            const form = document.getElementById('settingsForm');
+        // ---- the order of the cards ----
+        // The cards are in the order the MindServer gives the agents, until one is dragged by its grip and dropped
+        // on another: before it or after it, by which half of that card the pointer is over. The order is kept in
+        // this browser. An agent it does not know yet comes after the ones it does.
+        const ORDER_KEY = 'mindcraft_agent_order';
+        let agentOrder = [];
+        try { agentOrder = JSON.parse(localStorage.getItem(ORDER_KEY) || '[]'); } catch { /* storage blocked */ }
+        if (!Array.isArray(agentOrder)) agentOrder = [];
+        function inOrder(agents) {
+            const place = (agent) => { const at = agentOrder.indexOf(agent.name); return at < 0 ? Infinity : at; };
+            return agents.map((agent, i) => [agent, i]).sort((a, b) => (place(a[0]) - place(b[0])) || (a[1] - b[1])).map(([agent]) => agent);
+        }
+        function moveAgent(name, target, after) {
+            const names = currentAgents.map(a => a.name).filter(n => n !== name);
+            const at = names.indexOf(target);
+            if (at < 0) return;
+            names.splice(at + (after ? 1 : 0), 0, name);
+            agentOrder = names;
+            try { localStorage.setItem(ORDER_KEY, JSON.stringify(agentOrder)); } catch { /* storage blocked */ }
+            currentAgents = inOrder(currentAgents);
+            layoutColumns();
+        }
+        let dragged = null;
+        const clearDrop = () => agentsEl.querySelectorAll('.drop-before, .drop-after').forEach(card => card.classList.remove('drop-before', 'drop-after', 'stacked'));
+        // which side of a card the pointer is on: left or right of its middle, or above or below it where the cards are one column
+        function dropSide(card, event) {
+            const box = card.getBoundingClientRect();
+            const stacked = agentsEl.querySelectorAll(':scope > .agent-col').length < 2;
+            const after = stacked ? event.clientY > box.top + box.height / 2 : event.clientX > box.left + box.width / 2;
+            return { after, stacked };
+        }
+        agentsEl.addEventListener('dragstart', (event) => {
+            const grip = event.target.closest?.('.grip');
+            if (!grip) return;
+            const card = grip.closest('.agent');
+            dragged = card.dataset.agent;
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', dragged);
+            // the whole card follows the pointer, not the grip alone
+            const box = card.getBoundingClientRect();
+            event.dataTransfer.setDragImage?.(card, event.clientX - box.left, event.clientY - box.top);
+            requestAnimationFrame(() => agentsEl.querySelector(`[data-agent="${CSS.escape(dragged)}"]`)?.classList.add('dragging'));
+        });
+        agentsEl.addEventListener('dragover', (event) => {
+            if (!dragged) return;
+            const card = event.target.closest?.('.agent');
+            clearDrop();
+            if (!card || card.dataset.agent === dragged) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            const { after, stacked } = dropSide(card, event);
+            card.classList.add(after ? 'drop-after' : 'drop-before');
+            card.classList.toggle('stacked', stacked);
+        });
+        agentsEl.addEventListener('drop', (event) => {
+            const card = event.target.closest?.('.agent');
+            if (!dragged || !card || card.dataset.agent === dragged) return;
+            event.preventDefault();
+            moveAgent(dragged, card.dataset.agent, dropSide(card, event).after);
+        });
+        // a click on a card's head, anywhere but its grip and its buttons, folds the card or opens it again
+        agentsEl.addEventListener('click', (event) => {
+            const head = event.target.closest?.('.agent-head');
+            if (!head || event.target.closest('button, input, select, a, .grip')) return;
+            toggleMinimized(head.closest('.agent').dataset.agent);
+        });
+        agentsEl.addEventListener('dragend', () => {
+            clearDrop();
+            agentsEl.querySelectorAll('.dragging').forEach(card => card.classList.remove('dragging'));
+            dragged = null;
+        });
+
+        // ---- all the agents at once ----
+        // these act on the agents the filter leaves
+        function shownAgents() {
+            const text = byId('agentSearch').value.trim().toLowerCase();
+            return currentAgents.filter(a => !text || a.name.toLowerCase().includes(text));
+        }
+        // starts every shown agent that is not in game or already joining
+        function connectAllAgents() {
+            shownAgents().filter(a => !a.in_game && !a.socket_connected).forEach(a => startAgent(a.name));
+        }
+        // every shown agent in the game stops what it is doing and stands still, as the hand on its card does
+        function stayAllAgents() { shownAgents().filter(a => a.in_game).forEach(a => stayAgent(a.name)); }
+        function restartAllAgents() { shownAgents().filter(a => a.in_game || a.socket_connected).forEach(a => restartAgent(a.name)); }
+        function disconnectAllAgents() { shownAgents().forEach(a => socket.emit('stop-agent', a.name)); }
+        function removeAllAgents() {
+            const agents = shownAgents();
+            if (!agents.length) return;
+            const what = filterText() ? `${agents.length} agent${agents.length === 1 ? '' : 's'} (${agents.map(a => a.name).join(', ')})` : `all ${agents.length} agents`;
+            if (confirm(`Remove ${what}? Their processes stop and they leave this page.`)) agents.forEach(a => socket.emit('destroy-agent', a.name));
+        }
+        // one message to every agent in the game that the filter leaves
+        function sendToAll() {
+            const input = byId('messageAll');
+            if (!input.value.trim()) return;
+            shownAgents().filter(a => a.in_game).forEach(a => sendMessage(a.name, input.value));
+            input.value = '';
+        }
+
+        // ---- the filter ----
+        // A long button that opens into a box to type in. While it has text, only the agents whose name has that text
+        // are shown, and the controls of the row under it say how many agents they act on.
+        const filterText = () => byId('agentSearch').value.trim().toLowerCase();
+        function openFilter() {
+            byId('filterBtn').hidden = true;
+            byId('filterOpen').hidden = false;
+            byId('agentSearch').focus();
+        }
+        function closeFilter() {
+            byId('agentSearch').value = '';
+            byId('filterOpen').hidden = true;
+            byId('filterBtn').hidden = false;
+            layoutColumns();
+        }
+        // left empty, the box closes again when it is clicked away from
+        byId('agentSearch').addEventListener('blur', () => { if (!filterText()) closeFilter(); });
+        byId('agentSearch').addEventListener('keydown', (event) => { if (event.key === 'Escape') closeFilter(); });
+
+        function updateGroupBar() {
+            const filtered = !!filterText();
+            const shown = shownAgents().length, total = currentAgents.length;
+            const count = filtered ? String(shown) : 'all';
+            byId('filterNote').textContent = filtered ? `Only seeing ${shown} of ${total} agent${total === 1 ? '' : 's'}` : '';
+            byId('filterBar').classList.toggle('on', filtered);
+            byId('groupBar').classList.toggle('filtered', filtered);
+            byId('stayAllBtn').textContent = `Stay ${count}`;
+            byId('connectAllBtn').textContent = `Connect ${count}`;
+            byId('restartAllBtn').textContent = `Restart ${count}`;
+            byId('disconnectAllBtn').textContent = `Disconnect ${count}`;
+            byId('removeAllBtn').textContent = `Remove ${count}`;
+            byId('messageAll').placeholder = `Message ${filtered ? `${shown} agent${shown === 1 ? '' : 's'}` : 'all'} as ${cleanName(byId('username').value) || 'ADMIN'}`;
+            for (const id of ['stayAllBtn', 'connectAllBtn', 'restartAllBtn', 'disconnectAllBtn', 'removeAllBtn', 'messageAllBtn']) byId(id).disabled = !shown;
+        }
+        new ResizeObserver(layoutColumns).observe(agentsEl);
+        window.addEventListener('resize', layoutColumns);
+        setInterval(layoutColumns, 2000); // a window that is not being drawn gets neither of those
+
+        function renderAgents(agents) {
+            const prev = Object.fromEntries(currentAgents.map(a => [a.name, a]));
+            currentAgents = inOrder(agents);
+            if (!agents.length) {
+                agentsEl.innerHTML = `<div class="empty-state">No agents<button class="primary" onclick="openCreateDialog()">New agent</button></div>`;
+                return;
+            }
+            agentsEl.querySelector('.empty-state')?.remove();
+            for (const agent of agents) {
+                const old = agentsEl.querySelector(`[data-agent="${CSS.escape(agent.name)}"]`);
+                const p = prev[agent.name];
+                const changed = !p || p.in_game !== agent.in_game || p.socket_connected !== agent.socket_connected;
+                if (old && !changed) { applyView(agent.name); continue; }
+                delete commandSpecs[agent.name]; // a restart can change which commands it has
+                const draft = old ? agentEl(agent.name, 'input')?.value : '';
+                if (old) old.outerHTML = cardHTML(agent);
+                else agentsEl.insertAdjacentHTML('beforeend', cardHTML(agent));
+                if (draft && agentEl(agent.name, 'input')) agentEl(agent.name, 'input').value = draft;
+                if (window.lastStates?.[agent.name]) applyState(agent.name, window.lastStates[agent.name]);
+                applyView(agent.name);
+                if (commandsOpen[agent.name] && agent.in_game) renderCommands(agent.name);
+            }
+            for (const el of [...agentsEl.querySelectorAll('[data-agent]')]) {
+                const name = el.dataset.agent;
+                if (!agents.find(a => a.name === name)) {
+                    el.remove();
+                    delete inventoryOpen[name];
+                    delete minimized[name];
+                    delete historyOpen[name];
+                    if (views[name]?.url) URL.revokeObjectURL(views[name].url);
+                    delete views[name];
+                }
+            }
+            layoutColumns();
+        }
+
+        socket.on('agents-status', async (agents) => {
+            await Promise.all(agents.filter(a => !agentSettings[a.name]).map(a => fetchAgentSettings(a.name)));
+            renderAgents(agents);
+            drawSession();
+        });
+
+        // ---- the session ----
+        // The agents and all they have on disk, saved under a name and loaded again later. The MindServer does the
+        // saving: this is the footer's controls and the two windows.
+        let sessionState = { name: null, saved: null, autosave: false, busy: false };
+        let sessionList = [];
+        const WORLD_KEYS = [['Host', 'host'], ['Port', 'port'], ['Version', 'minecraft_version'], ['Auth', 'auth']];
+        const sameName = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase(); // folders on Windows do not tell case apart
+
+        function drawSession() {
+            // autosave saves over the session in use: with none, there is nothing for it to do
+            byId('autosaveBox').checked = !!sessionState.autosave && !!sessionState.name;
+            byId('autosaveBox').disabled = !sessionState.name || !!sessionState.busy;
+            byId('autosaveLabel').classList.toggle('off', !sessionState.name);
+            byId('autosaveLabel').title = sessionState.name ? 'Keep saving over the session, every 30 seconds' : 'Save a session first';
+            byId('saveBtn').disabled = !!sessionState.busy || !currentAgents.length;
+            byId('loadBtn').disabled = !!sessionState.busy;
+            byId('endBtn').disabled = !!sessionState.busy || !sessionState.name;
+            const name = byId('sessionText');
+            name.textContent = sessionState.name ? `Session: ${sessionState.name}` : 'Unsaved Session';
+            name.classList.toggle('unsaved', !sessionState.name);
+            name.title = sessionState.name ? '' : 'Nothing here is saved yet';
+            byId('savedText').textContent = sessionState.name && sessionState.saved ? `saved ${new Date(sessionState.saved).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
+        }
+        socket.on('session-status', (state) => { sessionState = state; drawSession(); });
+
+        const readWorld = (prefix) => ({
+            host: byId(prefix + 'Host').value.trim(),
+            port: Number(byId(prefix + 'Port').value) || undefined,
+            minecraft_version: byId(prefix + 'Version').value.trim(),
+            auth: byId(prefix + 'Auth').value,
+        });
+        function fillWorld(prefix, world) {
+            for (const [label, key] of WORLD_KEYS) byId(prefix + label).value = world?.[key] ?? '';
+            if (!byId(prefix + 'Auth').value) byId(prefix + 'Auth').value = 'offline';
+        }
+
+        function openSaveDialog() {
+            const first = agentSettings[currentAgents[0]?.name] ?? {};
+            byId('saveName').value = sessionState.name ?? '';
+            fillWorld('save', first);
+            byId('saveStatus').textContent = '';
+            byId('saveStatus').classList.remove('error');
+            socket.emit('get-sessions', (res) => { sessionList = res?.sessions ?? []; drawSaveWarn(); });
+            drawSaveWarn();
+            saveDialog.showModal();
+            byId('saveName').focus();
+        }
+        function drawSaveWarn() {
+            const name = byId('saveName').value.trim();
+            const over = sessionList.some(s => sameName(s.name, name)) && !sameName(name, sessionState.name);
+            const worlds = new Set(currentAgents.map(a => `${a.host}:${a.port}`));
+            byId('saveWarn').textContent = [
+                over ? `Overwrites ${name}.` : '',
+                worlds.size > 1 ? `Servers differ. Using ${currentAgents[0].name}'s.` : '',
+            ].filter(Boolean).join(' ');
+            byId('saveGo').textContent = over ? 'Overwrite' : 'Save';
+            byId('saveGo').disabled = !name;
+        }
+        byId('saveName').addEventListener('input', drawSaveWarn);
+        byId('saveName').addEventListener('keydown', (event) => { if (event.key === 'Enter') saveSession(); });
+        function saveSession() {
+            const name = byId('saveName').value.trim();
+            if (!name) return;
+            const status = byId('saveStatus');
+            status.classList.remove('error');
+            status.textContent = 'Saving…';
+            // a save is only written over when this window said it would be: the button read Overwrite
+            const overwrite = byId('saveGo').textContent === 'Overwrite';
+            socket.emit('save-session', { name, world: readWorld('save'), overwrite }, (res) => {
+                if (res?.exists) {
+                    // one this page had not heard of: say so, and let the button be pressed again
+                    sessionList.push({ name, agents: [], saved: 0 });
+                    status.textContent = '';
+                    drawSaveWarn();
+                    return;
+                }
+                if (!res?.success) { status.textContent = res?.error || 'Not saved.'; status.classList.add('error'); return; }
+                saveDialog.close();
+            });
+        }
+        saveDialog.addEventListener('close', drawSession);
+
+        function toggleAutosave(box) {
+            if (!sessionState.name) { box.checked = false; return; }
+            socket.emit('set-autosave', box.checked);
+        }
+
+        function openEndDialog() {
+            if (!sessionState.name) return;
+            byId('endTitle').textContent = `End ${sessionState.name}`;
+            byId('endSave').checked = true;
+            byId('endRemove').checked = false;
+            byId('endStatus').textContent = '';
+            byId('endStatus').classList.remove('error');
+            endDialog.showModal();
+        }
+        function endSession() {
+            const status = byId('endStatus');
+            status.classList.remove('error');
+            status.textContent = 'Ending…';
+            byId('endGo').disabled = true;
+            socket.emit('end-session', { save: byId('endSave').checked, remove: byId('endRemove').checked }, (res) => {
+                byId('endGo').disabled = false;
+                if (!res?.success) { status.textContent = res?.error || 'Not ended.'; status.classList.add('error'); return; }
+                endDialog.close();
+            });
+        }
+
+        function openLoadDialog() {
+            byId('loadStatus').textContent = '';
+            byId('loadStatus').classList.remove('error');
+            byId('loadName').innerHTML = '';
+            byId('loadGo').disabled = true;
+            fillLoadWorld();
+            loadDialog.showModal();
+            socket.emit('get-sessions', (res) => {
+                sessionList = res?.sessions ?? [];
+                byId('loadName').innerHTML = sessionList.map(s => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('');
+                if (sessionState.name && sessionList.some(s => s.name === sessionState.name)) byId('loadName').value = sessionState.name;
+                byId('loadGo').disabled = !sessionList.length;
+                if (!sessionList.length) byId('loadStatus').textContent = res?.error || 'No sessions yet.';
+                fillLoadWorld();
+            });
+        }
+        // the name a copy would get: the session's with the next free count after it, as the MindServer names it
+        function copyName(name) {
+            const stem = name.replace(/_\d+$/, '');
+            for (let count = 2; ; count++) if (!sessionList.some(s => sameName(s.name, `${stem}_${count}`))) return `${stem}_${count}`;
+        }
+        function fillLoadWorld(keep_world = false) {
+            const chosen = sessionList.find(s => s.name === byId('loadName').value);
+            if (!keep_world) fillWorld('load', chosen?.world);
+            byId('loadMeta').textContent = chosen ? `${chosen.agents.join(', ') || 'no agents'} · ${new Date(chosen.saved).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : '';
+            byId('loadCopyName').textContent = chosen && byId('loadCopy').checked ? `→ ${copyName(chosen.name)}` : chosen ? `saves over ${chosen.name}` : '';
+            byId('loadWarn').textContent = chosen && currentAgents.length ? 'Replaces the current agents.' : '';
+        }
+        function loadSession() {
+            const name = byId('loadName').value;
+            if (!name) return;
+            const status = byId('loadStatus');
+            status.classList.remove('error');
+            status.textContent = 'Loading…';
+            byId('loadGo').disabled = true;
+            socket.emit('load-session', { name, world: readWorld('load'), copy: byId('loadCopy').checked, wake: byId('loadWake').checked, note: byId('loadNote').value.trim() }, (res) => {
+                byId('loadGo').disabled = false;
+                if (!res?.success) { status.textContent = res?.error || 'Not loaded.'; status.classList.add('error'); return; }
+                if (res.failed?.length) { status.textContent = `Not started: ${res.failed.join('; ')}`; status.classList.add('error'); return; }
+                byId('loadNote').value = '';
+                loadDialog.close();
+            });
+        }
+
+
+        socket.on('bot-output', (name, message) => {
+            lastMessage[name] = message;
+            const el = agentEl(name, 'message');
+            if (el) { el.textContent = message; el.title = message; }
+            if (historyOpen[name]) loadHistory(name);
+        });
+
+        // ---- history ----
+        // the conversation as the model sees it now: the turns still in its context, without the system prompt or its memory.
+        // asked for only while the section is open
+        const historyOpen = {};
+        const USER_COLORS = ['#5fa8e0', '#c58be0', '#e08bb0', '#5fc8c0', '#e0c05f', '#8f9be8'];
+        function userColor(who) {
+            let h = 0;
+            for (const c of who) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+            return USER_COLORS[h % USER_COLORS.length];
+        }
+        function turnHTML(n, turn) {
+            let who = turn.role === 'assistant' ? n : 'system';
+            let text = String(turn.content ?? '');
+            let color = '';
+            if (turn.role === 'user') {
+                // the agent stores what others say as "name: message"
+                const m = text.match(/^([^\s:]{1,32}): ([\s\S]*)$/);
+                who = m ? m[1] : 'user';
+                if (m) text = m[2];
+                color = ` style="color:${userColor(who)}"`;
+            }
+            const body = readableCommands && turn.role === 'assistant' ? readableHTML(text) : esc(text);
+            return `<div class="turn ${esc(turn.role)}"><span class="who"${color}>${esc(who)}</span>${body}</div>`;
+        }
+
+        // a param's value as a person would say it: a target is the thing it names, zombie, entity 4312 or
+        // (1, 64, -3), and items and their counts are "5 oak_log, 32 cobblestone"
+        const TARGET_FIELDS = ['entity_type', 'entity_id', 'player', 'block_loc', 'block_type'];
+        // how a command form names each kind of target, and what its value looks like
+        const TARGET_KINDS = {
+            player: { label: 'player', hint: 'name' },
+            entity_type: { label: 'entity type', hint: 'zombie' },
+            entity_id: { label: 'entity id', hint: '4312' },
+            block_type: { label: 'block type', hint: 'chest' },
+            block_loc: { label: 'block at', hint: 'x, y, z' },
+        };
+        function readableValue(v) {
+            if (typeof v === 'string') return v;
+            if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+                const keys = Object.keys(v);
+                if (keys.length === 1 && TARGET_FIELDS.includes(keys[0])) {
+                    const inner = v[keys[0]];
+                    if (keys[0] === 'block_loc') return `(${[].concat(inner).join(', ')})`;
+                    return keys[0] === 'entity_id' ? `entity ${inner}` : String(inner);
+                }
+                if (keys.length > 0 && keys.every(key => typeof v[key] === 'number')) return keys.map(key => `${v[key]} ${key}`).join(', ');
+            }
+            return JSON.stringify(v);
+        }
+        // a command the agent wrote, as one short line: "used moveAway distance: 5"
+        const usedHTML = (name, args) => `<span class="cmd">used ${esc(name)}${args ? ' ' + esc(args) : ''}</span>`;
+        // the older way of writing one, !name(args), in the text around the blocks
+        function proseHTML(text) {
+            return text.split(/(?<=^|\s)(![a-zA-Z]\w*(?:\([^)]*\))?)/).map((part, i) => {
+                if (i % 2 === 0) return esc(part);
+                const m = part.match(/^!(\w+)(?:\(([^)]*)\))?$/);
+                return usedHTML(m[1], m[2]);
+            }).join('');
+        }
+        // an agent's turn with each command block it wrote replaced by that line
+        function readableHTML(text) {
+            let html = '', last = 0;
+            for (const m of text.matchAll(/```([^\n`]*)\n?([\s\S]*?)```/g)) {
+                let cmd;
+                try { cmd = JSON.parse(m[2]); } catch { /* not a command: left as written */ }
+                if (!cmd?.name) continue;
+                const before = text.slice(last, m.index).trimEnd();
+                const args = Object.entries(cmd.params ?? {}).map(([k, v]) => `${k}: ${readableValue(v)}`).join(', ');
+                html += proseHTML(before) + (before ? '\n' : '') + usedHTML(cmd.name, args);
+                last = m.index + m[0].length;
+            }
+            return html + proseHTML(text.slice(last));
+        }
+
+        // one setting for every agent's history, kept in this browser
+        let readableCommands = true;
+        try { readableCommands = localStorage.getItem('mindcraft_readable_commands') !== 'false'; } catch { /* storage blocked */ }
+        function setReadable(on) {
+            readableCommands = !!on;
+            try { localStorage.setItem('mindcraft_readable_commands', String(readableCommands)); } catch { /* storage blocked */ }
+            document.querySelectorAll('.readable-box').forEach(box => { box.checked = readableCommands; });
+            currentAgents.forEach(a => { if (historyOpen[a.name]) loadHistory(a.name); });
+        }
+
+        // the system prompt the last request was sent with is the first thing in the scroll, and the turns follow it
+        const promptOpen = {}; // folded until opened, and it stays as it was left when the history refreshes
+        function loadHistory(n) {
+            socket.emit('get-history', n, { system_prompt: true }, res => {
+                const box = agentEl(n, 'history');
+                if (!box) return;
+                const key = JSON.stringify([readableCommands, res?.error ?? [res?.system_prompt, res?.turns]]);
+                if (box.dataset.key === key) { showTyping(n); return; }
+                const first = box.dataset.key === undefined;
+                box.dataset.key = key;
+                if (res?.error || !res?.turns) { box.innerHTML = `<span class="none">${esc(res?.error || 'no history')}</span>`; return; }
+                // stays on the newest unless scrolled up to read, and then stays where it was read from the end
+                const fromEnd = box.scrollHeight - box.scrollTop;
+                const atEnd = first || fromEnd - box.clientHeight < 30;
+                const prompt = res.system_prompt ? `<details class="turn prompt" ${promptOpen[n] ? 'open' : ''} ontoggle='promptOpen[${esc(JSON.stringify(n))}] = this.open'><summary class="who">system prompt</summary>${esc(res.system_prompt)}</details>` : '';
+                box.innerHTML = prompt + (res.turns.length ? res.turns.map(t => turnHTML(n, t)).join('')
+                    : '<span class="none">nothing in context yet</span>');
+                box.scrollTop = atEnd ? box.scrollHeight : box.scrollHeight - fromEnd;
+                showTyping(n);
+            });
+        }
+        // while the agent waits on the model its history ends in a bubble of dots, as if it were typing its answer
+        const thinkingNow = {};
+        function showTyping(n) {
+            const box = agentEl(n, 'history');
+            if (!box) return;
+            const bubble = box.querySelector('.typing');
+            if (!thinkingNow[n]) { bubble?.remove(); return; }
+            if (bubble) return;
+            const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+            box.insertAdjacentHTML('beforeend', `<div class="turn assistant typing" title="Waiting for the model"><span class="who">${esc(n)}</span><span class="dots"><i></i><i></i><i></i></span></div>`);
+            if (atEnd) box.scrollTop = box.scrollHeight;
+        }
+        function toggleHistory(n) {
+            historyOpen[n] = !historyOpen[n];
+            const box = agentEl(n, 'historyWrap');
+            if (box) box.hidden = !historyOpen[n];
+            agentEl(n, 'historyToggle')?.setAttribute('aria-expanded', String(historyOpen[n]));
+            if (historyOpen[n]) loadHistory(n);
+        }
+        setInterval(() => currentAgents.forEach(a => { if (historyOpen[a.name] && !minimized[a.name]) loadHistory(a.name); }), 2000);
+
+        // ---- hearts and food, with the game's own sprites ----
+        // like the game draws them: an empty background, with a full or half icon on top
+        const ICONS = {
+            health: { back: 'heart_container', full: 'heart_full', half: 'heart_half' },
+            food: { back: 'food_empty', full: 'food_full', half: 'food_half' },
+        };
+        const hud = (sprite) => `assets/hud/${sprite}.png`;
+
+        // ten icons, two points each. hearts fill from the left and food from the right, like in game
+        function setIcons(name, part, value, max) {
+            const el = agentEl(name, part);
+            if (!el || typeof value !== 'number') return;
+            max = max || 20;
+            const points = Math.max(0, Math.min(max, Math.round(value)));
+            const key = `${points}/${max}`;
+            if (el.dataset.key === key) return;
+            el.dataset.key = key;
+            el.title = `${part} ${points}/${max}`;
+            const icons = [];
+            for (let i = 0; i < Math.ceil(max / 2); i++) {
+                const left = points - i * 2;
+                const top = left >= 2 ? ICONS[part].full : left === 1 ? ICONS[part].half : null;
+                icons.push(`<span class="icon"><img src="${hud(ICONS[part].back)}" alt="">${top ? `<img src="${hud(top)}" alt="">` : ''}</span>`);
+            }
+            if (part === 'food') icons.reverse();
+            el.innerHTML = icons.join('');
+        }
+
+        function applyState(name, st) {
+            if (!st || st.error) return;
+            const gp = st.gameplay || {};
+            setIcons(name, 'health', gp.health, gp.healthMax);
+            setIcons(name, 'food', gp.hunger, gp.hungerMax);
+            const set = (part, text) => { const el = agentEl(name, part); if (el) { el.textContent = text; el.title = text; } };
+            if (gp.position) set('pos', `${gp.position.x}, ${gp.position.y}, ${gp.position.z}`);
+            if (gp.biome) { set('biome', pretty(gp.biome)); set('headBiome', pretty(gp.biome)); }
+            if (gp.gamemode) set('mode', gp.gamemode);
+            if (Number.isFinite(gp.timeOfDay)) {
+                // the game's clock: a day is 24000 ticks and starts at six in the morning
+                const minutes = Math.floor(((gp.timeOfDay + 6000) % 24000) * 0.06);
+                const hour = Math.floor(minutes / 60);
+                const clock = `${hour % 12 || 12}:${String(minutes % 60).padStart(2, '0')} ${hour < 12 ? 'am' : 'pm'}`;
+                set('time', clock);
+            }
+
+            const action = agentEl(name, 'action');
+            if (action && st.action) {
+                // "stopped" means it won't act on its own until told something, which is the normal resting state
+                const kind = st.action.kind === 'stopped' ? 'idle' : st.action.kind;
+                action.textContent = st.action.kind === 'stopped' ? 'idle'
+                    : st.action.current ? String(st.action.current).replace(/^action:/, '').toLowerCase() : (kind || 'idle');
+                const both = st.action.thinking && kind === 'acting';
+                action.title = both ? action.textContent + ', and thinking' : kind === 'thinking' ? 'Waiting for the model' : action.textContent;
+                action.className = 'pill ' + (kind || '');
+            }
+            // waiting on the model shows in the history, as a bubble of dots. When the wait is over the answer is
+            // fetched at once, so the dots turn into it
+            const was_thinking = thinkingNow[name];
+            thinkingNow[name] = !!st.action?.thinking || st.action?.kind === 'thinking';
+            if (was_thinking && !thinkingNow[name] && historyOpen[name]) loadHistory(name);
+            else showTyping(name);
+
+            const e = st.inventory?.equipment;
+            const hands = agentEl(name, 'hands');
+            const armor = agentEl(name, 'armor');
+            if (hands && armor && e) {
+                // the off hand on the left and the main hand on the right, as the game draws them
+                hands.innerHTML = slotHTML(e.offHand, 1, 'off hand', name) + slotHTML(e.mainHand, 1, 'main hand', name);
+                armor.innerHTML = [
+                    slotHTML(e.helmet, 1, 'head', name),
+                    slotHTML(e.chestplate, 1, 'chest', name),
+                    slotHTML(e.leggings, 1, 'legs', name),
+                    slotHTML(e.boots, 1, 'feet', name),
+                ].join('');
+            }
+
+            applyModes(name, st.modes?.list);
+
+            const counts = st.inventory?.counts;
+            if (counts) {
+                const entries = Object.entries(counts).sort((a, b) => a[0].localeCompare(b[0]));
+                const meta = agentEl(name, 'invMeta');
+                if (meta) meta.textContent = entries.length
+                    ? `${entries.length} kinds · ${st.inventory.stacksUsed ?? '?'}/${st.inventory.totalSlots ?? '?'} slots`
+                    : 'empty';
+                const inv = agentEl(name, 'inventory');
+                // only rebuilt when it changes, so icons don't reload every second
+                const key = JSON.stringify(entries);
+                if (inv && inv.dataset.key !== key) {
+                    inv.dataset.key = key;
+                    inv.innerHTML = entries.length
+                        ? entries.map(([item, count]) => slotHTML(item, count, '', name)).join('')
+                        : '<span class="none">empty</span>';
+                }
+            }
+        }
+
+        socket.on('state-update', (states) => {
+            window.lastStates = states;
+            for (const name of Object.keys(states || {})) applyState(name, states[name]);
+        });
+
+        // ---- view ----
+        // frames come about twice a second while the agent's render_bot_view is on.
+        // no box is shown until the first frame, and a small status pill says why there is none.
+        socket.on('bot-view', (name, view) => {
+            const v = views[name] ??= {};
+            if (view?.frame) {
+                if (v.url) URL.revokeObjectURL(v.url);
+                v.url = URL.createObjectURL(new Blob([view.frame], { type: 'image/jpeg' }));
+                v.status = null;
+                v.at = Date.now();
+            } else {
+                v.status = view?.status || 'view unavailable';
+            }
+            applyView(name);
+        });
+
+        function applyView(name) {
+            const agent = currentAgents.find(a => a.name === name);
+            const box = agentEl(name, 'view');
+            const pill = agentEl(name, 'viewStatus');
+            const body = agentEl(name, 'body');
+            if (!box || !pill || !body) return;
+            const v = views[name] || {};
+            const wanted = agent && viewWanted(agent);
+            const eye = agentEl(name, 'eyeBtn');
+            if (eye) {
+                const on = !!agent?.view_on;
+                if (eye.dataset.on !== String(on)) {
+                    eye.dataset.on = String(on);
+                    eye.innerHTML = on ? EYE : EYE_OFF;
+                    eye.title = on ? 'Hide view' : 'Show view';
+                    eye.classList.toggle('on', on);
+                }
+            }
+            const stale = v.at && Date.now() - v.at > 6000;
+            const showing = wanted && v.url && !v.status && !stale;
+            box.hidden = !showing;
+            body.classList.toggle('with-view', !!showing);
+            if (showing) {
+                const img = agentEl(name, 'viewImg');
+                if (img.getAttribute('src') !== v.url) img.src = v.url;
+            }
+            const status = !wanted ? null : v.status ? v.status : stale ? 'view not responding' : !v.url ? 'view loading' : null;
+            pill.hidden = !status;
+            pill.textContent = status || '';
+            pill.title = status || '';
+        }
+        setInterval(() => currentAgents.forEach(a => applyView(a.name)), 2000);
+
+        // ---- username ----
+        // who messages and commands from this page come from, kept in this browser. Minecraft names are
+        // letters, digits and underscores, up to 16
+        const usernameInput = byId('username');
+        const cleanName = (name) => String(name || '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 16);
+        try { usernameInput.value = localStorage.getItem('mindcraft_username') || ''; } catch { /* storage blocked */ }
+        usernameInput.addEventListener('input', () => {
+            const clean = cleanName(usernameInput.value);
+            if (clean !== usernameInput.value) usernameInput.value = clean;
+            try { localStorage.setItem('mindcraft_username', clean); } catch { /* storage blocked */ }
+            document.querySelectorAll('input[data-part="input"][data-agent]').forEach(box => { box.placeholder = messagePlaceholder(box.dataset.agent); });
+            updateGroupBar();
+        });
+        const username = () => cleanName(usernameInput.value) || 'ADMIN';
+        updateGroupBar();
+        // the message box says who the message goes to and under which name. A function declaration, so that the
+        // agent cards can use it wherever they are drawn from
+        function messagePlaceholder(agentName) {
+            return `Message ${agentName} as ${cleanName(byId('username').value) || 'ADMIN'}`;
+        }
+
+        // ---- actions ----
+        function restartAgent(n) { socket.emit('restart-agent', n); }
+        function disconnectAgent(n) { socket.emit('stop-agent', n); }
+        function startAgent(n, btn) {
+            if (btn) { btn.disabled = true; btn.title = 'Joining…'; }
+            socket.emit('start-agent', n);
+            // the card is redrawn when it joins. if it never does, let it be tried again
+            setTimeout(() => {
+                const a = currentAgents.find(x => x.name === n);
+                if (btn?.isConnected && a && !a.in_game && !a.socket_connected) { btn.disabled = false; btn.title = 'Connect'; }
+            }, 10000);
+        }
+        function removeAgent(n) {
+            if (confirm(`Remove ${n}? Its process stops and it leaves this page.`)) socket.emit('destroy-agent', n);
+        }
+        function confirmShutdown() {
+            if (confirm('Shut down? This stops all agents and the mindserver.')) socket.emit('shutdown');
+        }
+        function sendMessage(n, m) {
+            if (!m || !m.trim()) return;
+            socket.emit('send-message', n, { from: username(), message: m });
+        }
+        // runs a command the same way the Commands panel does. what it reports shows as the agent's last message
+        function sendCommand(n, name, params = {}) {
+            socket.emit('run-command', n, { name, params, from: username() });
+        }
+        // The hand: the agent is quieted first, which also drops a reply it is still waiting for (the command in that
+        // reply would otherwise take over a moment later), and then stays where it is, whatever happens, without end.
+        // Speaking to it lets it act again.
+        function stayAgent(n) {
+            sendCommand(n, 'stfu');
+            sendCommand(n, 'stay', { seconds: -1, strict: true });
+        }
+        function sendFromInput(n) {
+            const input = agentEl(n, 'input');
+            if (!input || !input.value.trim()) return;
+            sendMessage(n, input.value);
+            input.value = '';
+        }
+        function toggleInventory(n) {
+            inventoryOpen[n] = !inventoryOpen[n];
+            const inv = agentEl(n, 'inventory');
+            if (inv) inv.hidden = !inventoryOpen[n];
+            agentEl(n, 'invToggle')?.setAttribute('aria-expanded', String(inventoryOpen[n]));
+        }
+
+        // ---- modes ----
+        // a switch for each of the agent's modes, from its state: the page calls them auto actions. the agent says which exist, so new ones show up here by themselves
+        function applyModes(n, list) {
+            const panel = agentEl(n, 'modes');
+            if (!panel || !Array.isArray(list)) return;
+            const meta = agentEl(n, 'modesMeta');
+            if (meta) meta.textContent = `${list.filter(m => m.on).length} of ${list.length} on`;
+            // only rebuilt when a mode changes, so a checkbox is not swapped out from under the pointer every second
+            const key = JSON.stringify(list.map(m => [m.name, m.on]));
+            if (panel.dataset.key === key) return;
+            panel.dataset.key = key;
+            panel.innerHTML = list.length ? list.map(m => `
+                <label class="mode" title="${esc(m.description)}">
+                    <span class="switch"><input type="checkbox" ${m.on ? 'checked' : ''} onchange='setMode(${esc(JSON.stringify(n))}, ${esc(JSON.stringify(m.name))}, this)'><span></span></span>
+                    <span class="name">${esc(pretty(m.name))}</span>
+                </label>`).join('') : '<span class="none">no auto actions</span>';
+        }
+
+        function setMode(n, mode, box) {
+            box.disabled = true;
+            socket.emit('set-mode', n, mode, box.checked, res => {
+                if (res?.modes) {
+                    // the mindserver keeps it in the profile so a restart does not undo it: keep this page's copy of the profile in step
+                    const profile = agentSettings[n] && (agentSettings[n].profile ??= {});
+                    if (profile) profile.modes = Object.fromEntries(res.modes.map(m => [m.name, m.on]));
+                    return applyModes(n, res.modes);
+                }
+                // it did not take: put the box back as it was
+                if (box.isConnected) { box.disabled = false; box.checked = !box.checked; box.closest('.mode').title = res?.error || 'could not change it'; }
+            });
+        }
+
+        // ---- commands ----
+        // the list and each command's form come from the agent's own command definitions, so new commands show up here by themselves
+        const commandsOpen = {};
+        const commandSpecs = {}; // name -> commands, or {error}
+        const selectedCommand = {};
+        const INPUT_TYPES = { int: 'number', float: 'number', boolean: 'checkbox' };
+
+        function toggleCommands(n) {
+            commandsOpen[n] = !commandsOpen[n];
+            const panel = agentEl(n, 'commands');
+            if (panel) panel.hidden = !commandsOpen[n];
+            agentEl(n, 'cmdToggle')?.setAttribute('aria-expanded', String(commandsOpen[n]));
+            if (commandsOpen[n]) renderCommands(n);
+        }
+
+        function renderCommands(n) {
+            const list = agentEl(n, 'cmdList');
+            if (!list) return;
+            const spec = commandSpecs[n];
+            if (!spec || spec.error) {
+                list.innerHTML = `<span class="none">${spec?.error ? esc(spec.error) : 'loading…'}</span>`;
+                socket.emit('get-commands', n, res => {
+                    commandSpecs[n] = res.commands ?? { error: res.error || 'no commands' };
+                    if (res.commands) renderCommands(n);
+                    else if (list.isConnected) list.innerHTML = `<span class="none">${esc(commandSpecs[n].error)}</span>`;
+                });
+                return;
+            }
+            const meta = agentEl(n, 'cmdMeta');
+            if (meta) meta.textContent = `${spec.length}`;
+            const chip = (c) => `<button type="button" class="cmd-chip ${selectedCommand[n] === c.name ? 'selected' : ''}" title="${esc(c.description)}"
+                onclick='selectCommand(${esc(JSON.stringify(n))}, ${esc(JSON.stringify(c.name))})'>${esc(c.name)}</button>`;
+            list.innerHTML =
+                `<div class="cmd-group"><span>actions</span>${spec.filter(c => c.action).map(chip).join('')}</div>` +
+                `<div class="cmd-group"><span>queries</span>${spec.filter(c => !c.action).map(chip).join('')}</div>`;
+            if (selectedCommand[n]) renderCommandForm(n);
+        }
+
+        function selectCommand(n, name) {
+            selectedCommand[n] = selectedCommand[n] === name ? null : name;
+            renderCommands(n);
+            const form = agentEl(n, 'cmdForm');
+            if (form && !selectedCommand[n]) form.hidden = true;
+            form?.querySelector('input')?.focus();
+        }
+
+        function renderCommandForm(n) {
+            const form = agentEl(n, 'cmdForm');
+            const command = commandSpecs[n]?.find?.(c => c.name === selectedCommand[n]);
+            if (!form || !command) return;
+            const field = (p) => {
+                const type = INPUT_TYPES[p.type] || 'text';
+                const id = `cmd-${n}-${p.name}`;
+                const attrs = [`id="${esc(id)}"`, `name="${esc(p.name)}"`, `title="${esc(p.description)}"`];
+                if (p.type === 'int') attrs.push('step="1"');
+                if (p.type === 'float') attrs.push('step="any"');
+                if (p.domain && type === 'number') attrs.push(`min="${p.domain[0]}"`, `max="${p.domain[1]}"`);
+                if (type !== 'checkbox' && !p.optional) attrs.push('required');
+                if (p.type === 'Target' && p.accepts?.length) {
+                    // a target is one kind of thing and its value: the kinds this param takes are the choices, and
+                    // with one kind there is nothing to choose
+                    const first = p.accepts[0];
+                    attrs.push(`placeholder="${esc((p.optional ? 'optional, ' : '') + TARGET_KINDS[first].hint)}"`);
+                    const kinds = p.accepts.length > 1
+                        ? `<select name="${esc(p.name)}__kind" title="What kind of target this is" onchange="this.nextElementSibling.placeholder = (this.dataset.optional ? 'optional, ' : '') + TARGET_KINDS[this.value].hint" data-optional="${p.optional ? '1' : ''}">` +
+                            p.accepts.map(f => `<option value="${esc(f)}">${esc(TARGET_KINDS[f].label)}</option>`).join('') + '</select>'
+                        : `<input type="hidden" name="${esc(p.name)}__kind" value="${esc(first)}">`;
+                    return `<div class="setting"><label for="${esc(id)}" title="${esc(p.description)}">${esc(p.name)}</label><span class="target-field">${kinds}<input type="text" ${attrs.join(' ')}></span></div>`;
+                }
+                const hint = p.type === 'ItemCounts' ? 'oak_log 5, cobblestone 32' : p.type;
+                if (type !== 'checkbox') attrs.push(`placeholder="${esc(p.optional ? `optional${p.default !== undefined ? `, ${p.default}` : ''}` : hint)}"`);
+                const input = type === 'checkbox'
+                    ? `<span class="switch"><input type="checkbox" ${attrs.join(' ')} ${p.default === true ? 'checked' : ''}><span></span></span>`
+                    : `<input type="${type}" ${attrs.join(' ')}>`;
+                return `<div class="setting"><label for="${esc(id)}" title="${esc(p.description)}">${esc(p.name)}</label>${input}</div>`;
+            };
+            form.innerHTML = `
+                <div class="cmd-head"><strong>${esc(command.name)}</strong><span>${esc(command.description)}</span></div>
+                ${command.params.length ? `<div class="settings-form">${command.params.map(field).join('')}</div>` : ''}
+                <div class="cmd-actions"><button class="primary" type="submit">Execute</button></div>`;
+            form.hidden = false;
+        }
+
+        function runCommand(n) {
+            const form = agentEl(n, 'cmdForm');
+            const command = commandSpecs[n]?.find?.(c => c.name === selectedCommand[n]);
+            if (!form || !command) return;
+            const params = {};
+            for (const p of command.params) {
+                const input = form.elements[p.name];
+                if (!input) continue;
+                if (input.type === 'checkbox') params[p.name] = input.checked;
+                else if (input.value === '') continue; // left out, so an optional param gets its default
+                else if (form.elements[`${p.name}__kind`]) params[p.name] = { [form.elements[`${p.name}__kind`].value]: input.value.trim() };
+                else params[p.name] = input.type === 'number' ? Number(input.value) : input.value;
+            }
+            const result = agentEl(n, 'cmdResult');
+            result.hidden = false;
+            result.classList.remove('error');
+            result.textContent = `${command.name} running…`;
+            socket.emit('run-command', n, { name: command.name, params, from: username() }, res => {
+                const out = agentEl(n, 'cmdResult');
+                if (!out) return;
+                out.classList.toggle('error', !!res?.error);
+                out.textContent = res?.error || res?.result || `${command.name} finished.`;
+            });
+        }
+
+        // ---- settings forms ----
+        fetch('settings_spec.json').then(r => r.json()).then(spec => { settingsSpec = spec; });
+
+        function fetchAgentSettings(name) {
+            return new Promise((resolve) => {
+                if (agentSettings[name]) return resolve(agentSettings[name]);
+                socket.emit('get-settings', name, res => {
+                    if (res.settings) agentSettings[name] = res.settings;
+                    resolve(res.settings || null);
+                });
+            });
+        }
+
+        // builds one field per setting. values: current values, or the defaults
+        function buildForm(form, values, prefix, onChange, skip = null) {
             form.innerHTML = '';
-            // ensure grid for multi-column layout
-            form.style.display = 'grid';
-            form.style.gridTemplateColumns = 'repeat(auto-fit, minmax(320px, 1fr))';
-            form.style.gap = '8px';
-            Object.keys(settingsSpec).forEach(key => {
-                if (key === 'profile') return; // profile handled via upload
-                const cfg = settingsSpec[key];
-                const wrapper = document.createElement('div');
-                wrapper.className = 'setting-wrapper';
+            for (const [key, cfg] of Object.entries(settingsSpec)) {
+                if (key === 'profile' || skip?.has(key)) continue;
+                const value = values?.[key] ?? cfg.default;
+                const row = document.createElement('div');
+                row.className = 'setting';
                 const label = document.createElement('label');
                 label.textContent = key;
                 label.title = cfg.description || '';
-                let input;
-                switch (cfg.type) {
-                    case 'boolean':
-                        input = document.createElement('input');
-                        input.type = 'checkbox';
-                        input.checked = cfg.default === true;
-                        break;
-                    case 'number':
-                        input = document.createElement('input');
-                        input.type = 'number';
-                        input.value = cfg.default;
-                        break;
-                    default:
-                        input = document.createElement('input');
-                        input.type = 'text';
-                        input.value = typeof cfg.default === 'object' ? JSON.stringify(cfg.default) : cfg.default;
-                }
+                label.htmlFor = prefix + key;
+                row.appendChild(label);
+                const input = document.createElement(cfg.options ? 'select' : 'input');
+                input.id = prefix + key;
                 input.title = cfg.description || '';
-                input.id = `setting-${key}`;
-                wrapper.appendChild(label);
-                wrapper.appendChild(input);
-                form.appendChild(wrapper);
-            });
+                if (cfg.options) {
+                    for (const option of cfg.options) input.add(new Option(option, option, false, option === value));
+                    row.appendChild(input);
+                } else if (cfg.type === 'boolean') {
+                    input.type = 'checkbox';
+                    input.checked = value === true;
+                    const sw = document.createElement('span');
+                    sw.className = 'switch';
+                    sw.append(input, document.createElement('span'));
+                    row.appendChild(sw);
+                } else {
+                    input.type = cfg.type === 'number' ? 'number' : 'text';
+                    input.value = typeof value === 'object' ? JSON.stringify(value) : (value ?? '');
+                    row.appendChild(input);
+                }
+                if (onChange) input.addEventListener(input.type === 'checkbox' || cfg.options ? 'change' : 'input', onChange);
+                form.appendChild(row);
+            }
         }
 
-        document.getElementById('uploadProfileBtn').addEventListener('click', () => {
-            document.getElementById('profileFileInput').click();
-        });
+        function readForm(prefix) {
+            const out = {};
+            for (const [key, cfg] of Object.entries(settingsSpec)) {
+                if (key === 'profile') continue;
+                const input = byId(prefix + key);
+                if (!input) continue;
+                if (cfg.type === 'boolean') out[key] = input.checked;
+                else if (cfg.type === 'number') out[key] = Number(input.value);
+                else if (cfg.type === 'array' || cfg.type === 'object') {
+                    try { out[key] = JSON.parse(input.value); } catch { out[key] = input.value; }
+                }
+                else out[key] = input.value;
+            }
+            return out;
+        }
 
-        document.getElementById('profileFileInput').addEventListener('change', e => {
+        // new agent: the few things that matter up top, the rest under Advanced, the prompts under Prompts.
+        // a profile file fills the form in, and what it holds that the form does not show (examples, modes) is kept
+        const createDialog = byId('createDialog');
+        const DEFAULT_MODEL = 'openai/gpt-5.6-sol';
+        const MODEL_HELP_HTML = `<span class="help-wrap">
+            <button type="button" class="help-btn" aria-label="Model format help">?</button>
+            <div class="help-tip" role="tooltip">
+                <div class="help-title">Model format</div>
+                <p>Enter <code>provider/model</code>, a bare model name for common providers, or a JSON object for custom URLs or params.</p>
+                <div class="help-examples">
+                    <div><code>openai/gpt-5.6-sol</code><span>OpenAI</span></div>
+                    <div><code>google/gemini-2.5-pro</code><span>Google Gemini</span></div>
+                    <div><code>anthropic/claude-sonnet-4-6</code><span>Anthropic</span></div>
+                    <div><code>ollama/sweaterdog/andy-4:micro-q8_0</code><span>Local Ollama</span></div>
+                    <div><code>openrouter/openai/gpt-5.4-mini</code><span>OpenRouter</span></div>
+                    <div class="full"><code>{"api": "openai", "model": "gpt-5.6-sol", "params": {"reasoning": {"effort": "medium"}}}</code></div>
+                </div>
+            </div>
+        </span>`;
+        // the fields an agent is made with and changed with, the same in both dialogs: the few that matter, then
+        // Advanced (every other setting, the other models) and Prompts. `sp` begins the ids of settings, `pp` of
+        // profile fields, and `ids` names the parts each dialog fills in
+        function agentFormHTML(sp, pp, ids) {
+            const first = 'Said to the agent when it starts, so it acts on its own. Empty: it waits to be spoken to';
+            return `<div class="form-rows create-main">
+                <label for="${pp}name">Name</label>
+                <input type="text" id="${pp}name" maxlength="16" spellcheck="false" autocomplete="off" title="The agent's name in game">
+                <label for="${pp}model">Model</label>
+                <span class="inline model-field"><input type="text" id="${pp}model" spellcheck="false" autocomplete="off" title='Chat model: "provider/model", a bare model name, or a JSON object'>${MODEL_HELP_HTML}</span>
+                <label for="${sp}host">Server</label>
+                <span class="inline"><input type="text" id="${sp}host" spellcheck="false" autocomplete="off" title="The Minecraft server's address">
+                    <input type="number" id="${sp}port" class="port" title="The Minecraft server's port. -1 to find it"></span>
+                <label for="${sp}base_profile">Base profile</label>
+                <select id="${sp}base_profile" title="The prompts and behaviors the agent starts from"></select>
+                <label for="${sp}init_message" title="${first}">First message</label>
+                <input type="text" id="${sp}init_message" spellcheck="false" autocomplete="off" placeholder="None: it waits to be spoken to" title="${first}">
+                <label for="${sp}allow_vision" title="The model can look at pictures of what the bot sees">Enable Vision</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="${sp}allow_vision"><span></span></span></span>
+                <label for="${sp}allow_insecure_coding" title="The model can write code and run it on this computer (newAction). Sandboxed, but not without risk">Enable Coding</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="${sp}allow_insecure_coding"><span></span></span>
+                    <span class="code-note" id="${sp}code_note" hidden title="No sandbox is perfect. Vulnerabilities could expose your credentials or system to attackers. Run at your own risk.">Allows AI to write sandboxed code. Do not join public servers with coding enabled.</span></span>
+            </div>
+            <details class="advanced" id="${ids.advanced}">
+                <summary>Advanced</summary>
+                <div class="settings-form" id="${ids.form}"></div>
+                <div class="settings-form" id="${ids.fields}"></div>
+            </details>
+            <details class="advanced" id="${ids.prompts_box}">
+                <summary>Prompts</summary>
+                <p class="pane-note" id="${ids.note}"></p>
+                <div class="prompts" id="${ids.prompts}"></div>
+            </details>`;
+        }
+        // a server on this computer or this network: by its address as written, which is all the page has to go by
+        function isLocalHost(host) {
+            host = String(host ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+            if (host === '' || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host === '::1') return true;
+            const ip = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+            if (ip) {
+                const [a, b] = [Number(ip[1]), Number(ip[2])];
+                return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
+            }
+            return /^f[cd][0-9a-f]{2}:/.test(host) || host.startsWith('fe80:'); // IPv6 on the local network
+        }
+        // the note beside Enable Coding, shown while it is on: amber, and red when the server is not a local one
+        function markCoding(sp) {
+            const note = byId(sp + 'code_note');
+            note.hidden = !byId(sp + 'allow_insecure_coding').checked;
+            note.classList.toggle('remote', !isLocalHost(byId(sp + 'host').value));
+        }
+        const baseLabel = (option) => option === 'god_mode' ? 'god' : option;
+        byId('createFields').innerHTML = agentFormHTML('create-', 'new-', { advanced: 'createAdvanced', form: 'createForm', fields: 'createProfileFields', prompts_box: 'createPromptsBox', note: 'createNote', prompts: 'createPrompts' });
+        byId('settingsFields').innerHTML = agentFormHTML('agent-', 'profile-', { advanced: 'settingsAdvanced', form: 'agentSettingsForm', fields: 'profileFields', prompts_box: 'settingsPromptsBox', note: 'profileNote', prompts: 'profilePrompts' });
+        for (const sp of ['create-', 'agent-']) {
+            byId(sp + 'host').addEventListener('input', () => markCoding(sp));
+            byId(sp + 'allow_insecure_coding').addEventListener('change', () => markCoding(sp));
+        }
+        const CREATE_MAIN = new Set(['host', 'port', 'base_profile', 'init_message', 'allow_vision', 'allow_insecure_coding']);
+        const createFields = () => PROFILE_FIELDS.filter(f => f.key !== 'name');
+        let createProfile = {};
+        let createDefaults = {};
+        // the base profile list also holds the bots there are, as bot:<name>: one of those is copied, prompts and
+        // settings but not its name, and the new agent's base profile is the one that bot has
+        let createCopy = null;
+        const COPY = 'bot:';
+        const createBase = () => createCopy?.base_profile ?? byId('create-base_profile').value;
+        async function onCreateBase() {
+            const choice = byId('create-base_profile').value;
+            const was_copy = createCopy !== null;
+            createCopy = null;
+            if (choice.startsWith(COPY)) {
+                const name = choice.slice(COPY.length);
+                const res = await new Promise(resolve => socket.emit('get-settings', name, resolve));
+                if (byId('create-base_profile').value !== choice) return; // another was picked while this one was asked for
+                if (!res?.settings) return setCreateStatus(res?.error || `Could not read ${name}`, true);
+                const settings = res.settings;
+                createCopy = { name, base_profile: settings.base_profile ?? settingsSpec.base_profile.default };
+                byId('create-host').value = settings.host ?? byId('create-host').value;
+                byId('create-port').value = settings.port ?? byId('create-port').value;
+                byId('create-allow_vision').checked = settings.allow_vision === true;
+                byId('create-allow_insecure_coding').checked = settings.allow_insecure_coding === true;
+                buildForm(byId('createForm'), settings, 'create-', null, CREATE_MAIN);
+                const { name: _, ...profile } = JSON.parse(JSON.stringify(settings.profile || {}));
+                fillCreateProfile(profile, true);
+                setCreateStatus(`Copy of ${name}`);
+            } else if (was_copy) {
+                fillCreateProfile({}, true);
+                byId('new-model').value = DEFAULT_MODEL;
+                setCreateStatus('');
+            }
+            await loadCreateDefaults();
+        }
+        function setCreateStatus(text, error = false) {
+            const el = byId('createStatus');
+            el.textContent = text;
+            el.classList.toggle('error', error);
+        }
+        function onCreateInput() {
+            markCoding('create-');
+            for (const p of PROFILE_PROMPTS) {
+                const custom = byId('new-' + p.key).value !== asText(createDefaults[p.key]);
+                byId(`new-${p.key}-state`).textContent = custom ? 'custom' : 'default';
+                byId(`new-${p.key}-reset`).hidden = !custom;
+            }
+            const name = byId('new-name').value.trim();
+            const model = byId('new-model').value.trim() || createDefaults.model;
+            byId('createBtn').disabled = !name || !model;
+            byId('createBtn').title = !name ? 'Needs a name' : !model ? 'Needs a model' : '';
+        }
+        function resetCreatePrompt(key) {
+            byId('new-' + key).value = asText(createDefaults[key]);
+            onCreateInput();
+        }
+        // the defaults of the base profile: shown where a field is empty, and as each prompt that was not changed
+        async function loadCreateDefaults() {
+            const res = await new Promise(resolve => socket.emit('get-profile-defaults', createBase(), resolve));
+            const before = createDefaults;
+            createDefaults = res?.defaults || {};
+            for (const f of createFields()) byId('new-' + f.key).placeholder = asText(createDefaults[f.key]);
+            if (!createDefaults.model) byId('new-model').placeholder = DEFAULT_MODEL;
+            for (const p of PROFILE_PROMPTS) {
+                const input = byId('new-' + p.key);
+                if (input.value === '' || input.value === asText(before[p.key])) input.value = asText(createProfile[p.key] ?? createDefaults[p.key]);
+            }
+            onCreateInput();
+        }
+        function fillCreateProfile(profile, keep_name = false) {
+            createProfile = profile;
+            if (!keep_name) byId('new-name').value = asText(profile.name);
+            for (const f of createFields()) byId('new-' + f.key).value = asText(profile[f.key]);
+            for (const p of PROFILE_PROMPTS) byId('new-' + p.key).value = asText(profile[p.key] ?? createDefaults[p.key]);
+            onCreateInput();
+        }
+        function readCreateProfile() {
+            const profile = JSON.parse(JSON.stringify(createProfile));
+            profile.name = byId('new-name').value.trim();
+            for (const f of createFields()) {
+                const text = byId('new-' + f.key).value.trim();
+                if (text === '') { delete profile[f.key]; continue; }
+                if (f.type === 'number') profile[f.key] = Number(text);
+                else if (text.startsWith('{')) { try { profile[f.key] = JSON.parse(text); } catch { profile[f.key] = text; } }
+                else profile[f.key] = text;
+            }
+            for (const p of PROFILE_PROMPTS) {
+                const value = byId('new-' + p.key).value;
+                if (value === asText(createDefaults[p.key])) delete profile[p.key];
+                else profile[p.key] = value;
+            }
+            return profile;
+        }
+        async function openCreateDialog() {
+            createProfile = {};
+            createDefaults = {};
+            createCopy = null;
+            // a new agent joins the server the first agent here is on, unless told otherwise
+            const like = currentAgents[0];
+            const like_settings = like ? await fetchAgentSettings(like.name) : null;
+            const world = like ? { host: like.host ?? like_settings?.host, port: like.port ?? like_settings?.port,
+                auth: like_settings?.auth, minecraft_version: like_settings?.minecraft_version } : {};
+            const value = (key) => world[key] ?? settingsSpec[key].default;
+            byId('new-name').value = '';
+            byId('new-model').value = DEFAULT_MODEL;
+            byId('create-host').value = value('host');
+            byId('create-port').value = value('port');
+            const base = byId('create-base_profile');
+            base.innerHTML = '';
+            for (const option of settingsSpec.base_profile.options) base.add(new Option(baseLabel(option), option, false, option === settingsSpec.base_profile.default));
+            if (currentAgents.length) {
+                const bots = document.createElement('optgroup');
+                bots.label = 'Copy of';
+                for (const agent of currentAgents) bots.append(new Option(agent.name, COPY + agent.name));
+                base.append(bots);
+            }
+            byId('create-init_message').value = '';
+            byId('create-allow_vision').checked = settingsSpec.allow_vision.default === true;
+            byId('create-allow_insecure_coding').checked = settingsSpec.allow_insecure_coding.default === true;
+            buildForm(byId('createForm'), world, 'create-', null, CREATE_MAIN);
+            byId('createProfileFields').innerHTML = createFields().filter(f => f.key !== 'model').map(f => {
+                const id = 'new-' + f.key;
+                return `<div class="setting"><label for="${id}" title="${esc(f.description)}">${esc(f.key)}</label>` +
+                    `<input type="${f.type === 'number' ? 'number' : 'text'}" id="${id}" title="${esc(f.description)}" spellcheck="false" autocomplete="off"></div>`;
+            }).join('');
+            byId('createPrompts').innerHTML = PROFILE_PROMPTS.map(p => {
+                const id = 'new-' + p.key;
+                return `<div class="prompt">
+                    <div class="prompt-head"><label for="${id}" title="${esc(p.description)}">${esc(p.key)}</label><span class="state" id="${id}-state"></span>
+                        <button type="button" class="quiet" id="${id}-reset" onclick='resetCreatePrompt(${esc(JSON.stringify(p.key))})'>Use default</button></div>
+                    <textarea id="${id}" spellcheck="false" title="${esc(p.description)}"></textarea>
+                </div>`;
+            }).join('');
+            for (const el of createDialog.querySelectorAll('#new-name, #new-model, #createProfileFields input, #createPrompts textarea')) el.oninput = onCreateInput;
+            base.onchange = onCreateBase;
+            byId('createAdvanced').open = byId('createPromptsBox').open = false;
+            setCreateStatus('');
+            await loadCreateDefaults();
+            createDialog.showModal();
+            byId('new-name').focus();
+        }
+        byId('uploadProfileBtn').addEventListener('click', () => byId('profileFileInput').click());
+        byId('profileFileInput').addEventListener('change', e => {
             const file = e.target.files[0];
             if (!file) return;
             const reader = new FileReader();
             reader.onload = ev => {
                 try {
-                    profileData = JSON.parse(ev.target.result);
-                    document.getElementById('submitCreateAgentBtn').disabled = false;
-                    document.getElementById('profileStatus').textContent = `Profile: ${profileData.name || 'Uploaded'}`;
-                    document.getElementById('createError').textContent = '';
+                    const profile = JSON.parse(ev.target.result);
+                    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) throw new Error('not an object');
+                    fillCreateProfile(profile);
+                    setCreateStatus(`From ${file.name}`);
                 } catch (err) {
-                    document.getElementById('createError').textContent = 'Invalid profile JSON: ' + err.message;
-                    profileData = null;
-                    document.getElementById('submitCreateAgentBtn').disabled = true;
-                    document.getElementById('profileStatus').textContent = 'Profile: Not uploaded';
+                    setCreateStatus('Invalid profile JSON: ' + err.message, true);
                 }
             };
             reader.readAsText(file);
             e.target.value = '';
         });
-
-        document.getElementById('submitCreateAgentBtn').addEventListener('click', () => {
-            if (!profileData) return;
-            const settings = { profile: profileData };
-            Object.keys(settingsSpec).forEach(key => {
-                if (key === 'profile') return;
-                const input = document.getElementById(`setting-${key}`);
-                if (!input) return;
-                const type = settingsSpec[key].type;
-                let val;
-                if (type === 'boolean') val = input.checked;
-                else if (type === 'number') val = Number(input.value);
-                else if (type === 'array' || type === 'object') {
-                    try { val = JSON.parse(input.value); }
-                    catch { val = input.value; }
-                } else val = input.value;
-                settings[key] = val;
-            });
-            socket.emit('create-agent', settings, res => {
-                if (!res.success) {
-                    document.getElementById('createError').textContent = res.error || 'Unknown error';
-                } else {
-                    // reset on success
-                    profileData = null;
-                    document.getElementById('submitCreateAgentBtn').disabled = true;
-                    document.getElementById('profileStatus').textContent = 'Profile: Not uploaded';
-                    document.getElementById('createError').textContent = '';
-                    hideCreateAgentModal();
-                }
+        byId('createBtn').addEventListener('click', () => {
+            socket.emit('create-agent', { profile: readCreateProfile(), ...readForm('create-'), base_profile: createBase() }, res => {
+                if (!res.success) return setCreateStatus(res.error || 'Could not create the agent', true);
+                createDialog.close();
             });
         });
 
-        // Modal open/close logic
-        const modalBackdrop = document.getElementById('createAgentModal');
-        document.getElementById('openCreateAgentBtn').addEventListener('click', () => {
+        // agent settings
+        const settingsDialog = byId('settingsDialog');
+        let settingsAgent = null;
+        let originalSettings = null;
+        function settingsChanged() {
+            if (!originalSettings) return false;
+            const edited = readForm('agent-');
+            return Object.keys(edited).some(k => JSON.stringify(edited[k]) !== JSON.stringify(originalSettings[k] ?? settingsSpec[k]?.default))
+                || JSON.stringify(readProfileForm()) !== JSON.stringify(originalSettings.profile || {});
+        }
+
+        // the profile: its models and prompts. a field left as its default is not written into the profile,
+        // so the profile keeps following the defaults for it
+        const PROFILE_FIELDS = [
+            { key: 'name', type: 'text', locked: true, description: 'The name in game. An agent is known by it here, so it cannot be changed: make a new agent instead' },
+            { key: 'model', type: 'model', description: 'The chat model: "provider/model" like "openai/gpt-5.6-sol", a bare model name, or a JSON object like {"api": "openai", "model": "gpt-5.6-sol", "params": {}}' },
+            { key: 'code_model', type: 'model', description: 'The model that writes code for newAction. The chat model if empty' },
+            { key: 'vision_model', type: 'model', description: 'The model that looks at images. The chat model if empty' },
+            { key: 'embedding', type: 'model', description: 'The embedding model, used to pick examples and skills' },
+            { key: 'speak_model', type: 'model', description: 'The text to speech model, used when the speak setting is on' },
+            { key: 'cooldown', type: 'number', description: 'Milliseconds to wait between requests to the model' },
+            { key: 'max_tokens', type: 'number', description: 'The most tokens a response may have. The model default if empty' },
+        ];
+        const PROFILE_PROMPTS = [
+            { key: 'conversing', description: 'The system prompt for every chat response' },
+            { key: 'coding', description: 'The system prompt when writing code for newAction' },
+            { key: 'saving_memory', description: 'The prompt that sums up old conversation into memory' },
+            { key: 'image_analysis', description: 'The system prompt for looking at an image' },
+        ];
+        let profileDefaults = {};
+        const asText = (value) => value === undefined || value === null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+
+        function buildProfileForm() {
+            const profile = originalSettings?.profile || {};
+            byId('profile-name').value = asText(profile.name);
+            byId('profile-name').disabled = true;
+            byId('profile-name').title = PROFILE_FIELDS[0].description;
+            byId('profile-model').value = asText(profile.model);
+            byId('profile-model').placeholder = asText(profileDefaults.model) || DEFAULT_MODEL;
+            byId('profileFields').innerHTML = PROFILE_FIELDS.filter(f => f.key !== 'name' && f.key !== 'model').map(f => {
+                const id = 'profile-' + f.key;
+                return `<div class="setting"><label for="${id}" title="${esc(f.description)}">${esc(f.key)}</label>` +
+                    `<input type="${f.type === 'number' ? 'number' : 'text'}" id="${id}" title="${esc(f.description)}" spellcheck="false" autocomplete="off"
+                        value="${esc(asText(profile[f.key]))}" placeholder="${esc(asText(profileDefaults[f.key]))}" ${f.locked ? 'disabled' : ''}></div>`;
+            }).join('');
+            byId('profilePrompts').innerHTML = PROFILE_PROMPTS.map(p => {
+                const id = 'profile-' + p.key;
+                return `<div class="prompt">
+                    <div class="prompt-head"><label for="${id}" title="${esc(p.description)}">${esc(p.key)}</label><span class="state" id="${id}-state"></span>
+                        <button type="button" class="quiet" id="${id}-reset" onclick='resetPrompt(${esc(JSON.stringify(p.key))})'>Use default</button></div>
+                    <textarea id="${id}" spellcheck="false" title="${esc(p.description)}">${esc(asText(profile[p.key] ?? profileDefaults[p.key]))}</textarea>
+                </div>`;
+            }).join('');
+            for (const el of byId('settingsFields').querySelectorAll('#profile-model, #profileFields input, #profilePrompts textarea')) el.oninput = onSettingsInput;
+            byId('profileNote').textContent = `Prompts not set by this profile come from the ${originalSettings?.base_profile || 'base'} base profile. ` +
+                'Changes hold while the mindserver runs: the profile file is not rewritten.';
+            markPrompts();
+        }
+
+        function markPrompts() {
+            for (const p of PROFILE_PROMPTS) {
+                const input = byId('profile-' + p.key);
+                if (!input) continue;
+                const custom = input.value !== asText(profileDefaults[p.key]);
+                byId(`profile-${p.key}-state`).textContent = custom ? 'set by this profile' : 'default';
+                byId(`profile-${p.key}-reset`).hidden = !custom;
+            }
+        }
+
+        function resetPrompt(key) {
+            byId('profile-' + key).value = asText(profileDefaults[key]);
+            onSettingsInput();
+        }
+
+        // the profile as edited: the original with these fields changed, so its examples, modes and anything else are kept
+        function readProfileForm() {
+            const profile = JSON.parse(JSON.stringify(originalSettings?.profile || {}));
+            for (const f of PROFILE_FIELDS) {
+                const input = byId('profile-' + f.key);
+                if (f.locked || !input) continue;
+                const text = input.value.trim();
+                if (text === '') { delete profile[f.key]; continue; }
+                if (f.type === 'number') profile[f.key] = Number(text);
+                else if (text.startsWith('{')) { try { profile[f.key] = JSON.parse(text); } catch { profile[f.key] = text; } }
+                else profile[f.key] = text;
+            }
+            for (const p of PROFILE_PROMPTS) {
+                const input = byId('profile-' + p.key);
+                if (!input) continue;
+                if (input.value === asText(profileDefaults[p.key])) delete profile[p.key];
+                else profile[p.key] = input.value;
+            }
+            return profile;
+        }
+        function onSettingsInput() {
+            markPrompts();
+            markCoding('agent-');
+            const model = byId('profile-model');
+            const no_model = !!model && model.value.trim() === '' && !profileDefaults.model;
+            byId('applySettingsBtn').disabled = byId('applyOnlyBtn').disabled = no_model || !settingsChanged();
+            byId('applySettingsBtn').title = no_model ? 'The profile needs a model' : '';
+        }
+        // an agent that is not connected has no process to restart: its changes can be kept for later, or it can be started with them
+        function settingsAgentOffline() {
+            const agent = currentAgents.find(a => a.name === settingsAgent);
+            return !!agent && !agent.in_game && !agent.socket_connected;
+        }
+        // the settings dialog as the agent has it now: the main fields, the rest under Advanced, the profile
+        function buildSettingsForm() {
+            const value = (key) => originalSettings?.[key] ?? settingsSpec[key]?.default;
+            // (load_memory is not shown: it is for a new agent. One there is always starts with its memory)
+            buildForm(byId('agentSettingsForm'), originalSettings, 'agent-', onSettingsInput, new Set([...CREATE_MAIN, 'load_memory']));
+            const base = byId('agent-base_profile');
+            base.innerHTML = '';
+            for (const option of settingsSpec.base_profile.options) base.add(new Option(baseLabel(option), option, false, option === value('base_profile')));
+            byId('agent-host').value = value('host') ?? '';
+            byId('agent-port').value = value('port') ?? '';
+            byId('agent-init_message').value = value('init_message') ?? '';
+            byId('agent-allow_vision').checked = value('allow_vision') === true;
+            byId('agent-allow_insecure_coding').checked = value('allow_insecure_coding') === true;
+            for (const key of CREATE_MAIN) {
+                const input = byId('agent-' + key);
+                input.oninput = input.onchange = onSettingsInput;
+            }
+            buildProfileForm();
+        }
+        async function openAgentSettings(name) {
+            settingsAgent = name;
+            byId('settingsTitle').textContent = name;
+            const settings = await fetchAgentSettings(name);
+            originalSettings = JSON.parse(JSON.stringify(settings || {}));
+            const base_profile = originalSettings.base_profile ?? settingsSpec.base_profile?.default;
+            const res = await new Promise(resolve => socket.emit('get-profile-defaults', base_profile, resolve));
+            profileDefaults = res?.defaults || {};
             buildSettingsForm();
-            modalBackdrop.style.display = 'flex';
+            byId('settingsAdvanced').open = byId('settingsPromptsBox').open = false;
+            onSettingsInput();
+            const offline = settingsAgentOffline();
+            byId('applyOnlyBtn').hidden = !offline;
+            byId('applySettingsBtn').textContent = offline ? 'Apply and start' : 'Apply and restart';
+            settingsDialog.showModal();
+        }
+        byId('discardSettingsBtn').addEventListener('click', () => {
+            buildSettingsForm();
+            onSettingsInput();
         });
-        function hideCreateAgentModal() {
-            modalBackdrop.style.display = 'none';
+        function applySettings(start) {
+            if (!settingsAgent) return;
+            const edited = { profile: readProfileForm(), load_memory: originalSettings?.load_memory ?? settingsSpec.load_memory.default, ...readForm('agent-') };
+            socket.emit('set-agent-settings', settingsAgent, edited, { start });
+            agentSettings[settingsAgent] = edited;
+            applyView(settingsAgent);
+            settingsDialog.close();
         }
-        document.getElementById('closeCreateAgentBtn').addEventListener('click', hideCreateAgentModal);
-
-        socket.on('bot-output', (agentName, message) => {
-            agentLastMessage[agentName] = message;
-            const messageDiv = document.getElementById(`lastMessage-${agentName}`);
-            if (messageDiv) {
-                messageDiv.textContent = message;
-            }
+        // the profile as it is in the dialog, changes not yet applied included, as a file that Upload profile reads
+        byId('saveProfileBtn').addEventListener('click', () => {
+            if (!settingsAgent) return;
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob([JSON.stringify(readProfileForm(), null, 4) + '\n'], { type: 'application/json' }));
+            link.download = `${settingsAgent}.json`;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
         });
-
-        // Subscribe to aggregated state updates (re-sent on each connect)
-        socket.on('state-update', (states) => {
-            window.lastStates = states;
-            Object.keys(states || {}).forEach(name => {
-                const st = states[name];
-                const healthEl = document.getElementById(`health-${name}`);
-                if (st && !st.error) {
-                    const gp = st.gameplay || {};
-                    if (healthEl && typeof gp.health === 'number') {
-                        const hMax = typeof gp.healthMax === 'number' ? gp.healthMax : 20;
-                        healthEl.textContent = `health: ${gp.health}/${hMax}`;
-                    }
-                    const posEl = document.getElementById(`pos-${name}`);
-                    const hunEl = document.getElementById(`hunger-${name}`);
-                    const bioEl = document.getElementById(`biome-${name}`);
-                    const modeEl = document.getElementById(`mode-${name}`);
-                    const itemsEl = document.getElementById(`items-${name}`);
-                    const equippedEl = document.getElementById(`equipped-${name}`);
-                    const invGrid = document.getElementById(`inventory-${name}`);
-                    const actionEl = document.getElementById(`action-${name}`);
-                    if (posEl && gp.position) {
-                        const p = gp.position;
-                        posEl.textContent = `x ${p.x}, y ${p.y}, z ${p.z}`;
-                    }
-                    if (hunEl && typeof gp.hunger === 'number') {
-                        const fMax = typeof gp.hungerMax === 'number' ? gp.hungerMax : 20;
-                        hunEl.textContent = `hunger: ${gp.hunger}/${fMax}`;
-                    }
-                    if (bioEl && gp.biome) bioEl.textContent = `biome: ${gp.biome}`;
-                    if (modeEl && gp.gamemode) modeEl.textContent = `gamemode: ${gp.gamemode}`;
-                    if (itemsEl && st.inventory) {
-                        const used = st.inventory.stacksUsed ?? 0;
-                        const total = st.inventory.totalSlots ?? 0;
-                        itemsEl.textContent = `inventory slots: ${used}/${total}`;
-                    }
-                    if (equippedEl && st.inventory?.equipment) {
-                        const e = st.inventory.equipment;
-                        equippedEl.textContent = `equipped: ${e.mainHand || 'none'}`;
-                    }
-                    const armorEl = document.getElementById(`armor-${name}`);
-                    if (armorEl && st.inventory?.equipment) {
-                        const e = st.inventory.equipment;
-                        const armor = [];
-                        if (e.helmet) armor.push(`head: ${e.helmet}`);
-                        if (e.chestplate) armor.push(`chest: ${e.chestplate}`);
-                        if (e.leggings) armor.push(`legs: ${e.leggings}`);
-                        if (e.boots) armor.push(`feet: ${e.boots}`);
-                        armorEl.textContent = `armor: ${armor.length ? armor.join(', ') : 'none'}`;
-                    }
-                    if (actionEl && st.action) {
-                        actionEl.textContent = `${st.action.current || 'Idle'}`;
-                    }
-                    if (invGrid && st.inventory?.counts) {
-                        const counts = st.inventory.counts;
-                        invGrid.innerHTML = Object.keys(counts).length ?
-                            Object.entries(counts).map(([k, v]) => `<div class="cell">${k}: ${v}</div>`).join('') :
-                            '<div class="cell">(empty)</div>';
-                    }
-                }
-            });
-        });
-
-        function fetchAgentSettings(name) {
-            return new Promise((resolve) => {
-                if (agentSettings[name]) { resolve(agentSettings[name]); return; }
-                socket.emit('get-settings', name, res => {
-                    if (res.settings) {
-                        agentSettings[name] = res.settings;
-                        resolve(res.settings);
-                    } else resolve(null);
-                });
-            });
-        }
-
-        // Agent settings modal logic
-        const agentSettingsModal = document.getElementById('agentSettingsModal');
-        const agentSettingsForm = document.getElementById('agentSettingsForm');
-        const applyBtn = document.getElementById('applyAgentSettingsBtn');
-        const discardBtn = document.getElementById('discardAgentSettingsBtn');
-        const closeAgentSettingsBtn = document.getElementById('closeAgentSettingsBtn');
-        const agentSettingsTitle = document.getElementById('agentSettingsTitle');
-        let currentAgentName = null;
-        let originalAgentSettings = null;
-
-        function buildAgentSettingsForm(settings) {
-            agentSettingsForm.innerHTML = '';
-            agentSettingsForm.style.display = 'grid';
-            agentSettingsForm.style.gridTemplateColumns = 'repeat(auto-fit, minmax(320px, 1fr))';
-            agentSettingsForm.style.gap = '8px';
-            Object.keys(settingsSpec).forEach(key => {
-                if (key === 'profile') return; // profile not edited here
-                const cfg = settingsSpec[key];
-                const wrapper = document.createElement('div');
-                wrapper.className = 'setting-wrapper';
-                const label = document.createElement('label');
-                label.textContent = key;
-                label.title = cfg.description || '';
-                let input;
-                switch (cfg.type) {
-                    case 'boolean':
-                        input = document.createElement('input');
-                        input.type = 'checkbox';
-                        input.checked = Boolean(settings[key]);
-                        break;
-                    case 'number':
-                        input = document.createElement('input');
-                        input.type = 'number';
-                        input.value = settings[key] ?? cfg.default ?? 0;
-                        break;
-                    default:
-                        input = document.createElement('input');
-                        input.type = 'text';
-                        const defVal = settings[key] ?? cfg.default ?? '';
-                        input.value = typeof defVal === 'object' ? JSON.stringify(defVal) : defVal;
-                }
-                input.id = `agent-setting-${key}`;
-                input.addEventListener('input', onAgentSettingsChanged);
-                if (input.type === 'checkbox') input.addEventListener('change', onAgentSettingsChanged);
-                wrapper.appendChild(label);
-                wrapper.appendChild(input);
-                agentSettingsForm.appendChild(wrapper);
-            });
-            onAgentSettingsChanged();
-        }
-
-        function openAgentSettings(name) {
-            currentAgentName = name;
-            agentSettingsTitle.textContent = `${name} Settings`;
-            fetchAgentSettings(name).then(settings => {
-                originalAgentSettings = JSON.parse(JSON.stringify(settings || {}));
-                buildAgentSettingsForm(settings || {});
-                agentSettingsModal.style.display = 'flex';
-            });
-        }
-        window.openAgentSettings = openAgentSettings;
-
-        function getEditedAgentSettings() {
-            const newSettings = { profile: (originalAgentSettings && originalAgentSettings.profile) || {} };
-            Object.keys(settingsSpec).forEach(key => {
-                if (key === 'profile') return;
-                const cfg = settingsSpec[key];
-                const input = document.getElementById(`agent-setting-${key}`);
-                if (!input) return;
-                let val;
-                if (cfg.type === 'boolean') val = input.checked;
-                else if (cfg.type === 'number') val = Number(input.value);
-                else if (cfg.type === 'array' || cfg.type === 'object') {
-                    try { val = JSON.parse(input.value); }
-                    catch { val = input.value; }
-                } else val = input.value;
-                newSettings[key] = val;
-            });
-            return newSettings;
-        }
-
-        function shallowEqual(a, b) {
-            if (!a || !b) return false;
-            const keys = Object.keys(settingsSpec).filter(k => k !== 'profile');
-            for (const k of keys) {
-                const va = a[k];
-                const vb = b[k];
-                if (typeof va === 'object' || typeof vb === 'object') {
-                    if (JSON.stringify(va) !== JSON.stringify(vb)) return false;
-                } else if (va !== vb) return false;
-            }
-            return true;
-        }
-
-        function onAgentSettingsChanged() {
-            if (!originalAgentSettings) { applyBtn.disabled = true; return; }
-            const edited = getEditedAgentSettings();
-            applyBtn.disabled = shallowEqual(edited, originalAgentSettings);
-        }
-
-        function closeAgentSettings() {
-            agentSettingsModal.style.display = 'none';
-            currentAgentName = null;
-            originalAgentSettings = null;
-        }
-
-        function updateAgentViewer(name) {
-            const agentEl = document.getElementById(`agent-${name}`);
-            if (!agentEl) return;
-
-            const settings = agentSettings[name];
-            const viewerContainer = agentEl.querySelector('.agent-view-container');
-            if (!viewerContainer) return;
-
-            const agentState = currentAgents.find(a => a.name === name);
-            const shouldShow = agentState?.in_game && settings?.render_bot_view === true;
-            viewerContainer.parentElement.style.display = shouldShow ? '' : 'none';
-        }
-
-        discardBtn.addEventListener('click', () => {
-            if (!currentAgentName || !originalAgentSettings) return;
-            buildAgentSettingsForm(originalAgentSettings);
-        });
-
-        applyBtn.addEventListener('click', () => {
-            if (!currentAgentName) return;
-            const edited = getEditedAgentSettings();
-            socket.emit('set-agent-settings', currentAgentName, edited);
-            // Update local settings immediately
-            agentSettings[currentAgentName] = { ...edited, fetched: true };
-            updateAgentViewer(currentAgentName);
-            closeAgentSettings();
-        });
-
-        closeAgentSettingsBtn.addEventListener('click', closeAgentSettings);
-
-
-        function renderAgentCard(agent) {
-            const cfg = agentSettings[agent.name] || {};
-            const showViewer = agent.in_game && cfg.render_bot_view === true;
-            const viewerPort = agent.viewerPort;
-            const viewerHTML = showViewer ? `<div class="agent-view-container"><iframe class="agent-viewer" id="viewer-${agent.name}" src="http://localhost:${viewerPort}"></iframe></div>` : '';
-            const lastMessage = agentLastMessage[agent.name] || '';
-            const invOpen = inventoryOpen[agent.name] === true;
-            const invStyle = invOpen ? '' : 'display:none;';
-            return `
-                    <div class="agent" id="agent-${agent.name}">
-                        <div class="agent-grid">
-                            <div class="cell title" style="grid-column: 1 / -1; display:flex; align-items:center; justify-content:space-between;">
-                                <span><span class="status-icon ${agent.in_game ? 'online' : 'offline'}">●</span>${agent.name}${agent.socket_connected && !agent.in_game ? '<span style="margin-left:6px;color:#f0ad4e;">joining...</span>' : ''}
-                                    <button class="gear-btn" title="Settings" onclick="openAgentSettings('${agent.name}')">⚙</button>
-                                    <button class="gear-btn" title="Inventory" onclick="toggleDetails('${agent.name}')">Inventory</button>
-                                </span>
-                            </div>
-                            ${showViewer ? `<div class="cell" style="grid-row: span 3; padding:0;">${viewerHTML}</div>` : ''}
-                            <div class="cell" id="action-${agent.name}">action: -</div>
-                            <div class="cell" id="mode-${agent.name}">gamemode: -</div>
-                            <div class="cell" id="health-${agent.name}">health: -</div>
-                            <div class="cell" id="hunger-${agent.name}">hunger: -</div>
-                            <div class="cell" id="pos-${agent.name}">pos: -</div>
-                            <div class="cell" id="biome-${agent.name}">biome: -</div>
-                            <div class="cell" id="items-${agent.name}">inventory slots: -</div>
-                            <div class="cell" id="equipped-${agent.name}">equipped: -</div>
-                            <div class="agent-inventory" id="inventorySection-${agent.name}" style="${invStyle} grid-column: 1 / -1;">
-                                <h3>Inventory</h3>
-                                <div class="cell" id="armor-${agent.name}" style="margin-bottom: 8px;">armor: -</div>
-                                <div class="inventory-grid" id="inventory-${agent.name}"></div>
-                            </div>
-                            <div id="lastMessage-${agent.name}" class="last-message" style="grid-column: 1 / -1;"><strong>Last Message:</strong> ${lastMessage}</div>
-                        </div>
-                        <div class="controls-row">
-                            <button class="start-btn" id="sendBtn-${agent.name}" disabled onclick="sendMessage('${agent.name}', document.getElementById('messageInput-${agent.name}').value)">Send</button>
-                            <input class="msg-input" type="text" id="messageInput-${agent.name}" placeholder="Enter message..." 
-                                oninput="onMsgInputChange('${agent.name}')"
-                                onkeydown="if(event.key === 'Enter') document.getElementById('sendBtn-${agent.name}').click()"
-                                ${!agent.in_game ? 'disabled' : ''}>
-                            <button class="neutral-btn" onclick="sendMessage('${agent.name}', '!stop')" ${!agent.in_game ? 'disabled' : ''}>Stop Action</button>
-                            <button class="neutral-btn" onclick="sendMessage('${agent.name}', '!stay(-1)')" ${!agent.in_game ? 'disabled' : ''}>Stay Still</button>
-                            <button class="neutral-btn" onclick="restartAgent('${agent.name}')" ${!agent.in_game ? 'disabled' : ''}>Restart</button>
-                            <button class="neutral-btn" ${agent.in_game ? `onclick=\"disconnectAgent('${agent.name}')\"` : (agent.socket_connected ? 'disabled' : `onclick=\"startAgent('${agent.name}')\"`)}>${agent.in_game ? 'Disconnect' : (agent.socket_connected ? 'Connecting...' : 'Connect')}</button>
-                            <button class="stop-btn" onclick="destroyAgent('${agent.name}')">Remove</button>
-                        </div>
-                    </div>`;
-        }
-
-        async function renderAgents(agents) {
-            if (!agents.length) {
-                agentsDiv.innerHTML = '<div class="agent">No agents connected</div>';
-                return;
-            }
-
-            // If agentsDiv is empty, do a full render
-            if (!agentsDiv.children.length) {
-                agentsDiv.innerHTML = agents.map(agent => renderAgentCard(agent)).join('');
-                // Update all viewers after initial render
-                setTimeout(() => {
-                    agents.forEach(a => {
-                        if (a.in_game) updateAgentViewer(a.name);
-                    });
-                }, 0);
-                return;
-            }
-
-            // Compare with current agents to find changes
-            const prevAgents = currentAgents.reduce((acc, a) => ({ ...acc, [a.name]: a }), {});
-            const changedAgents = agents.filter(a => {
-                const prev = prevAgents[a.name];
-                return !prev || prev.in_game !== a.in_game || prev.viewerPort !== a.viewerPort || prev.socket_connected !== a.socket_connected;
-            });
-
-            // Update only changed agents
-            changedAgents.forEach(agent => {
-                const el = document.getElementById(`agent-${agent.name}`);
-                if (el) {
-                    // Update existing card
-                    el.outerHTML = renderAgentCard(agent);
-                    if (agent.in_game) updateAgentViewer(agent.name);
-                } else {
-                    // Add new card
-                    agentsDiv.insertAdjacentHTML('beforeend', renderAgentCard(agent));
-                    if (agent.in_game) updateAgentViewer(agent.name);
-                }
-            });
-
-            // Remove cards for agents that no longer exist
-            Array.from(agentsDiv.children).forEach(el => {
-                const name = el.id.replace('agent-', '');
-                if (!agents.find(a => a.name === name)) {
-                    el.remove();
-                    delete inventoryOpen[name];
-                }
-            });
-        }
-
-        socket.on('agents-status', async (agents) => {
-            // Fetch settings for all agents that don't have current settings
-            const needSettings = agents.filter(a => !agentSettings[a.name]);
-            if (needSettings.length > 0) {
-                await Promise.all(needSettings.map(async (a) => {
-                    const settings = await fetchAgentSettings(a.name);
-                    if (settings) {
-                        agentSettings[a.name] = settings;
-                    }
-                }));
-            }
-
-            // Compare with current agents to find changes
-            const prevAgents = currentAgents.reduce((acc, a) => ({ ...acc, [a.name]: a }), {});
-            const changedAgents = agents.filter(a => {
-                const prev = prevAgents[a.name];
-                return !prev || prev.in_game !== a.in_game || prev.viewerPort !== a.viewerPort || prev.socket_connected !== a.socket_connected;
-            });
-
-            // Update current agents list
-            currentAgents = agents;
-
-            // If agentsDiv is empty, do a full render
-            if (!agentsDiv.children.length) {
-                agentsDiv.innerHTML = agents.map(agent => renderAgentCard(agent)).join('');
-                // Update all viewers after initial render
-                setTimeout(() => {
-                    agents.forEach(a => {
-                        if (a.in_game) updateAgentViewer(a.name);
-                    });
-                }, 0);
-                return;
-            }
-
-            // Update only changed agents
-            changedAgents.forEach(agent => {
-                const el = document.getElementById(`agent-${agent.name}`);
-                if (el) {
-                    // Update existing card
-                    el.outerHTML = renderAgentCard(agent);
-                    if (agent.in_game) updateAgentViewer(agent.name);
-                } else {
-                    // Add new card
-                    agentsDiv.insertAdjacentHTML('beforeend', renderAgentCard(agent));
-                    if (agent.in_game) updateAgentViewer(agent.name);
-                }
-            });
-
-            // Remove cards for agents that no longer exist
-            Array.from(agentsDiv.children).forEach(el => {
-                const name = el.id.replace('agent-', '');
-                if (!agents.find(a => a.name === name)) {
-                    el.remove();
-                    delete inventoryOpen[name];
-                }
-            });
-        });
-
-        function restartAgent(n) { socket.emit('restart-agent', n); }
-        function disconnectAgent(n) { socket.emit('stop-agent', n); }
-        function startAgent(n) { 
-            const btn = document.querySelector(`button[onclick="startAgent('${n}')"]`);
-            if (btn) {
-                btn.textContent = 'Connecting...';
-                btn.disabled = true;
-                // Re-enable after 10s if still disabled (agent failed to connect)
-                setTimeout(() => {
-                    const retryBtn = document.querySelector(`button[onclick=\\"startAgent('${n}')\\"]`);
-                    const agentState = (window.currentAgents || []).find(a => a.name === n);
-                    const stillWaiting = agentState ? (!agentState.in_game && !agentState.socket_connected) : true;
-                    if (retryBtn && stillWaiting) {
-                        retryBtn.disabled = false;
-                        retryBtn.textContent = 'Connect';
-                    }
-                }, 10000);
-            }
-            socket.emit('start-agent', n);
-        }
-        function stopAgent(n) { socket.emit('stop-agent', n); }
-        function destroyAgent(n) { socket.emit('destroy-agent', n); }
-        function disconnectAllAgents() { 
-            socket.emit('stop-all-agents'); 
-        }
-        function confirmShutdown() {
-            if (confirm('Are you sure you want to perform a full shutdown?\nThis will stop all agents and close the server.')) {
-                socket.emit('shutdown');
-            }
-        }
-        function sendMessage(n, m) {
-            if (!m || !m.trim()) return;
-            socket.emit('send-message', n, { from: 'ADMIN', message: m });
-            const input = document.getElementById(`messageInput-${n}`);
-            const btn = document.getElementById(`sendBtn-${n}`);
-            if (input) input.value = '';
-            if (btn) btn.disabled = true;
-        }
-        function onMsgInputChange(name) {
-            const input = document.getElementById(`messageInput-${name}`);
-            const btn = document.getElementById(`sendBtn-${name}`);
-            if (btn && input) {
-                btn.disabled = !(input.value && input.value.trim().length > 0);
-            }
-        }
-
-        function toggleDetails(name) {
-            const invSection = document.getElementById(`inventorySection-${name}`);
-            if (!invSection) return;
-            const visible = invSection.style.display !== 'none';
-            const newVisible = !visible;
-            invSection.style.display = newVisible ? '' : 'none';
-            inventoryOpen[name] = newVisible;
-        }
-        window.toggleDetails = toggleDetails;
+        byId('applySettingsBtn').addEventListener('click', () => applySettings(true));
+        byId('applyOnlyBtn').addEventListener('click', () => applySettings(false));
     </script>
 </body>
-</html> 
+</html>

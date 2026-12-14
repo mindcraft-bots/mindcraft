@@ -1,5 +1,4 @@
 import { writeFileSync, readFileSync, mkdirSync, existsSync } from 'fs';
-import { NPCData } from './npc/data.js';
 import settings from './settings.js';
 
 
@@ -20,23 +19,36 @@ export class History {
         // Maximum number of messages to keep in context before saving chunk to memory
         this.max_messages = settings.max_messages;
 
+        // Length the model is asked to keep its memory summary under
+        this.max_memory_chars = settings.max_memory_chars ?? 4000;
+
         // Number of messages to remove from current history and save into memory
-        this.summary_chunk_size = 5; 
+        const percent_to_compact = 0.75;
+        this.summary_chunk_size = Math.floor(this.max_messages * percent_to_compact); 
         // chunking reduces expensive calls to promptMemSaving and appendFullHistory
         // and improves the quality of the memory summary
     }
 
+    // a turn is kept with the time it was added, for the records. The model gets its role and content only
     getHistory() { // expects an Examples object
-        return JSON.parse(JSON.stringify(this.turns));
+        return this.turns.map(({ role, content }) => JSON.parse(JSON.stringify({ role, content })));
     }
 
     async summarizeMemories(turns) {
         console.log("Storing memories...");
-        this.memory = await this.agent.prompter.promptMemSaving(turns);
+        const new_memory = await this.agent.prompter.promptMemSaving(turns);
+        if (!new_memory || new_memory.trim().length === 0) {
+            console.warn('Memory summary came back empty, keeping the old memory.');
+            return;
+        }
+        this.memory = new_memory;
 
-        if (this.memory.length > 500) {
-            this.memory = this.memory.slice(0, 500);
-            this.memory += '...(Memory truncated to 500 chars. Compress it more next time)';
+        // the model is asked for max_memory_chars. models tend to overshoot a little, and cutting right at the
+        // limit they were given would lose the end of nearly every summary, which is the newest information
+        const cutoff = Math.round(this.max_memory_chars * 1.5);
+        if (this.memory.length > cutoff) {
+            this.memory = this.memory.slice(0, cutoff);
+            this.memory += `...(Memory truncated to ${cutoff} chars. Compress it more next time)`;
         }
 
         console.log("Memory updated to: ", this.memory);
@@ -67,16 +79,22 @@ export class History {
             role = 'user';
             content = `${name}: ${content}`;
         }
-        this.turns.push({role, content});
+        this.turns.push({role, content, time: Date.now()});
 
-        if (this.turns.length >= this.max_messages) {
-            let chunk = this.turns.splice(0, this.summary_chunk_size);
-            while (this.turns.length > 0 && this.turns[0].role === 'assistant')
-                chunk.push(this.turns.shift()); // remove until turns starts with system/user message
+        // one compaction at a time: not every caller waits for add, and two at once summarized from the same old
+        // memory, so the later one to finish threw the other's away
+        this.compacting = (this.compacting ?? Promise.resolve()).then(() => this.compact()).catch(err => console.error('Error compacting history:', err));
+        await this.compacting;
+    }
 
-            await this.summarizeMemories(chunk);
-            await this.appendFullHistory(chunk);
-        }
+    async compact() {
+        if (this.turns.length < this.max_messages) return;
+        let chunk = this.turns.splice(0, this.summary_chunk_size);
+        while (this.turns.length > 0 && this.turns[0].role === 'assistant')
+            chunk.push(this.turns.shift()); // remove until turns starts with system/user message
+
+        await this.summarizeMemories(chunk.map(({ role, content }) => ({ role, content })));
+        await this.appendFullHistory(chunk);
     }
 
     async save() {
@@ -86,8 +104,8 @@ export class History {
                 turns: this.turns,
                 self_prompting_state: this.agent.self_prompter.state,
                 self_prompt: this.agent.self_prompter.isStopped() ? null : this.agent.self_prompter.prompt,
-                taskStart: this.agent.task.taskStartTime,
-                last_sender: this.agent.last_sender
+                // the timers that are running, with the time each was set at, so that a restart can start them again
+                timers: (this.agent.timers ?? []).map(({ seconds, message, at }) => ({ seconds, message, at }))
             };
             writeFileSync(this.memory_fp, JSON.stringify(data, null, 2));
             console.log('Saved memory to:', this.memory_fp);

@@ -1,0 +1,105 @@
+{
+    "forest": {
+        "seed": "-1511037026948804252",
+        "center": [
+            -19,
+            -93
+        ],
+        "area": 128,
+        "generated_radius": 384,
+        "saved": "2026-11-24",
+        "par": {
+            "logs": 90,
+            "sand": 30,
+            "coal": 75,
+            "iron": 40,
+            "diamonds": 25,
+            "obsidian": 10
+        },
+        "targets": [
+            "logs",
+            "sand",
+            "coal",
+            "iron",
+            "diamonds",
+            "obsidian"
+        ]
+    },
+    "nether": {
+        "seed": "-1511037026948804252",
+        "dimension": "the_nether",
+        "center": [
+            -39,
+            -305
+        ],
+        "area": 128,
+        "generated_radius": 320,
+        "saved": "2026-11-29",
+        "targets": [
+            "quartz",
+            "glowstone",
+            "debris"
+        ],
+        "kit_extras": [
+            [
+                "cobblestone",
+                64,
+                null,
+                1
+            ],
+            [
+                "cobblestone",
+                64,
+                null,
+                0.7
+            ],
+            [
+                "dirt",
+                64,
+                null,
+                0.5
+            ],
+            [
+                "cooked_beef",
+                16,
+                null,
+                1
+            ],
+            [
+                "iron_sword",
+                1,
+                null,
+                0.6
+            ],
+            [
+                "shield",
+                1,
+                "weapon.offhand",
+                0.5
+            ],
+            [
+                "iron_helmet",
+                1,
+                "armor.head",
+                0.5
+            ],
+            [
+                "iron_chestplate",
+                1,
+                "armor.chest",
+                0.5
+            ],
+            [
+                "golden_boots",
+                1,
+                "armor.feet",
+                0.3
+            ]
+        ],
+        "par": {
+            "quartz": 130,
+            "glowstone": 100,
+            "debris": 6
+        }
+    }
+}

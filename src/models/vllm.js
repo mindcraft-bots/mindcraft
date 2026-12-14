@@ -60,14 +60,7 @@ export class VLLM {
     }
 
     async saveToFile(logFile, logEntry) {
-        let task_id = this.agent.task.task_id;
-        console.log(task_id)
-        let logDir;
-        if (this.task_id === null) {
-            logDir = path.join(__dirname, `../../bots/${this.agent.name}/logs`);
-        } else {
-            logDir = path.join(__dirname, `../../bots/${this.agent.name}/logs/${task_id}`);
-        }
+        const logDir = path.join(__dirname, `../../bots/${this.agent.name}/logs`);
 
         await fs.mkdir(logDir, { recursive: true });
 

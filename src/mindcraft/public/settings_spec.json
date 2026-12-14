@@ -64,7 +64,7 @@
     "blocked_actions": {
         "type": "array",
         "description": "List of actions that are blocked",
-        "default": ["!checkBlueprint", "!checkBlueprintLevel", "!getBlueprint", "!getBlueprintLevel"]
+        "default": []
     },
     "relevant_docs_count": {
         "type": "number",
@@ -74,7 +74,12 @@
     "max_messages": {
         "type": "number",
         "description": "Maximum number of recent messages to keep in context for LLM",
-        "default": 15
+        "default": 30
+    },
+    "max_memory_chars": {
+        "type": "number",
+        "description": "Length the agent is asked to keep its memory summary under. A summary is cut off at 1.5 times this",
+        "default": 4000
     },
     "num_examples": {
         "type": "number",
@@ -98,7 +103,7 @@
     },
     "show_command_syntax": {
         "type": "string",
-        "description": "Whether to show \"full\" command syntax, \"shortened\" command syntax, or \"none\"",
+        "description": "How a bot's commands show in chat after its message: \"full\" shows the command and its params, \"shortened\" only its name, \"none\" nothing",
         "default": "full",
         "options": ["full", "shortened", "none"]
     },
@@ -107,14 +112,14 @@
         "description": "Whether to show bot's chat messages in game chat",
         "default": true
     },
-    "chat_bot_messages": {
-        "type": "boolean",
-        "description": "Whether to publicly chat messages to and from other bots",
-        "default": true
+    "max_ingame_chat_chars": {
+        "type": "number",
+        "description": "Longest message a bot says in game chat, in characters; longer ones are cut short. Servers split chat into 256 character messages and kick for sending many at once. -1 for no limit.",
+        "default": 1000
     },
     "render_bot_view": {
         "type": "boolean",
-        "description": "Whether to render bot view for user observation. Does not give bot vision.",
+        "description": "Whether to show what the bot sees on this page. Does not give the bot vision.",
         "default": false
     },
     "allow_insecure_coding": {
@@ -127,10 +132,15 @@
         "description": "Number of minutes to allow code execution. -1 for no timeout",
         "default": -1
     },
-    "task": {
-        "type": "object",
-        "description": "The task object to give the agent on start. If null, the agent will not have a task.",
-        "default": null
+    "listen_cooldown": {
+        "type": "number",
+        "description": "Milliseconds to wait after a player's message before answering, so that several messages sent in a row are answered together. 0 answers each at once.",
+        "default": 1000
+    },
+    "bot_view_distance": {
+        "type": "number",
+        "description": "Chunks around the bot that it asks the server for. The server's own view distance caps it. 0 for the default, 12.",
+        "default": 8
     },
     "spawn_timeout": {
         "type": "number",

@@ -1,5 +1,9 @@
 import { spawn } from 'child_process';
+import { createWriteStream, mkdirSync } from 'fs';
+import { fileURLToPath } from 'url';
 import { logoutAgent } from '../mindcraft/mindserver.js';
+
+const init_agent_path = fileURLToPath(new URL('./init_agent.js', import.meta.url));
 
 export class AgentProcess {
     constructor(name, port) {
@@ -7,35 +11,46 @@ export class AgentProcess {
         this.port = port;
     }
 
-    start(load_memory=false, init_message=null, count_id=0) {
-        this.count_id = count_id;
+    /** What a restart prompts the agent with: what was set for the next one (restart_message), once, or that it was restarted. */
+    takeRestartMessage() {
+        const message = this.restart_message || 'Agent process restarted.';
+        this.restart_message = null;
+        return message;
+    }
+
+    start(load_memory=false, init_message=null, note=null) {
         this.running = true;
 
-        let args = ['src/process/init_agent.js', this.name];
+        let args = [init_agent_path, this.name];
         args.push('-n', this.name);
-        args.push('-c', count_id);
         if (load_memory)
             args.push('-l', load_memory);
         if (init_message)
             args.push('-m', init_message);
+        if (note)
+            args.push('-q', note);
         args.push('-p', this.port);
 
-        const agentProcess = spawn('node', args, {
-            stdio: 'inherit',
-            stderr: 'inherit',
-        });
+        // what the agent prints goes to this console as before, and is added to bots/<name>/output.log, which is
+        // never cut short or written over here: each start and each exit gets a line of its own in it
+        const agentProcess = spawn(process.execPath, args, { stdio: ['inherit', 'pipe', 'pipe'] });
+        let output = null;
+        try {
+            mkdirSync(`./bots/${this.name}`, { recursive: true });
+            output = createWriteStream(`./bots/${this.name}/output.log`, { flags: 'a' });
+            output.on('error', () => { output = null; });
+            output.write(`\n---- ${new Date().toISOString()} started ----\n`);
+        } catch { output = null; }
+        agentProcess.stdout.on('data', (data) => { process.stdout.write(data); output?.write(data); });
+        agentProcess.stderr.on('data', (data) => { process.stderr.write(data); output?.write(data); });
         
         let last_restart = Date.now();
         agentProcess.on('exit', (code, signal) => {
             console.log(`Agent process exited with code ${code} and signal ${signal}`);
+            output?.end(`---- ${new Date().toISOString()} exited with code ${code} and signal ${signal} ----\n`);
             this.running = false;
             logoutAgent(this.name);
             
-            if (code > 1) {
-                console.log(`Ending task`);
-                process.exit(code);
-            }
-
             if (code !== 0 && signal !== 'SIGINT') {
                 // agent must run for at least 10 seconds before restarting
                 if (Date.now() - last_restart < 10000) {
@@ -43,7 +58,7 @@ export class AgentProcess {
                     return;
                 }
                 console.log('Restarting agent...');
-                this.start(true, 'Agent process restarted.', count_id, this.port);
+                this.start(true, this.takeRestartMessage());
                 last_restart = Date.now();
             }
         });
@@ -60,6 +75,16 @@ export class AgentProcess {
         this.process.kill('SIGINT');
     }
 
+    /** Stops the process and waits until it is gone, for at most this long. */
+    async stopAndWait(ms = 5000) {
+        if (!this.running) return;
+        await new Promise(resolve => {
+            const timer = setTimeout(resolve, ms);
+            this.process.once('exit', () => { clearTimeout(timer); resolve(); });
+            this.stop();
+        });
+    }
+
     forceRestart() {
         if (this.running && this.process && !this.process.killed) {
             console.log(`Agent process for ${this.name} is still running. Attempting to force restart.`);
@@ -71,11 +96,11 @@ export class AgentProcess {
             this.process.once('exit', () => {
                  clearTimeout(restartTimeout);
                  console.log(`Stopped hanging agent ${this.name}. Now restarting.`);
-                 this.start(true, 'Agent process restarted.', this.count_id);
+                 this.start(true, this.takeRestartMessage());
             });
             this.stop(); // sends SIGINT
         } else {
-             this.start(true, 'Agent process restarted.', this.count_id);
+             this.start(true, this.takeRestartMessage());
         }
     }
 }

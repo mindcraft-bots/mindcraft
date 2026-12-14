@@ -1,9 +1,9 @@
 import * as world from '../library/world.js';
 import * as mc from '../../utils/mcdata.js';
-import { getCommandDocs } from './index.js';
-import convoManager from '../conversation.js';
-import { checkLevelBlueprint, checkBlueprint } from '../tasks/construction_tasks.js';
-import { load } from 'cheerio';
+import { serverProxy } from '../mindserver_proxy.js';
+import { Vec3 } from 'vec3';
+import { resolveTarget, LOCATED } from './target.js';
+
 
 const pad = (str) => {
     return '\n' + str + '\n';
@@ -37,23 +37,22 @@ export const queryList = [
             // light properties are bugged, they are not accurate
 
 
-            if (bot.time.timeOfDay < 6000) {
-                res += '\n- Time: Morning';
-            } else if (bot.time.timeOfDay < 12000) {
-                res += '\n- Time: Afternoon';
-            } else {
-                res += '\n- Time: Night';
-            }
+            // the clock, where tick 0 of the day is 6:00 am, and the part of the day after it
+            const ticks = bot.time.timeOfDay;
+            const minutes = Math.floor(((ticks + 6000) % 24000) * 0.06);
+            const hour = Math.floor(minutes / 60);
+            const clock = `${hour % 12 || 12}:${String(minutes % 60).padStart(2, '0')} ${hour < 12 ? 'am' : 'pm'}`;
+            res += `\n- Time: ${clock} (${ticks < 6000 ? 'Morning' : ticks < 12000 ? 'Afternoon' : 'Night'})`;
 
             // get the bot's current action
             let action = agent.actions.currentActionLabel;
             if (agent.isIdle())
                 action = 'Idle';
-            res += `\- Current Action: ${action}`;
+            res += `\n- Current Action: ${action}`;
 
 
             let players = world.getNearbyPlayerNames(bot);
-            let bots = convoManager.getInGameAgents().filter(b => b !== agent.name);
+            let bots = serverProxy.getInGameAgents().filter(b => b !== agent.name);
             players = players.filter(p => !bots.includes(p));
 
             res += '\n- Nearby Human Players: ' + (players.length > 0 ? players.join(', ') : 'None.');
@@ -77,8 +76,8 @@ export const queryList = [
             if (res === 'INVENTORY') {
                 res += ': Nothing';
             }
-            else if (agent.bot.game.gameMode === 'creative') {
-                res += '\n(You have infinite items in creative mode. You do not need to gather resources!!)';
+            if (agent.bot.game.gameMode === 'creative') {
+                res += '\n(You have infinite items in creative mode. You do not need to gather resources, and placing a block does not need it in your inventory!!)';
             }
 
             let helmet = bot.inventory.slots[5];
@@ -96,6 +95,16 @@ export const queryList = [
                 res += `\nFeet: ${boots.name}`;
             if (!helmet && !chestplate && !leggings && !boots)
                 res += 'Nothing';
+
+            // these are in the counts above too: this says which of them are in the hands
+            let off_hand = bot.inventory.slots[bot.getEquipmentDestSlot('off-hand')];
+            if (bot.heldItem || off_hand) {
+                res += '\nHOLDING: ';
+                if (bot.heldItem)
+                    res += `\nMain hand: ${bot.heldItem.name}`;
+                if (off_hand)
+                    res += `\nOff hand: ${off_hand.name}`;
+            }
 
             return pad(res);
         }
@@ -130,6 +139,74 @@ export const queryList = [
         }
     },
     {
+        name: "!blockAt",
+        description: "Get the block at the given coordinates, including its state like facing or half.",
+        params: {
+            'x': { type: 'int', description: 'x coordinate' },
+            'y': { type: 'int', description: 'y coordinate' },
+            'z': { type: 'int', description: 'z coordinate' }
+        },
+        perform: function (agent, x, y, z) {
+            const block = agent.bot.blockAt(new Vec3(x, y, z));
+            if (!block) return pad(`The block at (${x}, ${y}, ${z}) is too far away to read.`);
+            const state = Object.entries(block.getProperties()).map(([key, value]) => `${key}=${value}`).join(',');
+            return pad(`Block at (${x}, ${y}, ${z}): ${block.name}${state ? `[${state}]` : ''}`);
+        }
+    },
+    {
+        name: "!locate",
+        description: 'Find where a target is, without going there: a player, the nearest entity or block of a type, or one entity by its id.',
+        params: {
+            'target': LOCATED,
+            'search_range': { type: 'float', description: 'How far to look for the nearest entity or block of a type.', domain: [10, 512, '[]'], optional: true, default: 64 }
+        },
+        perform: function (agent, target, range) {
+            const bot = agent.bot;
+            const found = resolveTarget(bot, target, { ...LOCATED, range });
+            if (found.error) return pad(found.error);
+            const entity = found.entity;
+            const position = found.block ? found.block.position : entity.position.floored();
+            const what = found.block ? found.block.name : entity.type === 'player' ? `Player ${entity.username}` : `${entity.name} (entity ${entity.id})`;
+            const away = Math.round(bot.entity.position.distanceTo(found.block ? position.offset(0.5, 0.5, 0.5) : entity.position));
+            return pad(`${what} is at (${position.x}, ${position.y}, ${position.z}), ${away} blocks away.`);
+        }
+    },
+    {
+        name: "!describeBlocks",
+        description: 'List where the nearest blocks of a type are, nearest first.',
+        params: {
+            'type': { type: 'BlockName', description: 'The block type to look for.' },
+            'num': { type: 'int', description: 'How many of the nearest to list, 10 at most.', domain: [1, 10, '[]'], optional: true, default: 5 }
+        },
+        perform: function (agent, type, num) {
+            const bot = agent.bot;
+            const RANGE = 64;
+            const blocks = world.getNearestBlocks(bot, type, RANGE, num);
+            if (blocks.length === 0) return pad(`There is no ${type} within ${RANGE} blocks.`);
+            let res = `NEAREST ${type}`;
+            for (const block of blocks) {
+                const { x, y, z } = block.position;
+                res += `\n- (${x}, ${y}, ${z}), ${Math.round(bot.entity.position.distanceTo(block.position.offset(0.5, 0.5, 0.5)))} blocks away`;
+            }
+            return pad(res);
+        }
+    },
+    {
+        name: "!scanBlocks",
+        description: "List the blocks inside a box between two corners. Boxes of up to 2048 blocks also get a top-down map of every layer. Blocks only, no entities.",
+        params: {
+            'x1': { type: 'int', description: 'x coordinate of the first corner' },
+            'y1': { type: 'int', description: 'y coordinate of the first corner' },
+            'z1': { type: 'int', description: 'z coordinate of the first corner' },
+            'x2': { type: 'int', description: 'x coordinate of the opposite corner' },
+            'y2': { type: 'int', description: 'y coordinate of the opposite corner' },
+            'z2': { type: 'int', description: 'z coordinate of the opposite corner' }
+        },
+        perform: function (agent, x1, y1, z1, x2, y2, z2) {
+            return pad(world.scanBlocks(agent.bot, x1, y1, z1, x2, y2, z2));
+        }
+    },
+    {
         name: "!craftable",
         description: "Get the craftable items with the bot's inventory.",
         perform: function (agent) {
@@ -146,69 +223,65 @@ export const queryList = [
     },
     {
         name: "!entities",
-        description: "Get the nearby players and entities.",
-        perform: function (agent) {
+        description: "Get the nearby players and entities, with the id of each entity.",
+        params: {
+            'range': { type: 'int', description: 'How far to look for entities, in blocks.', domain: [1, 128], optional: true, default: 32 }
+        },
+        perform: async function (agent, range = 32) {
             let bot = agent.bot;
             let res = 'NEARBY_ENTITIES';
             let players = world.getNearbyPlayerNames(bot);
-            let bots = convoManager.getInGameAgents().filter(b => b !== agent.name);
+            let bots = serverProxy.getInGameAgents().filter(b => b !== agent.name);
+            // a bot is nearby when it is seen, like a player. The rest are in the world somewhere, another dimension
+            // perhaps, and are listed apart: called nearby, they were looked for where they were not
+            const seen = players;
             players = players.filter(p => !bots.includes(p));
 
             for (const player of players) {
                 res += `\n- Human player: ${player}`;
             }
-            for (const bot of bots) {
-                res += `\n- Bot player: ${bot}`;
+            // what each bot is doing, so that a message to it can be judged: it is asked of the MindServer
+            const statuses = bots.length ? await serverProxy.getAgentStatuses() : [];
+            const botLine = (name) => {
+                const state = statuses.find(s => s.name === name);
+                const doing = !state || state.status === 'no answer' ? '' : state.status === 'acting' ? ` (busy: ${state.action})` : ` (${state.status})`;
+                return `\n- Bot player: ${name}${doing}`;
+            };
+            for (const name of bots.filter(b => seen.includes(b))) res += botLine(name);
+            const others = bots.filter(b => !seen.includes(b));
+
+            // every entity by type, nearest first, each with the id a command can take as a target and where it is
+            const MAX_LISTED = 6; // of one type: a herd is not listed whole
+            const byType = new Map();
+            const dropped = []; // items on the ground are only counted: there can be a great many
+            for (const entity of world.getNearbyEntities(bot, range)) {
+                if (entity.name === 'item') dropped.push(entity);
+                if (entity.type === 'player' || entity.name === 'item' || entity === bot.entity)
+                    continue;
+                if (!byType.has(entity.name)) byType.set(entity.name, []);
+                byType.get(entity.name).push(entity);
+            }
+            for (const [entityType, entities] of byType) {
+                const listed = entities.slice(0, MAX_LISTED).map(entity => {
+                    const { x, y, z } = entity.position.floored();
+                    let note = '';
+                    if (entityType === 'villager')
+                        note = entity.metadata && entity.metadata[16] === 1 ? ' (baby, cannot trade)' : ` (${world.getVillagerProfession(entity)})`;
+                    return `id ${entity.id}${note} at (${x}, ${y}, ${z}), ${Math.round(entity.position.distanceTo(bot.entity.position))} away`;
+                });
+                const more = entities.length > MAX_LISTED ? `, and ${entities.length - MAX_LISTED} more further away` : '';
+                res += `\n- entities: ${entities.length} ${entityType}(s): ${listed.join('; ')}${more}`;
             }
 
-            let nearbyEntities = world.getNearbyEntities(bot);
-            let entityCounts = {};
-            let villagerIds = [];
-            let babyVillagerIds = [];
-            let villagerDetails = []; // Store detailed villager info including profession
-            
-            for (const entity of nearbyEntities) {
-                if (entity.type === 'player' || entity.name === 'item')
-                    continue;
-                    
-                if (!entityCounts[entity.name]) {
-                    entityCounts[entity.name] = 0;
-                }
-                entityCounts[entity.name]++;
-                
-                if (entity.name === 'villager') {
-                    if (entity.metadata && entity.metadata[16] === 1) {
-                        babyVillagerIds.push(entity.id);
-                    } else {
-                        const profession = world.getVillagerProfession(entity);
-                        villagerIds.push(entity.id);
-                        villagerDetails.push({
-                            id: entity.id,
-                            profession: profession
-                        });
-                    }
-                }
+            if (dropped.length) {
+                const { x, y, z } = dropped[0].position.floored();
+                res += `\n- dropped items: ${dropped.length}, nearest at (${x}, ${y}, ${z})`;
             }
-            
-            for (const [entityType, count] of Object.entries(entityCounts)) {
-                if (entityType === 'villager') {
-                    let villagerInfo = `${count} ${entityType}(s)`;
-                    if (villagerDetails.length > 0) {
-                        const detailStrings = villagerDetails.map(v => `(${v.id}:${v.profession})`);
-                        villagerInfo += ` - Adults: ${detailStrings.join(', ')}`;
-                    }
-                    if (babyVillagerIds.length > 0) {
-                        villagerInfo += ` - Baby IDs: ${babyVillagerIds.join(', ')} (babies cannot trade)`;
-                    }
-                    res += `\n- entities: ${villagerInfo}`;
-                } else {
-                    res += `\n- entities: ${count} ${entityType}(s)`;
-                }
-            }
-            
+
             if (res == 'NEARBY_ENTITIES') {
                 res += ': none';
             }
+            if (others.length) res += '\nOther bots in world:' + others.map(botLine).join('');
             return pad(res);
         }
     },
@@ -220,61 +293,14 @@ export const queryList = [
         }
     },
     {
-        name: '!savedPlaces',
-        description: 'List all saved locations.',
-        perform: async function (agent) {
-            return "Saved place names: " + agent.memory_bank.getKeys();
-        }
-    }, 
-    {
-        name: '!checkBlueprintLevel',
-        description: 'Check if the level is complete and what blocks still need to be placed for the blueprint',
-        params: {
-            'levelNum': { type: 'int', description: 'The level number to check.', domain: [0, Number.MAX_SAFE_INTEGER] }
-        },
-        perform: function (agent, levelNum) {
-            let res = checkLevelBlueprint(agent, levelNum);
-            console.log(res);
-            return pad(res);
-        }
-    }, 
-    {
-        name: '!checkBlueprint',
-        description: 'Check what blocks still need to be placed for the blueprint',
-        perform: function (agent) {
-            let res = checkBlueprint(agent);
-            return pad(res);
-        }
-    }, 
-    {
-        name: '!getBlueprint',
-        description: 'Get the blueprint for the building',
-        perform: function (agent) {
-            let res = agent.task.blueprint.explain();
-            return pad(res);
-        }
-    }, 
-    {
-        name: '!getBlueprintLevel',
-        description: 'Get the blueprint for the building',
-        params: {
-            'levelNum': { type: 'int', description: 'The level number to check.', domain: [0, Number.MAX_SAFE_INTEGER] }
-        },
-        perform: function (agent, levelNum) {
-            let res = agent.task.blueprint.explainLevel(levelNum);
-            console.log(res);
-            return pad(res);
-        }
-    },
-    {
         name: '!getCraftingPlan',
         description: "Provides a comprehensive crafting plan for a specified item. This includes a breakdown of required ingredients, the exact quantities needed, and an analysis of missing ingredients or extra items needed based on the bot's current inventory.",
         params: {
-            targetItem: { 
+            item_name: { 
                 type: 'string', 
                 description: 'The item that we are trying to craft' 
             },
-            quantity: { 
+            num: { 
                 type: 'int',
                 description: 'The quantity of the item that we are trying to craft',
                 optional: true,
@@ -307,41 +333,5 @@ export const queryList = [
             
             
         },
-    },
-    {
-        name: '!searchWiki',
-        description: 'Search the Minecraft Wiki for the given query.',
-        params: {
-            'query': { type: 'string', description: 'The query to search for.' }
-        },
-        perform: async function (agent, query) {
-            const url = `https://minecraft.wiki/w/${query}`
-            try {
-                const response = await fetch(url);
-                if (response.status === 404) {
-                  return `${query} was not found on the Minecraft Wiki. Try adjusting your search term.`;
-                }
-                const html = await response.text();
-                const $ = load(html);
-            
-                const parserOutput = $("div.mw-parser-output");
-                
-                parserOutput.find("table.navbox").remove();
-
-                const divContent = parserOutput.text();
-            
-                return divContent.trim();
-              } catch (error) {
-                console.error("Error fetching or parsing HTML:", error);
-                return `The following error occurred: ${error}`
-              }
-        }
-    },
-    {
-        name: '!help',
-        description: 'Lists all available commands and their descriptions.',
-        perform: async function (agent) {
-            return getCommandDocs(agent);
-        }
     },
 ];
