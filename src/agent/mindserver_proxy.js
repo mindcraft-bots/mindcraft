@@ -186,8 +186,9 @@ class MindServerProxy {
         });
     }
 
+    /** How many other agents are in the game now. One that is stopped or still joining does not count. */
     getNumOtherAgents() {
-        return this.agents.length - 1;
+        return this.agents.filter(a => a.in_game && a.name !== this.agent?.name).length;
     }
 
     login() {

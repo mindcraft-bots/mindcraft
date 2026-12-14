@@ -332,18 +332,41 @@ const modes_list = [
         on: true,
         active: false,
         distance: 0.5,
+        tries: 0,        // moves made since the bot last had room
+        rests: 0,        // times it has given up in a row
+        rest_until: 0,
+        clear_since: 0,
         update: async function (agent) {
-            const player = world.getNearestEntityWhere(agent.bot, entity => entity.type === 'player', this.distance);
-            if (player) {
-                execute(this, agent, async () => {
-                    // wait a random amount of time to avoid identical movements with other bots
-                    const wait_time = Math.random() * 1000;
-                    await new Promise(resolve => setTimeout(resolve, wait_time));
-                    if (player.position.distanceTo(agent.bot.entity.position) < this.distance) {
-                        await skills.moveAwayFromEntity(agent.bot, player, this.distance);
-                    }
-                });
+            const bot = agent.bot, now = Date.now();
+            const player = world.getNearestEntityWhere(bot, entity => entity.type === 'player', this.distance);
+            if (!player) {
+                // room for five seconds: the moves worked
+                if (!this.clear_since) this.clear_since = now;
+                else if (now - this.clear_since > 5000) { this.tries = 0; this.rests = 0; }
+                return;
             }
+            this.clear_since = 0;
+            if (now < this.rest_until) return;
+            if (this.tries >= 3) {
+                // three moves and still no room: something keeps putting them back together, running water or a
+                // hole with no way out. It stays as it is for a while, longer each time, and other modes get a turn
+                this.tries = 0;
+                this.rest_until = now + Math.min(300000, 30000 * 2 ** this.rests++);
+                return;
+            }
+            this.tries++;
+            execute(this, agent, async () => {
+                // wait a random amount of time to avoid identical movements with other bots. Of two, the one
+                // whose name comes later waits a second more, so that one of them has moved before the other looks
+                const wait_time = Math.random() * 1000 + (agent.name > (player.username ?? '') ? 1000 : 0);
+                await new Promise(resolve => setTimeout(resolve, wait_time));
+                if (player.position.distanceTo(bot.entity.position) < this.distance) {
+                    // away from everyone close by, not into the next one
+                    const crowd = Object.values(bot.entities).filter(entity => entity.type === 'player' && entity !== bot.entity
+                        && entity !== player && entity.position.distanceTo(bot.entity.position) < 2);
+                    await skills.moveAwayFromEntity(bot, player, this.distance, crowd);
+                }
+            });
         }
     },
     {

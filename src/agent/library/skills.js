@@ -388,12 +388,13 @@ async function openFurnaceAt(bot, furnaceBlock) {
     }
 }
 
-export async function smeltItem(bot, itemName, num=1) {
+export async function smeltItem(bot, itemName, num=1, furnace_block=null) {
     /**
      * Puts 1 coal in furnace and smelts the given item name, waits until the furnace runs out of fuel or input items.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {string} itemName, the item name to smelt. Ores must contain "raw" like raw_iron.
      * @param {number} num, the number of items to smelt. Defaults to 1.
+     * @param {Block} furnace_block, the furnace to smelt in. Defaults to the nearest one, or one placed from the inventory.
      * @returns {Promise<boolean>} true if the item was smelted, false otherwise. Fail
      * @example
      * await skills.smeltItem(bot, "raw_iron");
@@ -408,7 +409,7 @@ export async function smeltItem(bot, itemName, num=1) {
     let placedFurnace = false;
     let furnaceBlock = undefined;
     const furnaceRange = 16;
-    furnaceBlock = world.getNearestBlock(bot, 'furnace', furnaceRange);
+    furnaceBlock = furnace_block ?? world.getNearestBlock(bot, 'furnace', furnaceRange);
     if (!furnaceBlock){
         // Try to place furnace
         let hasFurnace = world.getInventoryCounts(bot)['furnace'] > 0;
@@ -424,7 +425,8 @@ export async function smeltItem(bot, itemName, num=1) {
         return false;
     }
     if (bot.entity.position.distanceTo(furnaceBlock.position) > 4) {
-        await goToNearestBlock(bot, 'furnace', 4, furnaceRange);
+        if (furnace_block) await goToPosition(bot, furnaceBlock.position.x, furnaceBlock.position.y, furnaceBlock.position.z, 3);
+        else await goToNearestBlock(bot, 'furnace', 4, furnaceRange);
     }
     bot.modes.pause('unstuck');
     // (y1d) asked before the furnace is opened: no window is opened for nothing
@@ -767,15 +769,18 @@ export function canShoot(bot) {
 const FLYERS = ['ghast', 'blaze', 'phantom'];
 
 /**
- * True for a slime or a magma cube the bot has no quarrel with: any that has not just hurt it. It hops slowly and
- * harms only by touch, and going at one took a bot out of a safe spot, down a cave or across a lava shore, into a
- * fight it could not win. So it is never gone after: self_defense swipes at one in reach without stopping, and it is
- * fought only when the bot has just been hit with it at its side.
+ * True for a slime or a magma cube the bot has no quarrel with. It hops slowly and harms only by touch, and going
+ * at one took a bot out of a safe spot, down a cave or across a lava shore, into a fight it could not win. So
+ * self_defense swipes at one in reach without stopping, and it is fought when the bot has just been hit with it at
+ * its side. With aggression on, one within 8 blocks is an enemy like any other: aggression goes only to what there
+ * is a short plain walk to (world.isEasyPath), which is what keeps the bot out of the cave and off the shore now.
  */
 export function farCube(bot, entity) {
     if (entity?.name !== 'slime' && entity?.name !== 'magma_cube') return false;
-    const hit_by_it = Date.now() - bot.lastDamageTime < 3000 && entity.position.distanceTo(bot.entity.position) < 3.5;
-    return !hit_by_it;
+    const distance = entity.position.distanceTo(bot.entity.position);
+    const hit_by_it = Date.now() - bot.lastDamageTime < 3000 && distance < 3.5;
+    const sought = distance < 8 && !!bot.modes?.isOn('aggression');
+    return !hit_by_it && !sought;
 }
 
 /**
@@ -5373,19 +5378,21 @@ export async function moveAway(bot, distance) {
     return true;
 }
 
-export async function moveAwayFromEntity(bot, entity, distance=16) {
+export async function moveAwayFromEntity(bot, entity, distance=16, others=[]) {
     /**
      * Move away from the given entity.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {Entity} entity, the entity to move away from.
      * @param {number} distance, the distance to move away.
+     * @param {Entity[]} others, more entities to end up that far from as well. None by default.
      * @returns {Promise<boolean>} true if the bot moved away, false otherwise.
      **/
     // Measured from where the entity is to the middle of a cell, not from the cell the entity's feet are in:
     // on a dirt path, farmland or a slab the feet are in the block's own cell and the search starts one above
     // it, so an inverted GoalFollow counted the bot as already away, and it never moved.
     const goal = new pf.goals.Goal();
-    const apart = (node) => Math.hypot(node.x + 0.5 - entity.position.x, node.z + 0.5 - entity.position.z);
+    const from = [entity, ...others].map(one => one.position.clone());
+    const apart = (node) => Math.min(...from.map(position => Math.hypot(node.x + 0.5 - position.x, node.z + 0.5 - position.z)));
     goal.isEnd = (node) => apart(node) > distance || Math.abs(node.y - entity.position.y) > distance + 1;
     goal.heuristic = (node) => Math.max(0, distance - apart(node));
     goal.hasChanged = () => false;

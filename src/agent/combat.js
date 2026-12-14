@@ -116,8 +116,8 @@ export const combat = {
         }
 
         // check any creeper within 6 blocks first (even if another mob is nearer), then nearest hostile, then an archer in sight
-        // a slime or a magma cube in reach is swiped at where the bot stands, whatever it is doing, and never
-        // gone after (skills.farCube)
+        // a slime or a magma cube that is not an enemy (skills.farCube: with aggression off, one that has not hurt
+        // the bot) is swiped at in reach where the bot stands, whatever it is doing, and not gone after
         const cube = world.getNearestEntityWhere(bot, entity => (entity.name === 'slime' || entity.name === 'magma_cube') && skills.farCube(bot, entity), 3.2);
         if (cube && now - combat.strike_at >= 600) {
             combat.strike_at = now;
@@ -200,7 +200,12 @@ export const combat = {
         }
         if (retreat) {
             // fighting on at low health is how most deaths happen, so get away and recover instead
-            return { owner: 'self_preservation', message: outmatched ? `Nothing to fight a ${enemy.name} with, getting away!` : enemy === far_shooter ? `A ${enemy.name} is shooting at me from far off, getting out of its sight!` : `Too hurt to fight, getting away from the ${enemy.name}!`, run: async () => {
+            // the reason said is the one it is: a healthy bot that could not get to a blaze said it was too hurt
+            const why = outmatched ? `Nothing to fight a ${enemy.name} with, getting away!`
+                : enemy === far_shooter ? `A ${enemy.name} is shooting at me from far off, getting out of its sight!`
+                : bot.health < skills.RETREAT_HEALTH ? `Too hurt to fight, getting away from the ${enemy.name}!`
+                : `No way to get to the ${enemy.name} that is shooting at me, getting out of its sight!`;
+            return { owner: 'self_preservation', message: why, run: async () => {
                 const escaped = await skills.avoidEnemies(agent.bot, enemy === far_shooter ? 44 : 24, outmatched && agent.isIdle() ? 30 : 15);
                 // with nowhere to run, fighting is all that is left. not for a bot with nothing to fight with:
                 // it goes on keeping out of sight and out of reach

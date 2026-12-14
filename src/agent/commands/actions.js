@@ -258,13 +258,16 @@ export const actionsList = [
     },
     {
         name: '!smeltItem',
-        description: 'Smelt the given item the given number of times.',
+        description: 'Smelt the given item the given number of times, in the nearest furnace or the one given. Places a furnace you carry if there is none near.',
         params: {
             'item_name': { type: 'ItemName', description: 'The name of the input item to smelt.' },
-            'num': { type: 'int', description: 'The number of times to smelt the item.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
+            'num': { type: 'int', description: 'The number of times to smelt the item.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 },
+            'furnace': FURNACE
         },
-        perform: runAsAction(async (agent, item_name, num) => {
-            await skills.smeltItem(agent.bot, item_name, num);
+        perform: runAsAction(async (agent, item_name, num, furnace) => {
+            const found = furnace ? findTarget(agent, furnace, FURNACE) : {};
+            if (!found) return;
+            await skills.smeltItem(agent.bot, item_name, num, found.block);
         })
     },
     {

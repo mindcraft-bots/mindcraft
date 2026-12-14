@@ -116,13 +116,21 @@ async function runAgentTests(world) {
     try {
         for (const test of selected_agent_tests) {
             const log_start = session.readLog().length;
+            // a test that needs more than one agent says how many more with `extras`. Each is a process and a
+            // MindServer of its own, with every mode off and no rules, started for this test and stopped after it:
+            // left in the world it would be a player in the way of the other tests
+            const extra_sessions = [];
             const err = await runTest(test, AGENT_TEST_TIMEOUT, async () => {
                 await world.reset();
                 await world.teleport(SITE_SIZE - 2, 0, SITE_SIZE - 2);
                 await resetAgent(test.gamemode ?? 'creative', test.modes ?? []);
+                for (let i = 0; i < (test.extras ?? 0); i++)
+                    extra_sessions.push(await startAgent({ name: `test_agent_${i + 2}`, port: argv.mindserver + 1 + i, host: argv.host, mc_port: argv.port }));
+                const extras = extra_sessions.map(extra => Object.assign(extra.agent, { readLog: extra.readLog }));
                 agent.tag = test.tag;
-                await test.run({ ...world, agent, readLog: () => session.readLog().substring(log_start) });
+                await test.run({ ...world, agent, extras, readLog: () => session.readLog().substring(log_start) });
             });
+            for (const extra of extra_sessions) await extra.stop().catch(() => {});
             if (err) {
                 const log = session.readLog().substring(log_start).trim().split('\n');
                 const shown = argv.logs ? log : log.slice(-15);

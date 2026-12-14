@@ -269,6 +269,27 @@ export const tests = [
         }
     },
     {
+        name: 'smelts in the furnace it is given, not the nearest',
+        gamemode: 'survival',
+        run: async ({ agent, command, at }) => {
+            const near = at(4, 0, 2), far = at(11, 0, 11);
+            try {
+                await command(`/setblock ${near.x} ${near.y} ${near.z} furnace`);
+                await command(`/setblock ${far.x} ${far.y} ${far.z} furnace`);
+                await command(`/give ${agent.name} raw_iron 1`);
+                await command(`/give ${agent.name} coal 1`);
+                agent.command(`!smeltItem("raw_iron", 1, "${far.x}, ${far.y}, ${far.z}")`);
+                await agent.expectOutput(/Successfully smelted raw_iron, got 1 iron_ingot/, 60000);
+                const p = agent.state.gameplay.position;
+                const to = (block) => Math.hypot(p.x - block.x - 0.5, p.y - block.y, p.z - block.z - 0.5);
+                assert.ok(to(far) < 5 && to(near) > 5, `it is ${to(far).toFixed(1)} from the furnace it was given and ${to(near).toFixed(1)} from the nearest`);
+            } finally {
+                await command(`/setblock ${near.x} ${near.y} ${near.z} air`);
+                await command(`/setblock ${far.x} ${far.y} ${far.z} air`);
+            }
+        }
+    },
+    {
         name: 'places a block from its inventory in survival',
         gamemode: 'survival',
         run: async ({ agent, command, at, expectBlock }) => {
@@ -390,9 +411,37 @@ export const tests = [
         }
     },
     {
-        name: 'leaves a magma cube alone until it is hit by one, and only swipes at one in reach',
+        name: 'eats to heal after its shield was up for an archer that is gone',
         gamemode: 'survival',
-        modes: ['self_defense', 'aggression'],
+        modes: ['self_defense'],
+        run: async ({ agent, command, at, fill, bot }) => {
+            await command(`/item replace entity ${agent.name} weapon.offhand with shield`);
+            await command(`/give ${agent.name} bread 8`);
+            await fill(1, 3, 1, 12, 3, 3, 'stone');
+            const spot = at(10, 0, 2);
+            try {
+                await command(`/summon skeleton ${spot.x + 0.5} ${spot.y} ${spot.z + 0.5} {Tags:["test_skeleton"],equipment:{mainhand:{id:"minecraft:bow"}},attributes:[{id:"minecraft:movement_speed",base:0}]}`);
+                await waitFor(() => ((bot.players[agent.name]?.entity?.metadata?.[8] ?? 0) & 1), 15000, 'the shield to go up');
+            } finally {
+                await command('/kill @e[tag=test_skeleton]');
+                await command('/kill @e[type=arrow,distance=..40]');
+            }
+            // on only now: with the archer there it would have run from it
+            await sleep(1500);
+            agent.command('!setMode("self_preservation", true)');
+            // hungry enough that health does not come back by itself, then hurt
+            await command(`/effect give ${agent.name} hunger 5 200 true`); // through the 20 of saturation it starts with, and five more
+            await sleep(5500);
+            await command(`/damage ${agent.name} 9`); // under what it eats at, and not a blow to run from
+            await agent.expectOutput(/Eating to heal/, 15000);
+            // the meal is eaten: the server ignores a meal while it still has the shield up
+            await waitFor(() => agent.inventory.bread < 8, 12000, 'the agent to eat its bread');
+        }
+    },
+    {
+        name: 'with aggression off, leaves a magma cube alone and only swipes at one in reach',
+        gamemode: 'survival',
+        modes: ['self_defense'],
         run: async ({ agent, command, at, bot }) => {
             // bare hands: a swipe does one point, and the cube outlasts the test
             const spot = at(4, 0, 2);
@@ -404,9 +453,25 @@ export const tests = [
                 const seen = Object.values(bot.entities).find(entity => entity.name === 'magma_cube' && entity.position.distanceTo(spot) < 2);
                 assert.ok(seen, 'the tester does not see the cube');
                 assert.ok(seen.metadata[9] < 16, `the cube in reach was not swiped at, its health is ${seen.metadata[9]}`);
-                await command(`/damage ${agent.name} 2`);
+            } finally {
+                // shrunk first: a cube that is killed at this size leaves smaller ones behind, without the tag
+                await command('/execute as @e[tag=test_cube] run data merge entity @s {Size:0}');
+                await command('/kill @e[tag=test_cube]');
+            }
+        }
+    },
+    {
+        name: 'with aggression on, fights a magma cube that is near and has not hurt it',
+        gamemode: 'survival',
+        modes: ['self_defense', 'aggression'],
+        run: async ({ agent, command, at }) => {
+            const spot = at(6, 0, 2);
+            try {
+                await command(`/summon magma_cube ${spot.x + 0.5} ${spot.y} ${spot.z + 0.5} {NoAI:1b,Size:3,Tags:["test_cube"]}`);
                 await agent.expectOutput(/Fighting magma_cube/, 15000);
             } finally {
+                // shrunk first: a cube that is killed at this size leaves smaller ones behind, without the tag
+                await command('/execute as @e[tag=test_cube] run data merge entity @s {Size:0}');
                 await command('/kill @e[tag=test_cube]');
             }
         }
@@ -514,6 +579,35 @@ export const tests = [
             } finally {
                 await command('/kill @e[tag=follow_test]');
             }
+        }
+    },
+    {
+        name: 'three bots that running water keeps pushing together stop making room for each other',
+        gamemode: 'survival',
+        modes: ['elbow_room'],
+        extras: 2,
+        run: async ({ agent, extras, fill, command, teleport, readLog }) => {
+            // a trench in bedrock, one wide and four deep, with water running down it to a dead end: no way out,
+            // and whoever moves up it is carried back onto the others
+            await fill(3, 0, 6, 12, 4, 8, 'bedrock');
+            await fill(4, 1, 7, 11, 4, 7, 'air');
+            await fill(4, 1, 7, 4, 1, 7, 'water');
+            await sleep(2500); // the water has run to the end
+            const all = [agent, ...extras];
+            for (const [i, one] of all.entries()) {
+                await command(`/gamemode survival ${one.name}`);
+                await teleport(7 + i, 2, 7, one.name);
+            }
+            for (const extra of extras) extra.command('!setMode("elbow_room", true)');
+            const moves = () => [readLog(), ...extras.map(extra => extra.readLog())]
+                .map(log => (log.match(/Mode elbow_room finished/g) ?? []).length).reduce((a, b) => a + b, 0);
+            // they do try: three moves each is what the mode allows before it rests
+            await waitFor(() => moves() >= 3, 20000, 'the bots to try to make room');
+            await sleep(15000);
+            // and then they stay as they are. Without the rest it is some thirty moves in these twenty seconds
+            const before = moves();
+            await sleep(20000);
+            assert.ok(moves() - before <= 3, `they made ${moves() - before} more moves in twenty seconds, ${moves()} in all`);
         }
     },
 ];

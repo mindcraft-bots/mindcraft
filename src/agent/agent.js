@@ -174,8 +174,9 @@ export class Agent {
         this.bot.on('chat', (username, message, translate) => {
             // the output of another player's command, like "[steve: Set the time to 1000]", looks like chat from them
             if (translate === 'chat.type.admin') return;
+            // open chat is answered only by a bot that is the one agent in the game: with more, every one of them
+            // would answer, so they are whispered to. An agent that is not in the game does not count
             if (serverProxy.getNumOtherAgents() > 0) return;
-            // only respond to open chat messages when there are no other agents
             respondFunc(username, message);
         });
 
