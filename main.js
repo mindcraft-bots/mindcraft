@@ -1,3 +1,4 @@
+import './src/utils/project_dir.js'; // first: everything after it finds the project's folder as the working folder
 import * as Mindcraft from './src/mindcraft/mindcraft.js';
 import settings from './settings.js';
 import yargs from 'yargs';
