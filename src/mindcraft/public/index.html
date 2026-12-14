@@ -238,9 +238,14 @@
         .agent-body { display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 2px; }
         /* the stage holds health, food and where the agent is. with the view on it is the view, and those are drawn over it like the game's own screen */
         .stage { position: relative; }
+        /* the view is never taller than the window less the page's and the card's top rows and a strip of the controls
+           under it. The stage is made narrower for that, not the view shorter, so the picture keeps its shape and what
+           is drawn over it stays on it */
+        .stage.with-view { --view-room: 240px; align-self: flex-start; width: 100%; user-select: none; -webkit-user-select: none; max-width: max(240px, calc((100vh - var(--view-room)) * 800 / 512)); }
+        .agent.full .stage.with-view { --view-room: 120px; }
         .view { aspect-ratio: 800 / 512; background: #0c0d0e; border-radius: 6px; overflow: hidden; }
         .view[hidden] { display: none; }
-        .view img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .view img { width: 100%; height: 100%; object-fit: cover; display: block; -webkit-user-drag: none; pointer-events: none; }
         .hud { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
         .vitals { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; } /* health left, food right, as in game */
         .view-ctl { position: absolute; right: 0; bottom: 0; display: flex; align-items: center; gap: 6px; }
