@@ -97,12 +97,16 @@ async function runAgentTests(world) {
         agent.command('!clearChat');
         await agent.expectOutput(/chat history was cleared/, 15000);
         await world.command(`/clear ${agent.name}`);
+        // brought home in creative: an agent that joined in survival has been falling since, and a teleport does
+        // not take the fall away, so it would die of it on the platform
+        await world.command(`/gamemode creative ${agent.name}`);
+        await world.teleport(...HOME, agent.name);
+        await sleep(500);
         await world.command(`/gamemode ${gamemode} ${agent.name}`);
         await world.command(`/effect give ${agent.name} instant_health 1 10 true`);
         await world.command(`/effect give ${agent.name} saturation 1 10 true`);
         for (const mode of modes) agent.command(`!setMode("${mode}", true)`);
         modes_on = modes;
-        await world.teleport(...HOME, agent.name);
         const home = world.at(...HOME);
         await waitFor(() => {
             const state = agent.state;
@@ -139,6 +143,8 @@ async function runAgentTests(world) {
             }
         }
     } finally {
+        // left in creative, so that it does not fall when the platform goes, or join the next run falling
+        await world.command(`/gamemode creative ${agent.name}`).catch(() => {});
         await session.stop().catch(() => {});
     }
 }

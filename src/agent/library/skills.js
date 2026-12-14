@@ -2292,6 +2292,11 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         try {
             await bot.collectBlock.collect(drops);
         } catch (err) { /* one out of reach: the rest of the request goes on */ }
+        // the plugin gives up at once on a drop it finds no path to, and it finds none to one that is still
+        // falling or that the bot stands right beside. Such a drop is not lost: it is walked to where it lies now
+        if (drops.some(entity => entity.isValid) && !bot.interrupt_code) {
+            try { await pickupNearbyItems(bot); } catch (err) { /* out of reach after all */ }
+        }
         const missing = drops.filter(entity => entity.isValid).length;
         if (missing > 0 && !bot.interrupt_code) {
             lost += missing;
