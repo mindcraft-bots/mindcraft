@@ -6,6 +6,7 @@
 //   node tests/challenges/world/template.js save hills --center sumixam0   (around where a player stands)
 //   node tests/challenges/world/template.js reset forest
 //   node tests/challenges/world/template.js list
+//   node tests/challenges/world/template.js build forest            (a world of worlds.json made again from its seed, on a machine that has no template of it)
 //
 // save makes the terrain around the centre first, so that no run pays for making chunks, then stops the server,
 // copies its world, and starts it again. What the world holds at that moment is in every run from then on.
@@ -25,20 +26,32 @@ const argv = yargs(hideBin(process.argv))
     .command('new', 'Throw the server\'s world away and make a new one. Save what is there first if it is wanted')
     .command('reset <name>', 'Put a template back as the server\'s world')
     .command('list', 'The templates there are')
+    .command('build <name>', 'Make a template of a world in worlds.json from its seed: a new world, its terrain, then save. The server\'s present world is thrown away')
     .option('center', { type: 'string', describe: 'x,z the bots start around, or the name of a player standing there. For save' })
     .option('seed', { type: 'string', default: '', describe: 'The seed of the world new makes. Random if not given' })
     .option('area', { type: 'number', default: 128, describe: 'Side of the square the bots start in, in blocks' })
     .option('dimension', { type: 'string', choices: ['overworld', 'the_nether'], default: 'overworld', describe: 'The dimension the bots are in. For save: --center and --radius are in it' })
     .option('targets', { type: 'string', describe: 'What bots collect in this world by default, like quartz,gravel,debris. Every target if not given. For save' })
     .option('radius', { type: 'number', default: 384, describe: 'Blocks to each side of the centre to make terrain for' })
-    .option('server-dir', { type: 'string', describe: 'The server\'s folder. By default minecraft_servers/world beside this repository' })
+    .option('server-dir', { type: 'string', describe: 'The server\'s folder. By default the server this machine has under the name "world": see "Servers" in the challenges README' })
     .demandCommand(1)
     .strict()
     .parse();
 
 const server = new WorldServer(argv['server-dir']);
 const worlds = existsSync(worlds_file) ? JSON.parse(readFileSync(worlds_file, 'utf8')) : {};
-const command = argv._[0];
+let command = argv._[0];
+
+// build is new and then save, with everything save needs taken from the world's entry in worlds.json
+if (command === 'build') {
+    const world = worlds[argv.name];
+    if (!world?.seed) throw new Error(`worlds.json has no world "${argv.name}" with a seed. It has: ${Object.keys(worlds).join(', ') || 'none'}`);
+    console.log(`A new world from the seed of "${argv.name}"...`);
+    await server.newWorld(world.seed);
+    Object.assign(argv, { center: world.center.join(','), radius: world.generated_radius ?? 384, area: world.area ?? 128, dimension: world.dimension ?? 'overworld',
+        targets: world.targets?.join(',') });
+    command = 'save';
+}
 
 if (command === 'list') {
     for (const name of server.templates()) console.log(name, worlds[name] ? JSON.stringify(worlds[name]) : '(not in worlds.json)');

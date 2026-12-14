@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, rea
 import net from 'net';
 import path from 'path';
 import { Rcon } from './rcon.js';
-import { repo_root } from './solution.js';
+import { serverNamed, serverJar, javaPath, SETUP_HINT } from './servers.js';
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -41,15 +41,19 @@ function portOpen(host, port) {
 
 export class WorldServer {
     /**
-     * @param {string} dir - the server's folder. By default the "world" server beside the other test servers.
+     * @param {string} dir - the server's folder. By default the server this machine has under the name "world"
+     *   (config.local.json, see lib/servers.js).
      * @param {number} instance - 0 is that server itself. 1, 2, ... are copies of it that run beside it, each on
      *   its own ports, so that several worlds can run at once. A copy is made the first time it is asked for, in
      *   the server's "instances" folder, and takes its worlds from the same templates.
      */
     constructor(dir, instance = 0) {
-        this.base_dir = path.resolve(dir ?? path.join(repo_root, '..', 'minecraft_servers', 'world'));
+        dir = dir ?? serverNamed('world')?.dir;
+        if (!dir) throw new Error(`This machine has no server named "world", and no --server-dir was given. ${SETUP_HINT}`);
+        this.base_dir = path.resolve(dir);
         if (!existsSync(path.join(this.base_dir, 'server.properties')))
-            throw new Error(`No Minecraft server at ${this.base_dir}. Give its folder with --server-dir.`);
+            throw new Error(`No Minecraft server at ${this.base_dir}. ${SETUP_HINT}`);
+        this.jar = serverJar(this.base_dir);
         this.instance = instance;
         this.dir = instance ? path.join(this.base_dir, 'instances', String(instance)) : this.base_dir;
         if (instance) this.clone();
@@ -61,9 +65,7 @@ export class WorldServer {
         this.level = props['level-name'] || 'world';
         this.world_dir = path.join(this.dir, this.level);
         this.templates_dir = path.join(this.base_dir, 'templates'); // one set of templates for every instance
-        // the test servers run on the Java the main server brings with it
-        const own_java = path.join(this.base_dir, '..', 'sandbox', 'java', 'bin', process.platform === 'win32' ? 'java.exe' : 'java');
-        this.java = existsSync(own_java) ? own_java : 'java';
+        this.java = javaPath();
     }
 
     /**
@@ -72,7 +74,7 @@ export class WorldServer {
      * server's jar has changed since.
      */
     clone() {
-        const jar = path.join(this.base_dir, 'paper.jar'), mine = path.join(this.dir, 'paper.jar');
+        const jar = path.join(this.base_dir, this.jar), mine = path.join(this.dir, this.jar);
         if (existsSync(mine) && (!existsSync(jar) || statSync(mine).size === statSync(jar).size)) return;
         const base = properties(this.base_dir);
         const skip = new Set([base['level-name'] || 'world', 'templates', 'instances', 'logs', 'usercache.json', 'console.log', 'server_run.log', '.console_history']);
@@ -115,10 +117,13 @@ export class WorldServer {
     /** Starts the server in a window of its own, and resolves when it takes commands. */
     async start() {
         if (await this.running()) return;
-        const child = spawn(this.java, ['-Xms2G', '-Xmx8G', '-jar', 'paper.jar', '--nogui'], { cwd: this.dir, detached: true, stdio: 'ignore' });
+        const child = spawn(this.java, ['-Xms2G', '-Xmx8G', '-jar', this.jar, '--nogui'], { cwd: this.dir, detached: true, stdio: 'ignore', windowsHide: true });
+        let failed = null;
+        child.once('error', (err) => { failed = err; });
         child.unref();
         for (let i = 0; i < 240; i++) {
             await sleep(500);
+            if (failed) throw new Error(`Could not start Java (${failed.message}). Give its path as "java" in tests/challenges/config.local.json.`);
             if (!await this.running()) continue;
             try {
                 const rcon = await this.rcon();

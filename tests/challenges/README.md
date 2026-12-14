@@ -28,6 +28,30 @@ node tests/challenges/world/run.js --solutions base,my_idea --bots logs=7,sand=7
 
 `evaluate.js` does not run the world suite. It has a score of its own.
 
+## For agents working on solutions
+
+Read these before changing anything, in this order:
+
+1. [AGENTS.md](AGENTS.md): the human's instructions, and theirs alone. Never edit it.
+2. This file, for the tools: "Servers", "Solutions" and its rules, "How many bots at once".
+3. [NOTES.md](NOTES.md): what earlier agents learned, what was tried and failed, and what is open. Add to it.
+4. The README of whatever you run: a course suite, [the lab](courses/lab/README.md) before writing a course,
+   [the world suite](world/README.md).
+
+What each suite is for, when working on a problem:
+
+- **The world suite is the measure that is trusted most**, because it is hard to fit a solution to. A full run
+  takes about 13 minutes a solution and fills the machine, so the agent in charge of a round runs those. Anyone
+  may run small ones (a few bots, a few minutes), never a full one while others are running.
+- **The courses** say why a bot failed. `evaluate.js` scores pathfinder and combat.
+- **The arena** is not in the evaluation. Use it to work on fighting on modes alone, on seed `dev` only.
+- **The lab** is where a problem gets a course of its own: write a small course that shows that one problem
+  every time, fix it there, and leave the course for the next agent. Its courses never count toward a score,
+  and you write only in `courses/lab/experimental/`. Before handing in a solution, run the saved ones
+  (`--suite lab --tags saved`) and say which your change made worse.
+
+One run is one sample, on every suite: do not call a change better from one run, or read much into one death.
+
 ## Where things are
 
 ```
@@ -48,10 +72,61 @@ In `lib/`, the files that begin with `world_` belong to the world suite, `soluti
 by everything, and the rest belong to the courses: `suite.js` loads them, `cell.js` builds them, `job.js` and
 `match.js` run an agent through them, `report.js` sums up, and `parts.js` is what courses are built from.
 
+## Servers
+
+Everything here runs on a dedicated Minecraft server with RCON on: the runners build courses, reset worlds and
+count results through the server's console. A world opened to LAN has no RCON and will not do (the in-world
+tests in `tests/agent` are the ones that run on a LAN world). Nothing about where a server is kept is assumed:
+this machine's servers are named in `config.local.json`, which is not in git, and `server.js` writes it.
+
+From a fresh clone, with a [Paper](https://papermc.io/downloads/paper) jar downloaded for a Minecraft version
+the bots support, and Java on the PATH:
+
+```
+node tests/challenges/server.js new courses <folder> --jar <paper.jar> --flat --eula               the courses
+node tests/challenges/server.js new world <folder> --jar <paper.jar> --port 25569 --eula           the world suite
+node tests/challenges/world/template.js build forest                                               its worlds, made from their seeds
+node tests/challenges/world/template.js build nether
+node tests/challenges/server.js list
+```
+
+- `new` makes the folder, copies the jar in as `server.jar` and writes a `server.properties` for bots: RCON on,
+  offline mode, flight allowed, listening on 127.0.0.1 only. `--eula` says you agree to the
+  [Minecraft EULA](https://aka.ms/MinecraftEULA); without it the server will not start. Keep the folders
+  outside the repository.
+- `add <name> <folder>` names a server you already have. It needs `enable-rcon=true`, a `rcon.port` and a
+  `rcon.password` in its `server.properties`; ports and password are read from there, never typed again.
+- `java <path>` sets the Java servers are started with, when it is not the one on the PATH.
+- `start <name>`, `stop <name>`, `list`, `forget <name>`. The runners start the server they need by
+  themselves, with no window, and leave it running.
+
+The names the runners look for:
+
+| name | used by |
+| --- | --- |
+| `courses` | `run.js` and `evaluate.js`, for every suite that has no server of its own |
+| a suite's name, like `combat` | that suite, in place of `courses`. Only worth having to run two suites at the same time |
+| `world` | the world suite. Its `templates` folder holds the saved worlds, and copies of it are made in its `instances` folder |
+
+`run.js --server <name>` picks another, and `--port` with `--rcon-port` (and `--host`, `--rcon-password`) gives
+a server by its address instead, for one that is not on this machine.
+
+Things to know before running on a server:
+
+- **A run changes the server and does not put it back**: difficulty, time, weather and a dozen game rules.
+  Do not run on a world you play in.
+- A course run builds high in the air (y 230 around 4000, 4000, `--at` and `--y`) and removes what it built.
+  The world suite **replaces the server's whole world** at every run.
+- Two suites must not run on one server at the same time: each sets the difficulty it needs.
+- Paper is what everything here has been run on. Game rules are read and set by both their new and old names.
+  Other server software is untried.
+- On Paper, phantoms attack only players who have not slept, so the phantoms of the arena's lineups do nothing
+  until `phantoms-only-attack-insomniacs` is set to `false` in the server's `config/paper-world-defaults.yml`
+  (the file is there after the server's first start).
+
 ## Quick start
 
-A Paper server must be running with RCON on. The defaults are the Paper test server: port 25566, RCON 25576,
-password `testpass`. From the repository root:
+With a `courses` server named (above), from the repository root:
 
 ```
 node tests/challenges/courses/run.js                                  # the repository's own code, all pathfinder courses
@@ -70,15 +145,15 @@ node tests/challenges/courses/evaluate.js --solutions base,my_idea    # every su
 table: a solution's score is the mean of its scores on the suites, each suite counting the same however many
 courses it has. Results go to `results/<name>/`, with a folder for each suite inside.
 
-Suites set the difficulty and game rules they need, so each has its own server and they never share one at the
-same time: pathfinder on the Paper test server (25566, RCON 25576) and combat on the second one (25568, RCON
-25578). `--server combat=25566,25576` names another. `--repeats` is for every suite but combat, which gets 10
+Suites set the difficulty and game rules they need, so they never share a server at the same time. One after
+another, as here, the `courses` server does for all of them; a suite with a server under its own name runs
+there (see "Servers"). `--server combat=25566,25576` gives a suite a server by its address. `--repeats` is for every suite but combat, which gets 10
 runs of each course since it has only three and counts for half the score: `--repeats-for combat=5` changes
 that, for any suite. Options: `--solutions` `--suites` `--repeats 3` `--repeats-for combat=10` `--bots`
 `--slot` `--name`, and `--report --name <folder>` to write the table again from runs that are already there.
 
 Options of `run.js`: `--suite pathfinder` `--solutions a,b` `--courses a,b` `--tags a,b` `--repeats 2` `--bots 40` `--agents 4` (per solution)
-`--set main|heldout|all` `--port` `--rcon-port` `--rcon-password` `--at x,z` `--y 230` `--name results_folder` `--slot 0` `--goal x,y,z`.
+`--set main|heldout|all` `--server name` (or `--host` `--port` `--rcon-port` `--rcon-password`) `--at x,z` `--y 230` `--name results_folder` `--slot 0` `--goal x,y,z`.
 
 Also: `--difficulty peaceful|easy|normal|hard` and `--time noon|midnight|<ticks>` in place of what the suite
 asks for, `--human <player>` and `--no-night-vision` (all three below).
@@ -108,7 +183,7 @@ at all. `--no-night-vision` leaves it off.
 ## Running the courses as a person
 
 ```
-node tests/challenges/courses/run.js --human Steve --courses doors,parkour --repeats 1
+node tests/challenges/courses/run.js --human Steve --courses door_gauntlet,parkour --repeats 1
 node tests/challenges/courses/run.js --human Steve --solutions base,my_idea     # beside agents, each in a cell of their own
 ```
 

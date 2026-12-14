@@ -73,4 +73,4 @@ A kit is one of three strengths, and the lineup's size goes with it: a stone swo
 ## Not in the evaluation yet
 
 `evaluate.js` does not score this suite (`evaluated: false` in its settings): it has no server of its own
-there. It runs on any course server, by default the test server on port 25566.
+there. It runs on any course server, by default the one named `courses`.

@@ -10,12 +10,12 @@
 //   node tests/challenges/courses/evaluate.js --name results_folder --report      # write the table again from finished runs
 //
 // The suites run one after another, each as an ordinary run.js run, with all the solutions side by side so they
-// share the server's load. Each suite has its own server, since suites set the difficulty and game rules they
-// need and would undo each other's on one server. The defaults are the two Paper test servers:
+// share the server's load. A suite sets the difficulty and game rules it needs, so two suites never run on one
+// server at the same time; one after another, as here, one server does for all of them.
 //
-//   pathfinder   port 25566, RCON 25576        combat   port 25568, RCON 25578
-//
-// Another server for a suite: --server combat=25566,25576. The RCON password is --rcon-password for all of them.
+// A suite runs on the server this machine has under the suite's name, or else under "courses" (config.local.json:
+// see "Servers" in the challenges README), and that server is started if it is down. Another server for a suite,
+// by its address: --server combat=25566,25576, with --rcon-password for all that are given so.
 //
 // Results go to results/<name>/: summary.md and combined.json for the whole evaluation, and a folder for each
 // suite with what run.js writes.
@@ -32,6 +32,7 @@ import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
 import { challenge_root, readOrigin, solutionDir } from '../lib/solution.js';
 import { suiteNames, loadSuite } from '../lib/suite.js';
+import { serverNamed, startServer, SETUP_HINT } from '../lib/servers.js';
 
 const argv = yargs(hideBin(process.argv))
     .option('solutions', { type: 'string', describe: 'Solutions to score, by folder name in solutions/. "base" is the repository itself, and the default unless --human is given' })
@@ -43,13 +44,14 @@ const argv = yargs(hideBin(process.argv))
     .option('bots', { type: 'number', describe: 'The most bots at once. Defaults to max_bots in config.json' })
     .option('server', { type: 'array', string: true, default: [], describe: 'A suite\'s server, as suite=port,rcon_port' })
     .option('host', { type: 'string', default: '127.0.0.1' })
-    .option('rcon-password', { type: 'string', default: 'testpass' })
+    .option('rcon-password', { type: 'string', default: 'testpass', describe: 'For the servers given by address with --server' })
     .option('slot', { type: 'number', default: 0, describe: 'As for run.js: its own slot for each evaluation that runs at the same time on the same servers' })
     .option('name', { type: 'string', describe: 'Name for the results folder, instead of the time' })
     .option('report', { type: 'boolean', default: false, describe: 'Run nothing: write the table again from the results in --name' })
     .parse();
 
-const SERVERS = { pathfinder: [25566, 25576], combat: [25568, 25578] };
+const SERVERS = {};  // suite -> [port, rcon port]
+const NAMED = {};    // suite -> the server this machine has for it by name, when it was not given by address
 for (const entry of argv.server) {
     const [suite, ports] = entry.split('=');
     SERVERS[suite] = (ports ?? '').split(',').map(Number);
@@ -74,7 +76,12 @@ const solutions = list(argv.solutions ?? (argv.human ? '' : 'base'));
 const name = argv.name ?? 'eval-' + new Date().toISOString().replace(/[:T]/g, '-').substring(0, 19);
 const out_dir = path.join(challenge_root, 'results', name);
 if (argv.report && !argv.name) throw new Error('--report needs --name, the results folder to read');
-for (const suite of suites) if (!SERVERS[suite]) throw new Error(`No server is set for the suite "${suite}". Give one with --server ${suite}=port,rcon_port`);
+for (const suite of suites) {
+    if (SERVERS[suite]) continue;
+    NAMED[suite] = serverNamed(suite) ?? serverNamed('courses');
+    // with no server by name, the addresses the test servers had before servers had names
+    SERVERS[suite] = NAMED[suite] ? [NAMED[suite].port, NAMED[suite].rcon_port] : { combat: [25568, 25578] }[suite] ?? [25566, 25576];
+}
 
 const listening = (port) => new Promise(resolve => {
     const socket = net.connect({ host: argv.host, port, timeout: 2000 });
@@ -107,8 +114,9 @@ if (!argv.report) {
     writeFileSync(path.join(out_dir, 'unit.json'), JSON.stringify(unit, null, 1));
     // every server is checked before anything runs, so a long evaluation does not stop half way for a missing one
     for (const suite of suites) {
+        if (NAMED[suite] && await startServer(NAMED[suite])) console.log(`Started the "${NAMED[suite].name}" server in ${NAMED[suite].dir}.`);
         for (const [what, port] of [['Minecraft', SERVERS[suite][0]], ['RCON', SERVERS[suite][1]]])
-            if (!await listening(port)) throw new Error(`The ${suite} suite's server is not answering on ${what} port ${port}. Start it, or name another with --server ${suite}=port,rcon_port`);
+            if (!await listening(port)) throw new Error(`The ${suite} suite's server is not answering on ${what} port ${port}. Start it, or name another with --server ${suite}=port,rcon_port. ${SETUP_HINT}`);
     }
     mkdirSync(out_dir, { recursive: true });
     const run_js = path.join(path.dirname(fileURLToPath(import.meta.url)), 'run.js');
@@ -116,7 +124,7 @@ if (!argv.report) {
         console.log(`\n===== ${suite} =====`);
         const args = [run_js, '--suite', suite, ...(solutions.length ? ['--solutions', solutions.join(',')] : []), ...(argv.human ? ['--human', argv.human] : []),
             ...(argv.difficulty ? ['--difficulty', argv.difficulty] : []), '--repeats', String(repeatsOf(suite)), '--name', `${name}/${suite}`,
-            '--host', argv.host, '--port', String(SERVERS[suite][0]), '--rcon-port', String(SERVERS[suite][1]), '--rcon-password', argv['rcon-password'], '--slot', String(argv.slot)];
+            '--host', NAMED[suite]?.host ?? argv.host, '--port', String(SERVERS[suite][0]), '--rcon-port', String(SERVERS[suite][1]), '--rcon-password', NAMED[suite]?.rcon_password ?? argv['rcon-password'], '--slot', String(argv.slot)];
         if (argv.bots) args.push('--bots', String(argv.bots));
         const run = spawnSync(process.execPath, args, { stdio: 'inherit' });
         if (run.status !== 0) console.log(`The ${suite} run ended with code ${run.status}. Its results so far are still counted.`);

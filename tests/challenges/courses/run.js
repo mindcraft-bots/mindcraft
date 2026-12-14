@@ -17,6 +17,7 @@ import { runJob, setupScoreboard, park } from '../lib/job.js';
 import { runMatch, matchesOf, agentsPerSolution } from '../lib/match.js';
 import { loadSuite, getCourses } from '../lib/suite.js';
 import { summarize } from '../lib/report.js';
+import { serverNamed, serverNames, startServer, SETUP_HINT } from '../lib/servers.js';
 
 const list = (value) => value ? String(value).split(',').map(s => s.trim()).filter(Boolean) : [];
 const argv = yargs(hideBin(process.argv))
@@ -34,10 +35,11 @@ const argv = yargs(hideBin(process.argv))
     .option('repeats', { type: 'number', default: 2, describe: 'Runs of each course per solution' })
     .option('bots', { type: 'number', describe: 'The most bots to run at once, over all solutions. Defaults to max_bots in config.json' })
     .option('agents', { type: 'number', describe: 'Agents per solution. Defaults to an even share of --bots, and is cut back to fit under it' })
-    .option('host', { type: 'string', default: '127.0.0.1' })
-    .option('port', { type: 'number', default: 25566, describe: 'The Minecraft server' })
-    .option('rcon-port', { type: 'number', default: 25576 })
-    .option('rcon-password', { type: 'string', default: 'testpass' })
+    .option('server', { type: 'string', describe: 'The server to run on, by the name this machine has it under (config.local.json). The suite\'s name if there is one by it, or "courses". It is started if it is not running' })
+    .option('host', { type: 'string', describe: 'With --port and --rcon-port: a server by its address, in place of one by name' })
+    .option('port', { type: 'number', describe: 'The Minecraft server\'s port. 25566 when this machine has no server by name' })
+    .option('rcon-port', { type: 'number', describe: '25576 when this machine has no server by name' })
+    .option('rcon-password', { type: 'string', describe: '"testpass" when this machine has no server by name' })
     .option('at', { type: 'string', default: '4000,4000', describe: 'x,z of the first cell. Cells are built in the air from here' })
     .option('y', { type: 'number', default: 230, describe: 'Height the cells are built at. Keep them more than 64 blocks above the ground' })
     .option('slot', { type: 'number', default: 0, describe: 'Give each run.js that runs at the same time its own slot (0, 1, 2, ...), so their cells, ports and agent names stay apart' })
@@ -57,8 +59,21 @@ const GAMERULES = [
     ['mob_griefing', 'mobGriefing', true], ['spawn_phantoms', 'doInsomnia', false], ['spawn_wandering_traders', 'doTraderSpawning', false], ['spawn_patrols', 'doPatrolSpawning', false],
 ];
 
+// The server: one given by its address, or one this machine has by name, which is started when it is down.
+// With neither it is the address the test servers had before servers had names
+const by_address = argv.port !== undefined || argv['rcon-port'] !== undefined;
+const server = by_address ? null : serverNamed(argv.server ?? (serverNames().includes(argv.suite) ? argv.suite : 'courses'));
+if (argv.server && !server) {
+    console.error(by_address ? '--server is a server by name: leave out --port and --rcon-port with it.' : `This machine has no server named "${argv.server}". It has: ${serverNames().join(', ') || 'none'}. ${SETUP_HINT}`);
+    process.exit(1);
+}
+argv.host = argv.host ?? server?.host ?? '127.0.0.1';
+argv.port = argv.port ?? server?.port ?? 25566;
+argv['rcon-port'] = argv['rcon-port'] ?? server?.rcon_port ?? 25576;
+argv['rcon-password'] = argv['rcon-password'] ?? server?.rcon_password ?? 'testpass';
+
 // with a human and no solutions named, the human runs alone
-const solution_names = list(argv.solutions ?? (argv.human ? '' : 'base'));
+const solution_names =list(argv.solutions ?? (argv.human ? '' : 'base'));
 // the held-out courses are only loaded when asked for
 const suite = await loadSuite(argv.suite, argv.set, { seed: argv.seed, lineups: argv.lineups });
 const courses = getCourses(list(argv.courses), list(argv.tags), suite.courses);
@@ -161,8 +176,10 @@ process.on('SIGINT', async () => {
     process.exit(1);
 });
 
+// started only now, when everything asked for has been found to exist
+if (server && await startServer(server)) console.log(`Started the "${server.name}" server in ${server.dir}.`);
 const admin = await newRcon().catch((err) => {
-    console.error(`Could not reach RCON at ${argv.host}:${argv['rcon-port']} (${err.message}). Is the server running with RCON on?`);
+    console.error(`Could not reach RCON at ${argv.host}:${argv['rcon-port']} (${err.message}). Is the server running with RCON on? ${server ? '' : SETUP_HINT}`);
     process.exit(1);
 });
 for (const [name, old_name, value] of GAMERULES) {

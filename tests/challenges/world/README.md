@@ -43,9 +43,18 @@ deaths and a good deal per bot, so use `--repeats 2` or more before calling one 
 of every solution gets a world to itself, put back as its template has it before the run begins. Many bots of
 one solution in the world at once is the point.
 
-A run needs the `world` server: `minecraft_servers/world` beside this repository (port 25569), or another
-folder given with `--server-dir`. The runner stops and starts it by itself, so **anyone on it is disconnected at
-every reset**, and anything built there since the template was saved is lost.
+A run needs the server this machine has under the name `world`, with the world's template in its `templates`
+folder: "Servers" in [the challenges README](../README.md) makes both from a fresh clone. `--server-dir` gives
+another server's folder for one run. The runner stops and starts the server by itself, so **anyone on it is
+disconnected at every reset**, and anything built there since the template was saved is lost.
+
+Rules for whoever works on solutions:
+
+- Do not special-case a world, its seed, its start points or coordinates in it. Other seeds are kept unseen.
+- The driver that gives the bots their commands is part of the harness and the same for every solution. Do not
+  change it to suit a solution.
+- A full run fills the machine. While others are running, run small ones only: a few bots for a few minutes
+  (`--bots quartz=3 --minutes 3`).
 
 ## The nether world
 
@@ -77,8 +86,10 @@ set up for it:
 
 - The first world is the server itself. The others are **copies the runner makes** the first time they are
   needed, in the server's `instances` folder (`instances/1`, `instances/2`, ...), about 260 MB each.
-- A copy has the server's settings and its ports plus its number (25570 and RCON 25580 for copy 1, and so on).
-  It is made again by itself when the server's jar has changed.
+- A copy has the server's settings and its ports plus its number (a server on 25569 with RCON on 25579 has
+  copy 1 on 25570 and 25580, and so on). It is made again by itself when the server's jar has changed.
+  **Those ports must be free**: if another server of yours is on one of them, start the copies further up
+  with `--instance 2`.
 - Every copy takes its world from the server's one `templates` folder, so a template saved once is there for
   all of them.
 - A copy is started for a run and stopped after it. The server itself is left running.
@@ -182,6 +193,10 @@ node tests/challenges/world/run.js --world hills
 - `--center` is `x,z` or the name of a player standing there. With a negative number write `--center=-19,-93`.
 - `--area` is the side of the square the bots start in (128).
 - `template.js reset <name>` puts a template back by hand, and `template.js list` shows them.
+- `template.js build <name>` makes the template of a world that is in `worlds.json` on a machine that does not
+  have it: a new world from the entry's seed, its terrain made, then saved. Templates are big and not in git,
+  so this is how a fresh clone gets `forest` and `nether`. It gives the same terrain on the same Minecraft
+  version; anything that was built by hand in the original is not there.
 - A world with no good start in its area (all water) fails at the start of a run, not during it.
 
 To keep a world unseen for a held-out check, save it and do not run solutions in it while they are developed.
