@@ -77,6 +77,11 @@ export function getAgentProcess(agentName) {
     return agent_processes[agentName];
 }
 
+/** What the agent is prompted with at its next restart, once, in place of the word that it was restarted. */
+export function setRestartMessage(agentName, message) {
+    if (agent_processes[agentName]) agent_processes[agentName].restart_message = message || null;
+}
+
 export function startAgent(agentName) {
     if (agent_processes[agentName]) {
         agent_processes[agentName].forceRestart();

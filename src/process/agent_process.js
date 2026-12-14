@@ -11,6 +11,13 @@ export class AgentProcess {
         this.port = port;
     }
 
+    /** What a restart prompts the agent with: what was set for the next one (restart_message), once, or that it was restarted. */
+    takeRestartMessage() {
+        const message = this.restart_message || 'Agent process restarted.';
+        this.restart_message = null;
+        return message;
+    }
+
     start(load_memory=false, init_message=null, note=null) {
         this.running = true;
 
@@ -51,7 +58,7 @@ export class AgentProcess {
                     return;
                 }
                 console.log('Restarting agent...');
-                this.start(true, 'Agent process restarted.');
+                this.start(true, this.takeRestartMessage());
                 last_restart = Date.now();
             }
         });
@@ -89,11 +96,11 @@ export class AgentProcess {
             this.process.once('exit', () => {
                  clearTimeout(restartTimeout);
                  console.log(`Stopped hanging agent ${this.name}. Now restarting.`);
-                 this.start(true, 'Agent process restarted.');
+                 this.start(true, this.takeRestartMessage());
             });
             this.stop(); // sends SIGINT
         } else {
-             this.start(true, 'Agent process restarted.');
+             this.start(true, this.takeRestartMessage());
         }
     }
 }

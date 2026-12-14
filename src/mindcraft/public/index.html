@@ -467,7 +467,13 @@
             cursor: help;
         }
         .setting input[type="text"], .setting input[type="number"], .setting select { flex: 1 1 50%; padding: 4px 7px; min-width: 0; }
-        .create-main { max-width: 460px; }
+        .setting .target-field { flex: 1 1 auto; display: flex; gap: 4px; min-width: 0; }
+        .setting:has(.target-field) label { flex: 0 0 auto; } /* two controls: the label keeps only its own width */
+        .setting .target-field select { flex: 0 0 auto; }
+        .setting .target-field input[type="text"] { flex: 1 1 auto; }
+        .create-main > input, .create-main > select, .create-main > .inline:not(:has(.code-note)) { max-width: 372px; } /* the fields keep their width; the note beside Enable Coding has the dialog's */
+        .code-note { color: var(--amber); font-size: 12px; cursor: help; flex: 1 1 0; min-width: 0; line-height: 1.35; }
+        .code-note.remote { color: var(--red); }
         .create-main .inline input[type="text"] { flex: 1 1 auto; min-width: 0; }
         .create-main .inline .port { flex: 0 0 90px; width: 90px; }
         details.advanced { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
@@ -497,6 +503,7 @@
         }
         textarea:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
         .pane-note { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
+        .pane-note:empty { display: none; }
         select {
             font: inherit;
             background: var(--bg);
@@ -661,29 +668,7 @@
             <button class="quiet" onclick="createDialog.close()">Close</button>
         </div>
         <div class="dialog-body">
-            <div class="form-rows create-main">
-                <label for="new-name">Name</label>
-                <input type="text" id="new-name" maxlength="16" spellcheck="false" autocomplete="off" title="The agent's name in game">
-                <label for="new-model">Model</label>
-                <input type="text" id="new-model" spellcheck="false" autocomplete="off" title='The chat model: a name like "claude-code/opus", or an object like {"api": "openai", "model": "gpt-5"}'>
-                <label for="create-host">Server</label>
-                <span class="inline"><input type="text" id="create-host" spellcheck="false" autocomplete="off" title="The Minecraft server's address">
-                    <input type="number" id="create-port" class="port" title="The Minecraft server's port. -1 to find it"></span>
-                <label for="create-base_profile">Base profile</label>
-                <select id="create-base_profile" title="The prompts and behaviors the agent starts from: a default, or a copy of a bot's prompts and settings"></select>
-                <label for="create-init_message" title="Said to the agent once it is in the game, so it starts on its own. Empty: it waits to be spoken to">First message</label>
-                <input type="text" id="create-init_message" spellcheck="false" autocomplete="off" placeholder="None: it waits to be spoken to" title="Said to the agent once it is in the game, so it starts on its own. Empty: it waits to be spoken to">
-                <label for="create-allow_vision" title="The model can look at pictures of what the bot sees">Vision</label>
-                <span class="inline"><span class="switch"><input type="checkbox" id="create-allow_vision"><span></span></span></span>
-                <label for="create-allow_insecure_coding" title="The model can write code and run it on this computer (newAction). Sandboxed, but not without risk">Write code</label>
-                <span class="inline"><span class="switch"><input type="checkbox" id="create-allow_insecure_coding"><span></span></span></span>
-            </div>
-            <details class="advanced" id="createAdvanced">
-                <summary>Advanced</summary>
-                <div class="settings-form" id="createForm"></div>
-                <div class="settings-form" id="createProfileFields"></div>
-                <div class="prompts" id="createPrompts"></div>
-            </details>
+            <div id="createFields"></div>
             <input type="file" id="profileFileInput" accept=".json,application/json" hidden>
         </div>
         <div class="dialog-foot">
@@ -696,24 +681,15 @@
     <dialog id="settingsDialog">
         <div class="dialog-head">
             <h2 id="settingsTitle">Settings</h2>
-            <div class="tabs" role="tablist">
-                <button class="quiet" role="tab" id="tabSettings" aria-selected="true" onclick="showSettingsTab('settings')">Settings</button>
-                <button class="quiet" role="tab" id="tabProfile" aria-selected="false" onclick="showSettingsTab('profile')">Profile</button>
-            </div>
             <button class="quiet" onclick="settingsDialog.close()">Close</button>
         </div>
         <div class="dialog-body">
-            <div class="tab-pane" id="paneSettings">
-                <div class="settings-form" id="agentSettingsForm"></div>
-            </div>
-            <div class="tab-pane" id="paneProfile" hidden>
-                <p class="pane-note" id="profileNote"></p>
-                <div class="settings-form" id="profileFields"></div>
-                <div class="prompts" id="profilePrompts"></div>
-            </div>
+            <div id="settingsFields"></div>
         </div>
         <div class="dialog-foot">
+            <button id="saveProfileBtn" style="margin-right: auto" title="Download file with agent's name, model, and prompts">Save profile</button>
             <button id="discardSettingsBtn">Discard changes</button>
+            <button id="applyOnlyBtn" disabled hidden title="Keep the changes for when it is next connected">Apply</button>
             <button class="primary" id="applySettingsBtn" disabled>Apply and restart</button>
         </div>
     </dialog>
@@ -757,7 +733,9 @@
             brainCanvas.style.height = brainCanvas.height / dpr + 'px';
         }
         let brainRun = 0;
-        function playBrain() {
+        let brainShown = new Set(); // the blocks drawn in the last frame, as "x,y"
+        // collapse: the brain there is shrinks first, whole, as if zoomed out from, down to the one block it grows from
+        function playBrain(collapse = false) {
             sizeBrain(); // again on each play, in case the page zoom changed
             const run = ++brainRun;
             const blocks = [];
@@ -772,27 +750,70 @@
             // land one at a time and the rate keeps climbing until the outer shell fills in a rush
             const spread = 1800, pop = 180;
             blocks.forEach((b, i) => b.delay = spread * Math.sqrt(i / (blocks.length - 1)));
+            // the whole brain is drawn smaller and smaller about the seed block, until it is the size of one block,
+            // and the seed block fades in over it at the end, so that one turns into the other
+            const shrink = collapse && !reduce && brainShown.size > 1 ? 380 : 0;
+            const was_shown = brainShown;
+            blocks.forEach((b, i) => {
+                b.seed = shrink > 0 && i === 0;
+                b.was = was_shown.has(b.x + ',' + b.y);
+            });
+            const seed = blocks[0];
+            const grow_from = shrink;
+            // the brain as it is, as one picture: blocks drawn one by one at a scale leave seams the page shows through
+            let picture = null;
+            if (shrink > 0) {
+                picture = document.createElement('canvas');
+                picture.width = brainCanvas.width;
+                picture.height = brainCanvas.height;
+                const pen = picture.getContext('2d');
+                for (const b of blocks) {
+                    if (!b.was) continue;
+                    pen.fillStyle = BRAIN_COLORS[b.c];
+                    pen.fillRect(b.x * BRAIN_SCALE, b.y * BRAIN_SCALE, BRAIN_SCALE, BRAIN_SCALE);
+                }
+            }
             const start = performance.now();
+            const draw = (b, size) => {
+                const off = (BRAIN_SCALE - size) / 2;
+                brainCtx.fillStyle = BRAIN_COLORS[b.c];
+                brainCtx.fillRect(b.x * BRAIN_SCALE + off, b.y * BRAIN_SCALE + off, size, size);
+            };
             const frame = (now) => {
                 if (run !== brainRun) return;
                 brainCtx.clearRect(0, 0, brainCanvas.width, brainCanvas.height);
+                const shown = new Set();
+                const elapsed = now - start;
                 let done = true;
+                if (picture && elapsed < grow_from) { // (the first frame's time can be a moment before `start`)
+                    const t = Math.max(0, elapsed / shrink);
+                    const eased = t * t * (3 - 2 * t);
+                    const scale = 1 + (1 / BRAIN[0].length - 1) * eased; // down to one block wide
+                    const px = (seed.x + 0.5) * BRAIN_SCALE, py = (seed.y + 0.5) * BRAIN_SCALE;
+                    brainCtx.imageSmoothingEnabled = false; // crisp: smoothed, the blocks softened and seemed to move the moment it began
+                    brainCtx.drawImage(picture, px - px * scale, py - py * scale, picture.width * scale, picture.height * scale);
+                    brainCtx.globalAlpha = Math.max(0, (t - 0.6) / 0.4);
+                    draw(seed, BRAIN_SCALE);
+                    brainCtx.globalAlpha = 1;
+                    brainShown = new Set(blocks.filter(b => b.was).map(b => b.x + ',' + b.y)); // still the whole of it, if it is clicked again now
+                    requestAnimationFrame(frame);
+                    return;
+                }
                 for (const b of blocks) {
-                    const t = reduce ? 1 : (now - start - b.delay) / pop;
+                    const t = reduce || b.seed ? 1 : (elapsed - grow_from - b.delay) / pop;
                     if (t <= 0) { done = false; continue; }
                     if (t < 1) done = false;
                     // grows past full size and settles back, like a block being placed
                     const k = Math.min(t, 1);
-                    const size = k < 1 ? BRAIN_SCALE * (1 + 0.5 * Math.sin(k * Math.PI)) * Math.min(1, k * 1.6) : BRAIN_SCALE;
-                    const off = (BRAIN_SCALE - size) / 2;
-                    brainCtx.fillStyle = BRAIN_COLORS[b.c];
-                    brainCtx.fillRect(b.x * BRAIN_SCALE + off, b.y * BRAIN_SCALE + off, size, size);
+                    draw(b, k < 1 ? BRAIN_SCALE * (1 + 0.5 * Math.sin(k * Math.PI)) * Math.min(1, k * 1.6) : BRAIN_SCALE);
+                    shown.add(b.x + ',' + b.y);
                 }
+                brainShown = shown;
                 if (!done) requestAnimationFrame(frame);
             };
             requestAnimationFrame(frame);
         }
-        document.getElementById('brand').addEventListener('click', playBrain);
+        document.getElementById('brand').addEventListener('click', () => playBrain(true));
         playBrain();
 
         // ---- state ----
@@ -1398,6 +1419,14 @@
         // a param's value as a person would say it: a target is the thing it names, zombie, entity 4312 or
         // (1, 64, -3), and items and their counts are "5 oak_log, 32 cobblestone"
         const TARGET_FIELDS = ['entity_type', 'entity_id', 'player', 'block_loc', 'block_type'];
+        // how a command form names each kind of target, and what its value looks like
+        const TARGET_KINDS = {
+            player: { label: 'player', hint: 'name' },
+            entity_type: { label: 'entity type', hint: 'zombie' },
+            entity_id: { label: 'entity id', hint: '4312' },
+            block_type: { label: 'block type', hint: 'chest' },
+            block_loc: { label: 'block at', hint: 'x, y, z' },
+        };
         function readableValue(v) {
             if (typeof v === 'string') return v;
             if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
@@ -1796,10 +1825,19 @@
                 if (p.type === 'float') attrs.push('step="any"');
                 if (p.domain && type === 'number') attrs.push(`min="${p.domain[0]}"`, `max="${p.domain[1]}"`);
                 if (type !== 'checkbox' && !p.optional) attrs.push('required');
-                // a target is typed as its one field and the value: "entity_type: zombie", "block_loc: 1, 64, -3"
-                const TARGET_HINTS = { entity_type: 'entity_type: zombie', entity_id: 'entity_id: 123', player: 'player: name', block_type: 'block_type: chest', block_loc: 'block_loc: x, y, z' };
-                const hint = p.type === 'Target' ? (p.accepts ?? []).map(f => TARGET_HINTS[f]).slice(0, 2).join('  or  ') : p.type === 'ItemCounts' ? 'oak_log 5, cobblestone 32' : p.type;
-                if (type !== 'checkbox') attrs.push(`placeholder="${esc(p.optional ? `optional${p.default !== undefined ? `, ${p.default}` : p.type === 'Target' ? ', ' + hint : ''}` : hint)}"`);
+                if (p.type === 'Target' && p.accepts?.length) {
+                    // a target is one kind of thing and its value: the kinds this param takes are the choices, and
+                    // with one kind there is nothing to choose
+                    const first = p.accepts[0];
+                    attrs.push(`placeholder="${esc((p.optional ? 'optional, ' : '') + TARGET_KINDS[first].hint)}"`);
+                    const kinds = p.accepts.length > 1
+                        ? `<select name="${esc(p.name)}__kind" title="What kind of target this is" onchange="this.nextElementSibling.placeholder = (this.dataset.optional ? 'optional, ' : '') + TARGET_KINDS[this.value].hint" data-optional="${p.optional ? '1' : ''}">` +
+                            p.accepts.map(f => `<option value="${esc(f)}">${esc(TARGET_KINDS[f].label)}</option>`).join('') + '</select>'
+                        : `<input type="hidden" name="${esc(p.name)}__kind" value="${esc(first)}">`;
+                    return `<div class="setting"><label for="${esc(id)}" title="${esc(p.description)}">${esc(p.name)}</label><span class="target-field">${kinds}<input type="text" ${attrs.join(' ')}></span></div>`;
+                }
+                const hint = p.type === 'ItemCounts' ? 'oak_log 5, cobblestone 32' : p.type;
+                if (type !== 'checkbox') attrs.push(`placeholder="${esc(p.optional ? `optional${p.default !== undefined ? `, ${p.default}` : ''}` : hint)}"`);
                 const input = type === 'checkbox'
                     ? `<span class="switch"><input type="checkbox" ${attrs.join(' ')} ${p.default === true ? 'checked' : ''}><span></span></span>`
                     : `<input type="${type}" ${attrs.join(' ')}>`;
@@ -1822,6 +1860,7 @@
                 if (!input) continue;
                 if (input.type === 'checkbox') params[p.name] = input.checked;
                 else if (input.value === '') continue; // left out, so an optional param gets its default
+                else if (form.elements[`${p.name}__kind`]) params[p.name] = { [form.elements[`${p.name}__kind`].value]: input.value.trim() };
                 else params[p.name] = input.type === 'number' ? Number(input.value) : input.value;
             }
             const result = agentEl(n, 'cmdResult');
@@ -1901,9 +1940,67 @@
             return out;
         }
 
-        // new agent: the few things that matter up top, the rest under Advanced with the prompts last.
+        // new agent: the few things that matter up top, the rest under Advanced, the prompts under Prompts.
         // a profile file fills the form in, and what it holds that the form does not show (examples, modes) is kept
         const createDialog = byId('createDialog');
+        // the fields an agent is made with and changed with, the same in both dialogs: the few that matter, then
+        // Advanced (every other setting, the other models) and Prompts. `sp` begins the ids of settings, `pp` of
+        // profile fields, and `ids` names the parts each dialog fills in
+        function agentFormHTML(sp, pp, ids) {
+            const first = 'Said to the agent when it starts, so it acts on its own. Empty: it waits to be spoken to';
+            return `<div class="form-rows create-main">
+                <label for="${pp}name">Name</label>
+                <input type="text" id="${pp}name" maxlength="16" spellcheck="false" autocomplete="off" title="The agent's name in game">
+                <label for="${pp}model">Model</label>
+                <input type="text" id="${pp}model" spellcheck="false" autocomplete="off" title='The chat model: a name like "claude-code/opus", or an object like {"api": "openai", "model": "gpt-5"}'>
+                <label for="${sp}host">Server</label>
+                <span class="inline"><input type="text" id="${sp}host" spellcheck="false" autocomplete="off" title="The Minecraft server's address">
+                    <input type="number" id="${sp}port" class="port" title="The Minecraft server's port. -1 to find it"></span>
+                <label for="${sp}base_profile">Base profile</label>
+                <select id="${sp}base_profile" title="The prompts and behaviors the agent starts from"></select>
+                <label for="${sp}init_message" title="${first}">First message</label>
+                <input type="text" id="${sp}init_message" spellcheck="false" autocomplete="off" placeholder="None: it waits to be spoken to" title="${first}">
+                <label for="${sp}allow_vision" title="The model can look at pictures of what the bot sees">Enable Vision</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="${sp}allow_vision"><span></span></span></span>
+                <label for="${sp}allow_insecure_coding" title="The model can write code and run it on this computer (newAction). Sandboxed, but not without risk">Enable Coding</label>
+                <span class="inline"><span class="switch"><input type="checkbox" id="${sp}allow_insecure_coding"><span></span></span>
+                    <span class="code-note" id="${sp}code_note" hidden title="No sandbox is perfect. Vulnerabilities could expose your credentials or system to attackers. Run at your own risk.">Allows AI to write sandboxed code. Do not join public servers with coding enabled.</span></span>
+            </div>
+            <details class="advanced" id="${ids.advanced}">
+                <summary>Advanced</summary>
+                <div class="settings-form" id="${ids.form}"></div>
+                <div class="settings-form" id="${ids.fields}"></div>
+            </details>
+            <details class="advanced" id="${ids.prompts_box}">
+                <summary>Prompts</summary>
+                <p class="pane-note" id="${ids.note}"></p>
+                <div class="prompts" id="${ids.prompts}"></div>
+            </details>`;
+        }
+        // a server on this computer or this network: by its address as written, which is all the page has to go by
+        function isLocalHost(host) {
+            host = String(host ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+            if (host === '' || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host === '::1') return true;
+            const ip = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+            if (ip) {
+                const [a, b] = [Number(ip[1]), Number(ip[2])];
+                return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
+            }
+            return /^f[cd][0-9a-f]{2}:/.test(host) || host.startsWith('fe80:'); // IPv6 on the local network
+        }
+        // the note beside Enable Coding, shown while it is on: amber, and red when the server is not a local one
+        function markCoding(sp) {
+            const note = byId(sp + 'code_note');
+            note.hidden = !byId(sp + 'allow_insecure_coding').checked;
+            note.classList.toggle('remote', !isLocalHost(byId(sp + 'host').value));
+        }
+        const baseLabel = (option) => option === 'god_mode' ? 'god' : option;
+        byId('createFields').innerHTML = agentFormHTML('create-', 'new-', { advanced: 'createAdvanced', form: 'createForm', fields: 'createProfileFields', prompts_box: 'createPromptsBox', note: 'createNote', prompts: 'createPrompts' });
+        byId('settingsFields').innerHTML = agentFormHTML('agent-', 'profile-', { advanced: 'settingsAdvanced', form: 'agentSettingsForm', fields: 'profileFields', prompts_box: 'settingsPromptsBox', note: 'profileNote', prompts: 'profilePrompts' });
+        for (const sp of ['create-', 'agent-']) {
+            byId(sp + 'host').addEventListener('input', () => markCoding(sp));
+            byId(sp + 'allow_insecure_coding').addEventListener('change', () => markCoding(sp));
+        }
         const CREATE_MAIN = new Set(['host', 'port', 'base_profile', 'init_message', 'allow_vision', 'allow_insecure_coding']);
         const createFields = () => PROFILE_FIELDS.filter(f => f.key !== 'name');
         let createProfile = {};
@@ -1944,6 +2041,7 @@
             el.classList.toggle('error', error);
         }
         function onCreateInput() {
+            markCoding('create-');
             for (const p of PROFILE_PROMPTS) {
                 const custom = byId('new-' + p.key).value !== asText(createDefaults[p.key]);
                 byId(`new-${p.key}-state`).textContent = custom ? 'custom' : 'default';
@@ -2011,7 +2109,7 @@
             byId('create-port').value = value('port');
             const base = byId('create-base_profile');
             base.innerHTML = '';
-            for (const option of settingsSpec.base_profile.options) base.add(new Option(option, option, false, option === settingsSpec.base_profile.default));
+            for (const option of settingsSpec.base_profile.options) base.add(new Option(baseLabel(option), option, false, option === settingsSpec.base_profile.default));
             if (currentAgents.length) {
                 const bots = document.createElement('optgroup');
                 bots.label = 'Copy of';
@@ -2037,7 +2135,7 @@
             }).join('');
             for (const el of createDialog.querySelectorAll('#new-name, #new-model, #createProfileFields input, #createPrompts textarea')) el.oninput = onCreateInput;
             base.onchange = onCreateBase;
-            byId('createAdvanced').open = false;
+            byId('createAdvanced').open = byId('createPromptsBox').open = false;
             setCreateStatus('');
             await loadCreateDefaults();
             createDialog.showModal();
@@ -2079,14 +2177,7 @@
                 || JSON.stringify(readProfileForm()) !== JSON.stringify(originalSettings.profile || {});
         }
 
-        function showSettingsTab(tab) {
-            for (const [name, id, pane] of [['settings', 'tabSettings', 'paneSettings'], ['profile', 'tabProfile', 'paneProfile']]) {
-                byId(id).setAttribute('aria-selected', String(name === tab));
-                byId(pane).hidden = name !== tab;
-            }
-        }
-
-        // the profile tab: its models and prompts. a field left as its default is not written into the profile,
+        // the profile: its models and prompts. a field left as its default is not written into the profile,
         // so the profile keeps following the defaults for it
         const PROFILE_FIELDS = [
             { key: 'name', type: 'text', locked: true, description: 'The name in game. An agent is known by it here, so it cannot be changed: make a new agent instead' },
@@ -2109,7 +2200,12 @@
 
         function buildProfileForm() {
             const profile = originalSettings?.profile || {};
-            byId('profileFields').innerHTML = PROFILE_FIELDS.map(f => {
+            byId('profile-name').value = asText(profile.name);
+            byId('profile-name').disabled = true;
+            byId('profile-name').title = PROFILE_FIELDS[0].description;
+            byId('profile-model').value = asText(profile.model);
+            byId('profile-model').placeholder = asText(profileDefaults.model);
+            byId('profileFields').innerHTML = PROFILE_FIELDS.filter(f => f.key !== 'name' && f.key !== 'model').map(f => {
                 const id = 'profile-' + f.key;
                 return `<div class="setting"><label for="${id}" title="${esc(f.description)}">${esc(f.key)}</label>` +
                     `<input type="${f.type === 'number' ? 'number' : 'text'}" id="${id}" title="${esc(f.description)}" spellcheck="false" autocomplete="off"
@@ -2123,7 +2219,7 @@
                     <textarea id="${id}" spellcheck="false" title="${esc(p.description)}">${esc(asText(profile[p.key] ?? profileDefaults[p.key]))}</textarea>
                 </div>`;
             }).join('');
-            for (const el of byId('paneProfile').querySelectorAll('input, textarea')) el.addEventListener('input', onSettingsInput);
+            for (const el of byId('settingsFields').querySelectorAll('#profile-model, #profileFields input, #profilePrompts textarea')) el.oninput = onSettingsInput;
             byId('profileNote').textContent = `Prompts not set by this profile come from the ${originalSettings?.base_profile || 'base'} base profile. ` +
                 'Changes hold while the mindserver runs: the profile file is not rewritten.';
             markPrompts();
@@ -2166,10 +2262,35 @@
         }
         function onSettingsInput() {
             markPrompts();
+            markCoding('agent-');
             const model = byId('profile-model');
             const no_model = !!model && model.value.trim() === '' && !profileDefaults.model;
-            byId('applySettingsBtn').disabled = no_model || !settingsChanged();
+            byId('applySettingsBtn').disabled = byId('applyOnlyBtn').disabled = no_model || !settingsChanged();
             byId('applySettingsBtn').title = no_model ? 'The profile needs a model' : '';
+        }
+        // an agent that is not connected has no process to restart: its changes can be kept for later, or it can be started with them
+        function settingsAgentOffline() {
+            const agent = currentAgents.find(a => a.name === settingsAgent);
+            return !!agent && !agent.in_game && !agent.socket_connected;
+        }
+        // the settings dialog as the agent has it now: the main fields, the rest under Advanced, the profile
+        function buildSettingsForm() {
+            const value = (key) => originalSettings?.[key] ?? settingsSpec[key]?.default;
+            // (load_memory is not shown: it is for a new agent. One there is always starts with its memory)
+            buildForm(byId('agentSettingsForm'), originalSettings, 'agent-', onSettingsInput, new Set([...CREATE_MAIN, 'load_memory']));
+            const base = byId('agent-base_profile');
+            base.innerHTML = '';
+            for (const option of settingsSpec.base_profile.options) base.add(new Option(baseLabel(option), option, false, option === value('base_profile')));
+            byId('agent-host').value = value('host') ?? '';
+            byId('agent-port').value = value('port') ?? '';
+            byId('agent-init_message').value = value('init_message') ?? '';
+            byId('agent-allow_vision').checked = value('allow_vision') === true;
+            byId('agent-allow_insecure_coding').checked = value('allow_insecure_coding') === true;
+            for (const key of CREATE_MAIN) {
+                const input = byId('agent-' + key);
+                input.oninput = input.onchange = onSettingsInput;
+            }
+            buildProfileForm();
         }
         async function openAgentSettings(name) {
             settingsAgent = name;
@@ -2179,25 +2300,37 @@
             const base_profile = originalSettings.base_profile ?? settingsSpec.base_profile?.default;
             const res = await new Promise(resolve => socket.emit('get-profile-defaults', base_profile, resolve));
             profileDefaults = res?.defaults || {};
-            buildForm(byId('agentSettingsForm'), originalSettings, 'agent-', onSettingsInput);
-            buildProfileForm();
-            showSettingsTab('settings');
+            buildSettingsForm();
+            byId('settingsAdvanced').open = byId('settingsPromptsBox').open = false;
             onSettingsInput();
+            const offline = settingsAgentOffline();
+            byId('applyOnlyBtn').hidden = !offline;
+            byId('applySettingsBtn').textContent = offline ? 'Apply and start' : 'Apply and restart';
             settingsDialog.showModal();
         }
         byId('discardSettingsBtn').addEventListener('click', () => {
-            buildForm(byId('agentSettingsForm'), originalSettings, 'agent-', onSettingsInput);
-            buildProfileForm();
+            buildSettingsForm();
             onSettingsInput();
         });
-        byId('applySettingsBtn').addEventListener('click', () => {
+        function applySettings(start) {
             if (!settingsAgent) return;
-            const edited = { profile: readProfileForm(), ...readForm('agent-') };
-            socket.emit('set-agent-settings', settingsAgent, edited);
+            const edited = { profile: readProfileForm(), load_memory: originalSettings?.load_memory ?? settingsSpec.load_memory.default, ...readForm('agent-') };
+            socket.emit('set-agent-settings', settingsAgent, edited, { start });
             agentSettings[settingsAgent] = edited;
             applyView(settingsAgent);
             settingsDialog.close();
+        }
+        // the profile as it is in the dialog, changes not yet applied included, as a file that Upload profile reads
+        byId('saveProfileBtn').addEventListener('click', () => {
+            if (!settingsAgent) return;
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob([JSON.stringify(readProfileForm(), null, 4) + '\n'], { type: 'application/json' }));
+            link.download = `${settingsAgent}.json`;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
         });
+        byId('applySettingsBtn').addEventListener('click', () => applySettings(true));
+        byId('applyOnlyBtn').addEventListener('click', () => applySettings(false));
     </script>
 </body>
 </html>

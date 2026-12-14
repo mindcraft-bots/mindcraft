@@ -469,3 +469,16 @@ test('a stopped agent is saved as not connected and loads stopped, and only the 
     // a save from before this was kept loads every agent connected
     assert.equal(sessions.readSession('run').agents.every(agent => agent.connected !== false), true);
 });
+
+test('settings applied to an agent that is not connected are kept, and the MindServer stays up', async () => {
+    mindserver.registerAgent(settingsFor('hal'));
+    const edited = { ...settingsFor('hal'), init_message: 'Changed.' };
+    socket.emit('set-agent-settings', 'hal', edited, { start: false });
+    await sleep(50);
+    const kept = await new Promise(resolve => socket.emit('get-settings', 'hal', resolve));
+    assert.equal(kept.settings.init_message, 'Changed.');
+    // and asked to start with them: it has no process here, which is said and nothing more
+    socket.emit('set-agent-settings', 'hal', { ...edited, init_message: 'Again.' }, { start: true });
+    await sleep(50);
+    assert.equal((await new Promise(resolve => socket.emit('get-settings', 'hal', resolve))).settings.init_message, 'Again.');
+});

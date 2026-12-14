@@ -426,11 +426,23 @@ export function createMindServer(host_public = false, port = 8080, options = {})
             }
         });
 
-        socket.on('set-agent-settings', (agentName, settings) => {
+        // settings changed on the page. A connected agent restarts to read them. One that is not connected has no
+        // socket (asking for it took the whole MindServer down): it keeps them for its next start, which is now
+        // with {start: true}. A start that comes of this prompts the agent with its first message, if it has one,
+        // in place of the word that it was restarted
+        socket.on('set-agent-settings', (agentName, settings, options) => {
             const agent = agent_connections[agentName];
-            if (agent) {
-                agent.setSettings(settings);
+            if (!agent) return;
+            agent.setSettings(settings);
+            const first = typeof settings?.init_message === 'string' && settings.init_message.trim() ? settings.init_message : null;
+            if (agent.socket) {
+                mindcraft.setRestartMessage(agentName, first);
                 agent.socket.emit('restart-agent');
+            }
+            else if (options?.start) {
+                agent.stopped = false;
+                mindcraft.setRestartMessage(agentName, first);
+                mindcraft.startAgent(agentName);
             }
         });
 
