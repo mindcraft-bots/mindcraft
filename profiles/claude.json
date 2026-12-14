@@ -1,7 +1,7 @@
 {
     "name": "claude",
 
-    "model": "claude-code/opus",
+    "model": "anthropic/fable",
 
     "embedding": "openrouter"
 }
