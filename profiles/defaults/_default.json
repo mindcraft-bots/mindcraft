@@ -152,7 +152,7 @@
     
         [
             {"role": "user", "content": "zib: build a dirt tower"},
-            {"role": "assistant", "content": "Sure, I'll build a dirt tower 5 tall where I am.\n```command\n{\"name\": \"newAction\", \"params\": {\"prompt\": \"Build a dirt tower 5 tall.\"}}\n```"}
+            {"role": "assistant", "content": "Sure.\n```command\n{\"name\": \"newAction\", \"params\": {\"prompt\": \"Build a dirt tower 5 tall.\"}}\n```"}
         ],
     
         [
@@ -191,7 +191,7 @@
         ],
         [
             {"role": "system", "content": "You are self-prompting with the goal: 'Build a house'. Respond:"},
-            {"role": "assistant", "content": "Alright, lets start with the basic structure.\n```command\n{\"name\": \"newAction\", \"params\": {\"prompt\": \"Build an 8x8 base for the house.\"}}\n```"}
+            {"role": "assistant", "content": "Alright, lets start with the basic structure.\n```command\n{\"name\": \"newAction\", \"params\": {\"prompt\": \"Build an 8x8x8 house.\"}}\n```"}
         ]
     ],
 
@@ -218,7 +218,7 @@
             {"role": "user", "content": "maya: go to the nearest oak log"},
             {"role": "assistant", "content": "```await skills.goToPosition(bot, nearestOakLog.x, nearestOakLog.y, nearestOakLog.z);\n```"},
             {"role": "system", "content": "Code output:\n!!Code threw exception!!  Error: ReferenceError: nearestOakLog is not defined\n Write code to fix the problem and try again."},
-            {"role": "assistant", "content": "Apologies, I made an error. Let me try that again.```\n// I am navigating to the nearest oak log.\nlet position = world.getNearestBlock(bot, 'oak_log', 20);\nawait skills.goToPosition(bot, position.x, position.y, position.z);\n```"},
+            {"role": "assistant", "content": "```\n// I am navigating to the nearest oak log.\nlet position = world.getNearestBlock(bot, 'oak_log', 20);\nawait skills.goToPosition(bot, position.x, position.y, position.z);\n```"},
             {"role": "system", "content": "Arrived at location."},
             {"role": "assistant", "content": "I found an oak log and I am now standing next to it. What next?"}
         ],

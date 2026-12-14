@@ -430,7 +430,7 @@ const modes_list = [
     },
     {
         name: 'idle_staring',
-        description: 'Animation to look around at entities when idle.',
+        description: 'Animation to look around at entities when idle, besides endermen.',
         interrupts: [],
         on: true,
         active: false,
