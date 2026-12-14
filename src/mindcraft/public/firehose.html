@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>mindcraft firehose</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <script src="socket.io/socket.io.js"></script>
+    <style>
+        :root {
+            --bg: #141517;
+            --panel: #1e2023;
+            --panel-2: #26292d;
+            --panel-3: #2f3338;
+            --line: #363a40;
+            --text: #e6e6e6;
+            --muted: #9a9fa6;
+            --faint: #6b7078;
+            --green: #5fbf6a;
+            --amber: #e0a54f;
+            --blue: #5fa8e0;
+            --radius: 8px;
+        }
+        * { box-sizing: border-box; }
+        html, body { margin: 0; height: 100%; }
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            font-size: 14px;
+            display: flex;
+            flex-direction: column;
+        }
+        header { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+        header h1 { font-size: 16px; font-weight: 650; margin: 0; }
+        header a { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 6px; white-space: nowrap; }
+        header a:hover { background: var(--panel-3); color: var(--text); }
+        /* the pages of the records, in the same order on each of them */
+        .tabs { display: flex; gap: 2px; background: var(--panel); border-radius: 8px; padding: 2px; }
+        .tabs a { padding: 4px 12px; }
+        .tabs a[aria-current="page"] { background: var(--panel-3); color: var(--text); font-weight: 650; }
+        .status { display: flex; align-items: center; margin-left: auto; }
+        #sessionPick { font: inherit; font-size: 13px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; max-width: 28ch; }
+        #sessionPick.unsaved { color: var(--amber); }
+        .pick-label { color: var(--muted); font-size: 13px; margin-right: -8px; }
+        .size { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
+        .size button { font: inherit; padding: 2px 8px; background: transparent; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); cursor: pointer; }
+        .size button:hover:not(:disabled) { background: var(--panel-3); color: var(--text); }
+        .size button:disabled { opacity: 0.4; cursor: default; }
+        .size #sizeNow { min-width: 4ch; text-align: center; font-variant-numeric: tabular-nums; }
+        .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
+        .dot.on { background: var(--green); }
+
+        .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 20px; border-bottom: 1px solid var(--line); min-height: 48px; }
+        .bar input[type="search"] { font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; width: min(280px, 100%); }
+        .bar input[type="search"]:focus { outline: none; border-color: var(--blue); }
+        .senders { display: flex; flex-wrap: wrap; gap: 4px; }
+        .senders button { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; background: transparent; border: 1px solid var(--line); color: var(--muted); cursor: pointer; }
+        .senders button:hover { background: var(--panel); }
+        .senders button[aria-pressed="true"] { background: var(--panel-3); color: var(--text); border-color: var(--faint); }
+        .count { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+
+        .wrap { flex: 1; min-height: 0; position: relative; }
+        .log { height: 100%; overflow: auto; padding: 8px 0 16px; font-size: calc(13px * var(--text-scale, 1.25)); line-height: 1.45; }
+        .row { display: grid; grid-template-columns: 5.9em 10em minmax(0, 1fr); gap: 10px; padding: 3px 20px; align-items: baseline; }
+        .row:hover { background: var(--panel); }
+        .time { color: var(--faint); font-size: 0.92em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .from { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+        .text mark { background: #6a5320; color: inherit; border-radius: 2px; }
+        .day { text-align: center; font-size: 0.85em; color: var(--faint); margin: 8px 0 4px; }
+        .note { color: var(--faint); padding: 10px 20px; font-size: 12px; text-align: center; }
+        .note button { font: inherit; color: var(--blue); background: none; border: 0; cursor: pointer; padding: 0; }
+        .latest { position: absolute; right: 24px; bottom: 16px; font: inherit; font-size: 12px; padding: 6px 12px; border-radius: 999px; background: #2a5a88; color: #f2f7fc; border: 0; cursor: pointer; box-shadow: 0 2px 8px #0008; }
+        .latest[hidden] { display: none; }
+
+        @media (max-width: 720px) {
+            header, .bar { padding-left: 12px; padding-right: 12px; }
+            .row { grid-template-columns: 62px minmax(0, 1fr); padding: 4px 12px; row-gap: 0; }
+            .row .text { grid-column: 1 / -1; }
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <a href="./" title="Back to the agents">← Agents</a>
+        <h1>Records</h1>
+        <nav class="tabs">
+            <a href="history.html" title="Every turn each bot has had">Histories</a>
+            <a href="conversations.html" title="What the bots have sent each other">Conversations</a>
+            <a href="firehose.html" aria-current="page" title="Everything the bots say, as they say it">Firehose</a>
+        </nav>
+        <label class="pick-label" for="sessionPick">Session</label>
+        <select id="sessionPick"><option value="">Unsaved</option></select>
+        <span class="size" title="Text size of the messages"><button type="button" id="sizeDown" aria-label="Smaller text">−</button><span id="sizeNow"></span><button type="button" id="sizeUp" aria-label="Larger text">+</button></span>
+        <span class="status"><span class="dot" id="dot" title="connecting"></span></span>
+    </header>
+    <script>
+        // the text size of the messages, the same on the three Records pages and kept between visits
+        (() => {
+            const SIZES = [0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4];
+            const KEY = 'mindcraft_records_text_scale';
+            let scale = 1.25;
+            try { const kept = Number(localStorage.getItem(KEY)); if (SIZES.includes(kept)) scale = kept; } catch { /* storage blocked */ }
+            const show = () => {
+                document.documentElement.style.setProperty('--text-scale', scale);
+                document.getElementById('sizeNow').textContent = scale + '×';
+                document.getElementById('sizeDown').disabled = scale === SIZES[0];
+                document.getElementById('sizeUp').disabled = scale === SIZES[SIZES.length - 1];
+            };
+            const step = (by) => {
+                scale = SIZES[Math.min(SIZES.length - 1, Math.max(0, SIZES.indexOf(scale) + by))];
+                try { localStorage.setItem(KEY, String(scale)); } catch { /* storage blocked */ }
+                show();
+            };
+            document.getElementById('sizeDown').onclick = () => step(-1);
+            document.getElementById('sizeUp').onclick = () => step(1);
+            show();
+        })();
+    </script>
+    <div class="bar">
+        <input type="search" id="search" placeholder="Search the log" spellcheck="false" autocomplete="off">
+        <div class="senders" id="senders"></div>
+        <span class="count" id="count"></span>
+    </div>
+    <div class="wrap">
+        <div class="log" id="log"></div>
+        <button class="latest" id="latest" hidden>↓ Latest</button>
+    </div>
+
+    <script>
+        // Everything the agents say, as the MindServer logs it: {n, time, from, text}, one event after another.
+        // The page asks for the end of the log, then gets each new event as it happens. Scrolling to the top
+        // asks for the page before. A search or a choice of senders is answered by the server from the whole
+        // log, not from what this page happens to have loaded.
+        const base = window.location.pathname.replace(/[^/]*$/, '');
+        const socket = io({ path: base + 'socket.io' });
+        const byId = (id) => document.getElementById(id);
+        const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+        // which records are shown: the MindServer's own as they grow (''), or those of a saved session, read from
+        // its save without loading it. The choice is in the address, so the other tab opens on the same one
+        let viewing = new URLSearchParams(location.search).get('session') || '';
+        let sessionsKey = '';
+        function linkTabs() {
+            const query = viewing ? '?session=' + encodeURIComponent(viewing) : '';
+            for (const a of document.querySelectorAll('.tabs a')) a.href = a.getAttribute('href').split('?')[0] + query;
+            history.replaceState(null, '', location.pathname + query + location.hash);
+        }
+        function showSessions() {
+            socket.emit('get-sessions', (res) => {
+                if (!res || res.error) return;
+                const current = res.current?.name || '';
+                const was = viewing;
+                if (viewing === current || !res.sessions.some(s => s.name === viewing)) viewing = '';
+                const key = JSON.stringify([current, viewing, res.sessions.map(s => s.name)]);
+                if (key !== sessionsKey) {
+                    sessionsKey = key;
+                    const pick = byId('sessionPick');
+                    pick.innerHTML = '';
+                    pick.add(new Option(current || 'Unsaved', '', false, !viewing));
+                    for (const s of res.sessions) if (s.name !== current) pick.add(new Option(s.name, s.name, false, s.name === viewing));
+                    pick.classList.toggle('unsaved', !current && !viewing);
+                    pick.title = viewing ? 'A saved session, as it was last saved' : current ? 'The session in use, as it happens' : 'What is happening now, not saved to a session';
+                }
+                linkTabs();
+                if (was !== viewing) { chosen.clear(); total = 0; drawBar(); restart(); }
+            });
+        }
+        byId('sessionPick').addEventListener('change', () => {
+            viewing = byId('sessionPick').value;
+            sessionsKey = '';
+            showSessions();
+            { chosen.clear(); total = 0; drawBar(); restart(); }
+        });
+        socket.on('session-status', showSessions);
+
+        const USER_COLORS = ['#5fa8e0', '#c58be0', '#e08bb0', '#5fc8c0', '#e0c05f', '#8f9be8'];
+        function userColor(who) {
+            let h = 0;
+            for (const c of who) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+            return USER_COLORS[h % USER_COLORS.length];
+        }
+        const clock = (time) => new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+        const dayOf = (time) => new Date(time).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+
+        const PAGE = 200;
+        const MAX_ROWS = 6000; // more than this and the oldest on the page are dropped: scroll up loads them again
+        const log = byId('log');
+        let events = [];       // what is on the page, oldest first
+        let next = 0;          // pass as `before` for the page before: 0 when the start of the log is on the page
+        let total = 0;
+        let senders = [];
+        const chosen = new Set(); // senders to show, all of them when empty
+        let text = '';
+        let loading = false;
+        let generation = 0;    // a filter change starts the list again, and answers to older requests are dropped
+
+        const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+        const matches = (event) => (!chosen.size || chosen.has(event.from)) && (!text || event.text.toLowerCase().includes(text.toLowerCase()));
+
+        function marked(s) {
+            if (!text) return esc(s);
+            const lower = s.toLowerCase(), needle = text.toLowerCase();
+            let out = '', at = 0;
+            for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, at)) {
+                out += esc(s.slice(at, i)) + '<mark>' + esc(s.slice(i, i + needle.length)) + '</mark>';
+                at = i + needle.length;
+            }
+            return out + esc(s.slice(at));
+        }
+        function rowsHtml(list, day_before) {
+            let day = day_before;
+            return list.map(event => {
+                const date = dayOf(event.time);
+                const head = date !== day ? `<div class="day">${esc(date)}</div>` : '';
+                day = date;
+                return `${head}<div class="row" data-n="${event.n}">
+                    <span class="time">${esc(clock(event.time))}</span>
+                    <span class="from" style="color:${userColor(event.from)}" title="${esc(event.from)}">${esc(event.from)}</span>
+                    <span class="text">${marked(event.text)}</span>
+                </div>`;
+            }).join('');
+        }
+        function topNote() {
+            if (loading) return '<div class="note">loading…</div>';
+            if (next > 0) return '<div class="note"><button id="older">Load earlier</button></div>';
+            if (!events.length) return `<div class="note">${chosen.size || text ? 'Nothing in the log matches.' : viewing ? 'Nothing was said in this session.' : 'Nothing has been said since the MindServer started.'}</div>`;
+            return '<div class="note">The start of the log.</div>';
+        }
+        function draw(keep) {
+            // keep: 'end' stays on the newest, 'top' keeps what was at the top of the view where it was
+            const height_before = log.scrollHeight, scroll_before = log.scrollTop;
+            log.innerHTML = topNote() + rowsHtml(events, '');
+            if (keep === 'end') log.scrollTop = log.scrollHeight;
+            else if (keep === 'top') log.scrollTop = scroll_before + (log.scrollHeight - height_before);
+            byId('latest').hidden = atEnd();
+        }
+        function drawBar() {
+            byId('senders').innerHTML = senders.map(name =>
+                `<button aria-pressed="${chosen.has(name)}" data-name="${esc(name)}" style="${chosen.has(name) ? `color:${userColor(name)}` : ''}">${esc(name)}</button>`).join('');
+            const filtered = chosen.size || text;
+            byId('count').textContent = `${total.toLocaleString()} event${total === 1 ? '' : 's'}${filtered ? `, ${events.length.toLocaleString()}${next > 0 ? '+' : ''} shown` : ''}`;
+        }
+
+        function load(older) {
+            if (loading || (older && next <= 0)) return;
+            loading = true;
+            const mine = generation;
+            const options = { limit: PAGE, from: [...chosen], text };
+            if (older) options.before = next;
+            const got = (res) => {
+                if (mine !== generation) return;
+                loading = false;
+                if (!res || res.error) { log.innerHTML = `<div class="note">${esc(res?.error || 'The MindServer did not answer.')}</div>`; return; }
+                // an event that arrived while this was on its way is already on the page
+                const have = new Set(events.map(event => event.n));
+                const fresh = res.events.filter(event => !have.has(event.n));
+                events = older ? [...fresh, ...events] : [...fresh, ...events].sort((a, b) => a.n - b.n);
+                next = res.next; total = Math.max(total, res.total); senders = res.senders;
+                drawBar();
+                draw(older ? 'top' : 'end');
+            };
+            if (!viewing) socket.emit('get-firehose', options, got);
+            else socket.timeout(4000).emit('get-saved-firehose', viewing, options, (err, res) => got(err ? null : res));
+        }
+        function restart() {
+            generation++;
+            loading = false;
+            events = []; next = 0;
+            log.innerHTML = '<div class="note">loading…</div>';
+            load(false);
+        }
+
+        socket.on('firehose', (event) => {
+            if (viewing) return; // a saved log does not grow
+            total = Math.max(total, event.n + 1);
+            if (!senders.includes(event.from)) { senders = [...senders, event.from].sort(); }
+            if (!matches(event) || events.some(e => e.n === event.n)) { drawBar(); return; }
+            const end = atEnd();
+            const last = events.at(-1);
+            events.push(event);
+            drawBar();
+            if (events.length > MAX_ROWS && end) {
+                // long past what anyone scrolls: drop the oldest and let the top load them again
+                events = events.slice(-PAGE * 5);
+                next = events[0].n;
+                draw('end');
+                return;
+            }
+            if (!last) { draw('end'); return; } // the first event: the empty note goes
+            log.insertAdjacentHTML('beforeend', rowsHtml([event], dayOf(last.time)));
+            if (end) log.scrollTop = log.scrollHeight;
+            byId('latest').hidden = atEnd();
+        });
+
+        log.addEventListener('scroll', () => {
+            byId('latest').hidden = atEnd();
+            if (log.scrollTop < 200) load(true);
+        });
+        log.addEventListener('click', (event) => { if (event.target.id === 'older') load(true); });
+        byId('latest').addEventListener('click', () => { log.scrollTop = log.scrollHeight; });
+        byId('senders').addEventListener('click', (event) => {
+            const button = event.target.closest('button[data-name]');
+            if (!button) return;
+            const name = button.dataset.name;
+            if (chosen.has(name)) chosen.delete(name); else chosen.add(name);
+            drawBar();
+            restart();
+        });
+        let typing = null;
+        byId('search').addEventListener('input', () => {
+            clearTimeout(typing);
+            typing = setTimeout(() => { text = byId('search').value.trim(); restart(); }, 250);
+        });
+
+        socket.on('firehose-reset', () => { if (viewing) return; total = 0; restart(); }); // a session was loaded, and its log took this one's place
+        socket.on('connect', () => { byId('dot').classList.add('on'); byId('dot').title = 'MindServer online'; total = 0; restart(); });
+        socket.on('disconnect', () => { byId('dot').classList.remove('on'); byId('dot').title = 'MindServer not reachable'; });
+        drawBar();
+    </script>
+</body>
+</html>

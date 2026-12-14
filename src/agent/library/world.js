@@ -1,4 +1,5 @@
 import pf from 'mineflayer-pathfinder';
+import Vec3 from 'vec3';
 import * as mc from '../../utils/mcdata.js';
 
 
@@ -41,7 +42,7 @@ export function getNearestFreeSpace(bot, size=1, distance=8) {
 
 export function getBlockAtPosition(bot, x=0, y=0, z=0) {
      /**
-     * Get a block from the bot's relative position 
+     * Get the block at an offset from the bot's own position. For world coordinates use bot.blockAt(new Vec3(x, y, z)) instead.
      * @param {Bot} bot - The bot to get the block for.
      * @param {number} x - The relative x offset to serach, default 0.
      * @param {number} y - The relative y offset to serach, default 0.
@@ -55,6 +56,94 @@ export function getBlockAtPosition(bot, x=0, y=0, z=0) {
     if (!block) block = {name: 'air'};
        
     return block;
+}
+
+
+export function scanBlocks(bot, x1, y1, z1, x2, y2, z2) {
+    /**
+     * Describe every block inside a box as text. Gives a count of each block type, and for boxes of up to 2048 blocks a top-down map of every layer. Use it to check what was actually built.
+     * @param {Bot} bot - The bot to scan with. Only loaded chunks near the bot can be read.
+     * @param {number} x1 - The x coordinate of one corner of the box.
+     * @param {number} y1 - The y coordinate of one corner of the box.
+     * @param {number} z1 - The z coordinate of one corner of the box.
+     * @param {number} x2 - The x coordinate of the opposite corner.
+     * @param {number} y2 - The y coordinate of the opposite corner.
+     * @param {number} z2 - The z coordinate of the opposite corner.
+     * @returns {string} - The description of the region.
+     * @example
+     * let p = world.getPosition(bot);
+     * log(bot, world.scanBlocks(bot, p.x - 3, p.y, p.z - 3, p.x + 3, p.y + 4, p.z + 3));
+     **/
+    const max_map_blocks = 2048;
+    const symbols = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    const [min_x, max_x] = [Math.floor(Math.min(x1, x2)), Math.floor(Math.max(x1, x2))];
+    const [min_y, max_y] = [Math.floor(Math.min(y1, y2)), Math.floor(Math.max(y1, y2))];
+    const [min_z, max_z] = [Math.floor(Math.min(z1, z2)), Math.floor(Math.max(z1, z2))];
+    const volume = (max_x - min_x + 1) * (max_y - min_y + 1) * (max_z - min_z + 1);
+    if (volume > 100000) {
+        return `Region is too large to scan (${volume} blocks, the limit is 100000).`;
+    }
+
+    // the parts of a block's state that say how it was placed, shown in the map legend
+    const shown_properties = ['facing', 'half', 'type', 'axis', 'hanging', 'part', 'face'];
+    const withState = (block) => {
+        const properties = block.getProperties();
+        const state = shown_properties.filter(p => properties[p] !== undefined).map(p => `${p}=${properties[p]}`).join(',');
+        return state ? `${block.name}[${state}]` : block.name;
+    };
+
+    const counts = {};
+    const state_counts = {};
+    const layers = [];
+    for (let y = min_y; y <= max_y; y++) {
+        const rows = [];
+        for (let z = min_z; z <= max_z; z++) {
+            const row = [];
+            for (let x = min_x; x <= max_x; x++) {
+                const block = bot.blockAt(Vec3(x, y, z));
+                const name = block ? block.name : 'unloaded';
+                const state = block ? withState(block) : 'unloaded';
+                counts[name] = (counts[name] || 0) + 1;
+                state_counts[state] = (state_counts[state] || 0) + 1;
+                row.push({ name, state });
+            }
+            rows.push(row);
+        }
+        layers.push(rows);
+    }
+
+    const sorted = (tally) => Object.keys(tally).filter(key => key !== 'air' && key !== 'unloaded').sort((a, b) => tally[b] - tally[a]);
+    const names = sorted(counts);
+    let res = `Blocks from (${min_x}, ${min_y}, ${min_z}) to (${max_x}, ${max_y}, ${max_z}):`;
+    for (const name of names) res += `\n- ${name}: ${counts[name]}`;
+    if (counts['air']) res += `\n- air: ${counts['air']}`;
+    if (counts['unloaded']) res += `\n- unloaded (too far away to read): ${counts['unloaded']}`;
+    if (names.length === 0 || volume > max_map_blocks || names.length > symbols.length) {
+        if (names.length > 0) res += `\nNo map, the region is too ${volume > max_map_blocks ? 'large' : 'varied'}. Scan a smaller box for one.`;
+        return res;
+    }
+
+    // one symbol per block state if there are enough symbols, otherwise one per block type
+    const use_states = sorted(state_counts).length <= symbols.length;
+    const keys = use_states ? sorted(state_counts) : names;
+    const symbol_of = { air: '.', unloaded: '?' };
+    keys.forEach((key, i) => symbol_of[key] = symbols[i]);
+    res += `\nMap legend: .=air${counts['unloaded'] ? ' ?=unloaded' : ''} ` + keys.map(key => `${symbol_of[key]}=${key}`).join(' ');
+    res += `\nEach layer is seen from above. Columns are x=${min_x} to ${max_x} (west to east), rows are z=${min_z} to ${max_z} (north to south).`;
+    let prev_map = null;
+    let prev_y = null;
+    for (let i = 0; i < layers.length; i++) {
+        const y = min_y + i;
+        const map = layers[i].map(row => row.map(cell => symbol_of[use_states ? cell.state : cell.name]).join('')).join('\n');
+        if (/^[.\n]*$/.test(map)) res += `\ny=${y}: all air`;
+        else if (map === prev_map) res += `\ny=${y}: same as y=${prev_y}`;
+        else {
+            res += `\ny=${y}:\n${map}`;
+            prev_map = map;
+            prev_y = y;
+        }
+    }
+    return res;
 }
 
 
@@ -396,16 +485,54 @@ export async function isClearPath(bot, target) {
      */
     let movements = new pf.Movements(bot)
     movements.canDig = false;
-    movements.canPlaceOn = false;
+    // (z1) `canPlaceOn` is not an option of the pathfinder, and set to false did nothing: a way that bridged or
+    // pillared with the blocks carried was called clear. These are the two that stop it placing
+    movements.scafoldingBlocks = [];
+    movements.allow1by1towers = false;
     movements.canOpenDoors = false;
     let goal = new pf.goals.GoalNear(target.position.x, target.position.y, target.position.z, 1);
     let path = await bot.pathfinder.getPathTo(movements, goal, 100);
     return path.status === 'success';
 }
 
+export async function isEasyPath(bot, target, max_drop = 1) {
+    /**
+     * (z1) Check if there is a way to the target that is a short walk, and one the bot could walk back: no digging
+     * or placing, no door, no jump over a gap, no drop of more than max_drop, nothing climbed or dropped straight
+     * down (a ladder, a vine, a hole), and not much longer than the straight line. This is the test for going to
+     * an enemy: by any other way the bot arrives among them with no way out, and they can come to it instead.
+     * @param {Bot} bot - The bot to get the path for.
+     * @param {Entity} target - The target to path to.
+     * @param {number} max_drop - The furthest drop a step of the way may have. Defaults to 1.
+     * @returns {boolean} - True if there is such a way, false otherwise.
+     */
+    const movements = new pf.Movements(bot);
+    movements.canDig = false;
+    movements.scafoldingBlocks = [];
+    movements.allow1by1towers = false;
+    movements.canOpenDoors = false;
+    movements.allowParkour = false;
+    movements.maxDropDown = max_drop;
+    const goal = new pf.goals.GoalNear(target.position.x, target.position.y, target.position.z, 1);
+    const path = await bot.pathfinder.getPathTo(movements, goal, 100);
+    if (path.status !== 'success') return false;
+    const straight = bot.entity.position.distanceTo(target.position);
+    if (path.path.length > straight * 1.5 + 6) return false;
+    let last = bot.entity.position.floored();
+    for (const node of path.path) {
+        const dy = node.y - last.y;
+        if (dy !== 0 && Math.floor(node.x) === Math.floor(last.x) && Math.floor(node.z) === Math.floor(last.z)) return false;
+        if (dy < -max_drop) return false;
+        last = node;
+    }
+    return true;
+}
+
 export function shouldPlaceTorch(bot) {
     if (!bot.modes.isOn('torch_placing') || bot.interrupt_code) return false;
     const pos = getPosition(bot);
+    // a spot where placing has already failed is not tried again (skills.placeTorchHere)
+    if (bot.torch_failed?.has(`${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`)) return false;
     // TODO: check light level instead of nearby torches, block.light is broken
     let nearest_torch = getNearestBlock(bot, 'torch', 6);
     if (!nearest_torch)

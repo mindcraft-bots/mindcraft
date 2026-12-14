@@ -15,6 +15,22 @@ export function docHelper(functions, module_name) {
     return docArray;
 }
 
+// maps each documented function, like 'skills.placeBlock', to its call signature and the first line of its docs
+export function getSkillSignatures() {
+    let signatures = {};
+    for (let [module_name, module] of [['skills', skills], ['world', world]]) {
+        for (let skillFunc of Object.values(module)) {
+            let str = skillFunc.toString();
+            if (!str.includes('/**')) continue;
+            let params = str.substring(str.indexOf('(') + 1, str.indexOf(') {'));
+            let doc = str.substring(str.indexOf('/**') + 3, str.indexOf('**/'));
+            let summary = doc.split('\n').map(line => line.replace(/^\s*\*?\s*/, '')).find(line => line.length > 0 && !line.startsWith('@')) || '';
+            signatures[`${module_name}.${skillFunc.name}`] = `${module_name}.${skillFunc.name}(${params}): ${summary}`;
+        }
+    }
+    return signatures;
+}
+
 export function getSkillDocs() {
     let docArray = [];
     docArray = docArray.concat(docHelper(Object.values(skills), 'skills'));

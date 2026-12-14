@@ -2,11 +2,6 @@
     "name": "gpt",
 
     "model": {
-        "model": "gpt-5.4",
-        "params": {
-            "reasoning": {
-                "effort": "low"
-            }
-        }
+        "model": "openrouter/~openai/gpt-astra-latest"
     }
 }

@@ -1,6 +1,6 @@
-import { readFileSync, mkdirSync, writeFileSync} from 'fs';
+import { mkdirSync, writeFileSync} from 'fs';
 import { Examples } from '../utils/examples.js';
-import { getCommandDocs } from '../agent/commands/index.js';
+import { getCommandDocs, parseCommandBlock, parseLegacyCommand, containsLegacyCommand } from '../agent/commands/index.js';
 import { SkillLibrary } from "../agent/library/skill_library.js";
 import { stringifyTurns } from '../utils/text.js';
 import { getCommand } from '../agent/commands/index.js';
@@ -9,6 +9,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { selectAPI, createModel } from './_model_map.js';
+import { profileDefaults } from '../utils/profiles.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,25 +18,8 @@ export class Prompter {
     constructor(agent, profile) {
         this.agent = agent;
         this.profile = profile;
-        const defaults_dir = path.join(__dirname, '../../profiles/defaults');
-        let default_profile = JSON.parse(readFileSync(path.join(defaults_dir, '_default.json'), 'utf8'));
-        let base_fp = '';
-        if (settings.base_profile.includes('survival')) {
-            base_fp = path.join(defaults_dir, 'survival.json');
-        } else if (settings.base_profile.includes('assistant')) {
-            base_fp = path.join(defaults_dir, 'assistant.json');
-        } else if (settings.base_profile.includes('creative')) {
-            base_fp = path.join(defaults_dir, 'creative.json');
-        } else if (settings.base_profile.includes('god_mode')) {
-            base_fp = path.join(defaults_dir, 'god_mode.json');
-        }
-        let base_profile = JSON.parse(readFileSync(base_fp, 'utf8'));
-
-        // first use defaults to fill in missing values in the base profile
-        for (let key in default_profile) {
-            if (base_profile[key] === undefined)
-                base_profile[key] = default_profile[key];
-        }
+        // the base profile, with the defaults filling in what it leaves out
+        let base_profile = profileDefaults(settings.base_profile);
         // then use base profile to fill in missing values in the individual profile
         for (let key in base_profile) {
             if (this.profile[key] === undefined)
@@ -134,7 +118,7 @@ export class Prompter {
         }
     }
 
-    async replaceStrings(prompt, messages, examples=null, to_summarize=[], last_goals=null) {
+    async replaceStrings(prompt, messages, examples=null, to_summarize=[]) {
         prompt = prompt.replaceAll('$NAME', this.agent.name);
 
         if (prompt.includes('$STATS')) {
@@ -153,9 +137,15 @@ export class Prompter {
         if (prompt.includes('$COMMAND_DOCS'))
             prompt = prompt.replaceAll('$COMMAND_DOCS', getCommandDocs(this.agent));
         if (prompt.includes('$CODE_DOCS')) {
-            const code_task_content = messages.slice().reverse().find(msg =>
-                msg.role !== 'system' && msg.content.includes('!newAction(')
-            )?.content?.match(/!newAction\((.*?)\)/)?.[1] || '';
+            // the task is the prompt of the newAction that started the coding, from the bot or typed by a player
+            const newActionPrompt = (msg) => {
+                if (msg.role === 'system' || typeof msg.content !== 'string') return null;
+                let command = parseCommandBlock(msg.content);
+                if (!command && containsLegacyCommand(msg.content) === '!newAction')
+                    command = parseLegacyCommand(msg.content);
+                return command?.commandName === '!newAction' ? command.params.prompt : null;
+            };
+            const code_task_content = messages.slice().reverse().map(newActionPrompt).find(prompt => prompt) || '';
 
             prompt = prompt.replaceAll(
                 '$CODE_DOCS',
@@ -164,6 +154,8 @@ export class Prompter {
         }
         if (prompt.includes('$EXAMPLES') && examples !== null)
             prompt = prompt.replaceAll('$EXAMPLES', await examples.createExampleMessage(messages));
+        if (prompt.includes('$MAX_MEMORY_CHARS'))
+            prompt = prompt.replaceAll('$MAX_MEMORY_CHARS', this.agent.history.max_memory_chars);
         if (prompt.includes('$MEMORY'))
             prompt = prompt.replaceAll('$MEMORY', this.agent.history.memory);
         if (prompt.includes('$TO_SUMMARIZE'))
@@ -174,25 +166,6 @@ export class Prompter {
             // if active or paused, show the current goal
             let self_prompt = !this.agent.self_prompter.isStopped() ? `YOUR CURRENT ASSIGNED GOAL: "${this.agent.self_prompter.prompt}"\n` : '';
             prompt = prompt.replaceAll('$SELF_PROMPT', self_prompt);
-        }
-        if (prompt.includes('$LAST_GOALS')) {
-            let goal_text = '';
-            for (let goal in last_goals) {
-                if (last_goals[goal])
-                    goal_text += `You recently successfully completed the goal ${goal}.\n`
-                else
-                    goal_text += `You recently failed to complete the goal ${goal}.\n`
-            }
-            prompt = prompt.replaceAll('$LAST_GOALS', goal_text.trim());
-        }
-        if (prompt.includes('$BLUEPRINTS')) {
-            if (this.agent.npc.constructions) {
-                let blueprints = '';
-                for (let blueprint in this.agent.npc.constructions) {
-                    blueprints += blueprint + ', ';
-                }
-                prompt = prompt.replaceAll('$BLUEPRINTS', blueprints.slice(0, -2));
-            }
         }
 
         // check if there are any remaining placeholders with syntax $<word>
@@ -223,6 +196,7 @@ export class Prompter {
 
             let prompt = this.profile.conversing;
             prompt = await this.replaceStrings(prompt, messages, this.convo_examples);
+            this.last_system_prompt = prompt; // kept for the MindServer page, which shows it as it was sent
             let generation;
 
             try {
@@ -236,12 +210,6 @@ export class Prompter {
 
             } catch (error) {
                 console.error('Error during message generation or file writing:', error);
-                continue;
-            }
-
-            // Check for hallucination or invalid output
-            if (generation?.includes('(FROM OTHER BOT)')) {
-                console.warn('LLM hallucinated message as another bot. Trying again...');
                 continue;
             }
 
@@ -267,12 +235,16 @@ export class Prompter {
             return '```//no response```';
         }
         this.awaiting_coding = true;
-        await this.checkCooldown();
-        let prompt = this.profile.coding;
-        prompt = await this.replaceStrings(prompt, messages, this.coding_examples);
-
-        let resp = await this.code_model.sendRequest(messages, prompt);
-        this.awaiting_coding = false;
+        let prompt, resp;
+        try {
+            await this.checkCooldown();
+            prompt = this.profile.coding;
+            prompt = await this.replaceStrings(prompt, messages, this.coding_examples);
+            resp = await this.code_model.sendRequest(messages, prompt);
+        } finally {
+            // a request that throws left this set, and no code was written again until a restart
+            this.awaiting_coding = false;
+        }
         await this._saveLog(prompt, messages, resp, 'coding');
         return resp;
     }
@@ -290,73 +262,24 @@ export class Prompter {
         return resp;
     }
 
-    async promptShouldRespondToBot(new_message) {
-        await this.checkCooldown();
-        let prompt = this.profile.bot_responder;
-        let messages = this.agent.history.getHistory();
-        messages.push({role: 'user', content: new_message});
-        prompt = await this.replaceStrings(prompt, null, null, messages);
-        let res = await this.chat_model.sendRequest([], prompt);
-        return res.trim().toLowerCase() === 'respond';
-    }
-
     async promptVision(messages, imageBuffer) {
         await this.checkCooldown();
         let prompt = this.profile.image_analysis;
-        prompt = await this.replaceStrings(prompt, messages, null, null, null);
+        prompt = await this.replaceStrings(prompt, messages);
         return await this.vision_model.sendVisionRequest(messages, prompt, imageBuffer);
-    }
-
-    async promptGoalSetting(messages, last_goals) {
-        // deprecated
-        let system_message = this.profile.goal_setting;
-        system_message = await this.replaceStrings(system_message, messages);
-
-        let user_message = 'Use the below info to determine what goal to target next\n\n';
-        user_message += '$LAST_GOALS\n$STATS\n$INVENTORY\n$CONVO'
-        user_message = await this.replaceStrings(user_message, messages, null, null, last_goals);
-        let user_messages = [{role: 'user', content: user_message}];
-
-        let res = await this.chat_model.sendRequest(user_messages, system_message);
-
-        let goal = null;
-        try {
-            let data = res.split('```')[1].replace('json', '').trim();
-            goal = JSON.parse(data);
-        } catch (err) {
-            console.log('Failed to parse goal:', res, err);
-        }
-        if (!goal || !goal.name || !goal.quantity || isNaN(parseInt(goal.quantity))) {
-            console.log('Failed to set goal:', res);
-            return null;
-        }
-        goal.quantity = parseInt(goal.quantity);
-        return goal;
     }
 
     async _saveLog(prompt, messages, generation, tag) {
         if (!settings.log_all_prompts)
             return;
         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-        let logEntry;
-        let task_id = this.agent.task.task_id;
-        if (task_id == null) {
-            logEntry = `[${timestamp}] \nPrompt:\n${prompt}\n\nConversation:\n${JSON.stringify(messages, null, 2)}\n\nResponse:\n${generation}\n\n`;
-        } else {
-            logEntry = `[${timestamp}] Task ID: ${task_id}\nPrompt:\n${prompt}\n\nConversation:\n${JSON.stringify(messages, null, 2)}\n\nResponse:\n${generation}\n\n`;
-        }
+        const logEntry = `[${timestamp}] \nPrompt:\n${prompt}\n\nConversation:\n${JSON.stringify(messages, null, 2)}\n\nResponse:\n${generation}\n\n`;
         const logFile = `${tag}_${timestamp}.txt`;
         await this._saveToFile(logFile, logEntry);
     }
 
     async _saveToFile(logFile, logEntry) {
-        let task_id = this.agent.task.task_id;
-        let logDir;
-        if (task_id == null) {
-            logDir = path.join(__dirname, `../../bots/${this.agent.name}/logs`);
-        } else {
-            logDir = path.join(__dirname, `../../bots/${this.agent.name}/logs/${task_id}`);
-        }
+        const logDir = path.join(__dirname, `../../bots/${this.agent.name}/logs`);
 
         await fs.mkdir(logDir, { recursive: true });
 

@@ -7,6 +7,7 @@ import { plugin as pvp } from 'mineflayer-pvp';
 import { plugin as collectblock } from 'mineflayer-collectblock';
 import { plugin as autoEat } from 'mineflayer-auto-eat';
 import plugin from 'mineflayer-armor-manager';
+import { startTickPhase } from './tick.js';
 const armorManager = plugin;
 let mc_version = settings.minecraft_version;
 let mcdata = null;
@@ -64,8 +65,15 @@ export function initBot(username) {
     if (!mc_version || mc_version === "auto") {
         delete options.version;
     }
+    // how many chunks around it the bot asks the server for. The server gives the smaller of this and its own
+    // view-distance, so this is what keeps a bot's world small on a server that lets a player see far
+    // (8 for settings from before there was one, like a saved session's; 0 leaves it to mineflayer, which asks for 12)
+    const view_distance = settings.bot_view_distance ?? 8;
+    if (view_distance > 0) options.viewDistance = view_distance;
 
     const bot = createBot(options);
+    // what acts before the pathfinder and the other plugins in a tick: see tick.js
+    startTickPhase(bot, 'early');
 
     // Throttle position packets to avoid kicks on Paper/Spigot servers
     // Paper enforces stricter packet rate limits than vanilla, causing ECONNRESET
@@ -123,24 +131,35 @@ export function initBot(username) {
         bot.acceptResourcePack();
     });
 
-    bot.once('login', () => {
-        mc_version = bot.version;
-        mcdata = minecraftData(mc_version);
-        Item = prismarine_items(mc_version);
-    });
+    // what acts after the pathfinder and the other plugins have had their turn in a tick
+    startTickPhase(bot, 'late');
+
+    // Minecraft sizes the player with floats, 0.6F wide and 1.8F tall, so the server's hitbox is a hair bigger than
+    // the 0.3 and 1.8 that mineflayer's physics uses. A bot pressed against a wall or ceiling is then about 1e-8 of a
+    // block inside it from the server's point of view. Vanilla ignores that, but Paper counts it as clipping into the
+    // block and teleports the bot back, so it could never walk into a wall or jump up a step. With the float sizes
+    // the bot stops exactly where the server expects.
+    const matchServerHitbox = () => {
+        if (!bot.physics) return;
+        bot.physics.playerHalfWidth = Math.fround(0.6) / 2;
+        bot.physics.playerHeight = Math.fround(1.8);
+    };
+    bot.once('login', matchServerHitbox);
+    bot.once('spawn', matchServerHitbox);
+    bot.once('login', () => useVersion(bot.version));
 
     return bot;
 }
 
-export function isHuntable(mob) {
-    if (!mob || !mob.name) return false;
-    const animals = ['chicken', 'cow', 'llama', 'mooshroom', 'pig', 'rabbit', 'sheep'];
-    return animals.includes(mob.name.toLowerCase()) && !mob.metadata[16]; // metadata 16 is not baby
-}
+/** Loads the game data of a Minecraft version. Done when a bot logs in, and by tests that have no bot. */
+// Which mobs are enemies depends on what they have done to the bot, which is kept in mobs.js. The names stay here
+// for the many callers of mc.isHostile.
+export { isHuntable, isHostile, isNeutral, isHarmless, isBabyPiglin, noteAggro } from '../agent/library/mobs.js';
 
-export function isHostile(mob) {
-    if (!mob || !mob.name) return false;
-    return  (mob.type === 'mob' || mob.type === 'hostile') && mob.name !== 'iron_golem' && mob.name !== 'snow_golem';
+export function useVersion(version) {
+    mc_version = version;
+    mcdata = minecraftData(mc_version);
+    Item = prismarine_items(mc_version);
 }
 
 // blocks that don't work with collectBlock, need to be manually collected

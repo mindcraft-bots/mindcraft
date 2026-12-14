@@ -7,7 +7,7 @@ import {
     getBlockAtPosition,
     getFirstBlockAboveHead
 } from "./world.js";
-import convoManager from '../conversation.js';
+import { serverProxy } from '../mindserver_proxy.js';
 
 export function getFullState(agent) {
     const bot = agent.bot;
@@ -32,7 +32,7 @@ export function getFullState(agent) {
     const head = getBlockAtPosition(bot, 0, 1, 0).name;
 
     let players = getNearbyPlayerNames(bot);
-    let bots = convoManager.getInGameAgents().filter(b => b !== agent.name);
+    let bots = serverProxy.getInGameAgents().filter(b => b !== agent.name);
     players = players.filter(p => !bots.includes(p));
 
     const helmet = bot.inventory.slots[5];
@@ -42,16 +42,15 @@ export function getFullState(agent) {
 
     // Richer activity than a bare "Idle": a bot counts as idle (no action executing) even while
     // chatting, deciding its next move, or stopped. Surface those so the dashboard is meaningful.
+    // thinking: a request to the model is out and its answer has not come. That can be while an action runs too
+    const thinking = agent.prompting > 0;
     let activity;
     if (!agent.isIdle()) {
         activity = { current: agent.actions.currentActionLabel || 'Acting', kind: 'acting' };
-    } else if (convoManager.inConversation()) {
-        const who = convoManager.activeConversation?.name;
-        activity = { current: who ? `Chatting with ${who}` : 'Chatting', kind: 'chatting' };
+    } else if (thinking) {
+        activity = { current: 'Thinking', kind: 'thinking' };
     } else if (agent.self_prompter.isStopped()) {
         activity = { current: 'Stopped', kind: 'stopped' };   // self-prompter OFF: won't act on its own
-    } else if (agent.self_prompter.isPaused()) {
-        activity = { current: 'Chatting', kind: 'chatting' };
     } else if (agent.self_prompter.isActive()) {
         activity = { current: 'Thinking', kind: 'thinking' }; // self-prompting between actions
     } else {
@@ -74,6 +73,7 @@ export function getFullState(agent) {
         action: {
             current: activity.current,
             kind: activity.kind,
+            thinking,
             isIdle: agent.isIdle()
         },
         surroundings: {
@@ -91,7 +91,8 @@ export function getFullState(agent) {
                 chestplate: chestplate ? chestplate.name : null,
                 leggings: leggings ? leggings.name : null,
                 boots: boots ? boots.name : null,
-                mainHand: bot.heldItem ? bot.heldItem.name : null
+                mainHand: bot.heldItem ? bot.heldItem.name : null,
+                offHand: bot.inventory.slots[bot.getEquipmentDestSlot('off-hand')]?.name ?? null
             }
         },
         nearby: {
@@ -100,7 +101,8 @@ export function getFullState(agent) {
             entityTypes: getNearbyEntityTypes(bot).filter(t => t !== 'player' && t !== 'item'),
         },
         modes: {
-            summary: bot.modes.getMiniDocs()
+            summary: bot.modes.getMiniDocs(),
+            list: bot.modes.getList(),
         }
     };
 

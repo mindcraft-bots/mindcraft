@@ -27,24 +27,39 @@ export class Claude {
                     this.params.max_tokens = this.params.thinking.budget_tokens + 1000;
                     // max_tokens must be greater than thinking.budget_tokens
                 } else {
-                    this.params.max_tokens = 4096;
+                    // newer models think by default and thinking counts toward max_tokens, so leave room for it
+                    this.params.max_tokens = 16000;
                 }
             }
-            const resp = await this.anthropic.messages.create({
+            const request = () => this.anthropic.messages.create({
                 model: this.model_name || "claude-sonnet-4-6",
                 system: systemMessage,
                 messages: messages,
                 ...(this.params || {})
             });
+            let resp;
+            try {
+                resp = await request();
+            } catch (err) {
+                // older models allow fewer output tokens, the error says how many
+                const model_max = err.message?.match(/max_tokens: \d+ > (\d+)/)?.[1];
+                if (!model_max) throw err;
+                this.params.max_tokens = parseInt(model_max);
+                resp = await request();
+            }
 
             console.log('Received.')
+            if (resp.stop_reason === 'max_tokens') {
+                console.warn(`Response was cut off at max_tokens (${this.params.max_tokens}). Raise it with params.max_tokens in the profile.`);
+            }
             // get first content of type text
             const textContent = resp.content.find(content => content.type === 'text');
             if (textContent) {
                 res = textContent.text;
             } else {
+                // an empty response is treated as having nothing to say
                 console.warn('No text content found in the response.');
-                res = 'No response from Claude.';
+                res = '';
             }
         }
         catch (err) {

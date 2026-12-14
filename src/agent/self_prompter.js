@@ -1,6 +1,5 @@
 const STOPPED = 0
 const ACTIVE = 1
-const PAUSED = 2
 export class SelfPrompter {
     constructor(agent) {
         this.agent = agent;
@@ -32,25 +31,17 @@ export class SelfPrompter {
         return this.state === STOPPED;
     }
 
-    isPaused() {
-        return this.state === PAUSED;
-    }
-
     async handleLoad(prompt, state) {
-        if (state == undefined)
+        // anything but active is stopped: a memory saved by an older version may hold a paused state, which is gone
+        if (state !== ACTIVE)
             state = STOPPED;
         this.state = state;
         this.prompt = prompt;
-        if (state !== STOPPED && !prompt)
+        if (state === ACTIVE && !prompt)
             throw new Error('No prompt loaded when self-prompting is active');
         if (state === ACTIVE) {
             await this.start(prompt);
         }
-    }
-
-    setPromptPaused(prompt) {
-        this.prompt = prompt;
-        this.state = PAUSED;
     }
 
     async startLoop() {
@@ -63,7 +54,7 @@ export class SelfPrompter {
         let no_command_count = 0;
         const MAX_NO_COMMAND = 3;
         while (!this.interrupt) {
-            const msg = `You are self-prompting with the goal: '${this.prompt}'. Your next response MUST contain a command with this syntax: !commandName. Respond:`;
+            const msg = `You are self-prompting with the goal: '${this.prompt}'. Your next response MUST end with a command block. Respond:`;
             
             let used_command = await this.agent.handleMessage('system', msg, -1);
             if (!used_command) {
@@ -125,15 +116,8 @@ export class SelfPrompter {
         this.state = STOPPED;
     }
 
-    async pause() {
-        this.interrupt = true;
-        await this.agent.actions.stop();
-        this.stopLoop();
-        this.state = PAUSED;
-    }
-
     shouldInterrupt(is_self_prompt) { // to be called from handleMessage
-        return is_self_prompt && (this.state === ACTIVE || this.state === PAUSED) && this.interrupt;
+        return is_self_prompt && this.state === ACTIVE && this.interrupt;
     }
 
     handleUserPromptedCmd(is_self_prompt, is_action) {

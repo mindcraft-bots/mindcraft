@@ -1,0 +1,7 @@
+# copies of the agent framework that candidates are developed in, and what runs produce
+solutions/
+results/
+# this machine's own settings, over config.json
+config.local.json
+# courses agents are working on. One is moved to saved/, and so into git, only when the human approves it
+courses/lab/experimental/

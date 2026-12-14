@@ -1,0 +1,65 @@
+{
+    "logs": {
+        "collect": ["oak_log", "birch_log", "spruce_log", "dark_oak_log", "jungle_log", "acacia_log", "cherry_log", "mangrove_log"],
+        "item": "#minecraft:logs",
+        "weight": 1,
+        "tools": [["axe", ["stone", "iron"], 0.6]]
+    },
+    "sand": {
+        "collect": ["sand"],
+        "item": "minecraft:sand",
+        "weight": 1,
+        "tools": [["shovel", ["stone", "iron"], 0.6]]
+    },
+    "coal": {
+        "collect": ["coal_ore"],
+        "search": ["coal_ore", "deepslate_coal_ore"],
+        "item": "minecraft:coal",
+        "weight": 2,
+        "tools": [["pickaxe", ["wooden", "stone", "iron"], 1]]
+    },
+    "iron": {
+        "collect": ["iron_ore"],
+        "search": ["iron_ore", "deepslate_iron_ore"],
+        "item": "minecraft:raw_iron",
+        "weight": 2,
+        "tools": [["pickaxe", ["stone", "iron"], 1]]
+    },
+    "diamonds": {
+        "collect": ["diamond_ore"],
+        "search": ["deepslate_diamond_ore", "diamond_ore"],
+        "item": "minecraft:diamond",
+        "weight": 3,
+        "tools": [["pickaxe", ["iron", "diamond"], 1]]
+    },
+    "obsidian": {
+        "collect": ["obsidian"],
+        "item": "minecraft:obsidian",
+        "weight": 3,
+        "tools": [["pickaxe", ["diamond"], 1]]
+    },
+    "quartz": {
+        "collect": ["nether_quartz_ore"],
+        "item": "minecraft:quartz",
+        "weight": 1,
+        "tools": [["pickaxe", ["wooden", "stone", "iron"], 1]]
+    },
+    "gravel": {
+        "collect": ["gravel"],
+        "item": "minecraft:gravel",
+        "weight": 1,
+        "tools": [["shovel", ["stone", "iron"], 0.6]]
+    },
+    "glowstone": {
+        "collect": ["glowstone"],
+        "item": "minecraft:glowstone_dust",
+        "weight": 3,
+        "tools": [["pickaxe", ["stone", "iron"], 0.6]]
+    },
+    "debris": {
+        "collect": ["ancient_debris"],
+        "item": "minecraft:ancient_debris",
+        "weight": 3,
+        "tools": [["pickaxe", ["diamond"], 1]]
+    }
+}
