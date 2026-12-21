@@ -84,6 +84,7 @@ export function historyPage(folder, { before, limit } = {}) {
                 content: typeof turn.content === 'string' ? turn.content : JSON.stringify(turn.content ?? ''),
                 time: Number.isFinite(turn.time) ? turn.time : null,
                 live: part.live,
+                usage: turn.usage && typeof turn.usage === 'object' ? turn.usage : null,
             };
             if (i === 0 && !part.live) row.opens = part.started ?? 0;
             turns.push(row);

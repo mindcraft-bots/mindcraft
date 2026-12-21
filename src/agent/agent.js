@@ -306,6 +306,8 @@ export class Agent {
                 this.prompting--;
             }
 
+            const usage = this.prompter.last_usage ?? null;
+
             console.log(`${this.name} full response to ${source}: ""${res}""`);
 
             if (res.trim().length === 0) {
@@ -317,7 +319,7 @@ export class Agent {
 
             if (command) { // ends with a command block
                 res = res.substring(0, command.end); // everything after the command is ignored
-                await this.history.add(this.name, res);
+                await this.history.add(this.name, res, { usage });
                 const pre_message = res.substring(0, command.start).trim();
 
                 if (command.error) {
@@ -347,7 +349,7 @@ export class Agent {
             }
             else { // conversation response
                 this.routeResponse(source, res);
-                await this.history.add(this.name, res);
+                await this.history.add(this.name, res, { usage });
                 break;
             }
             

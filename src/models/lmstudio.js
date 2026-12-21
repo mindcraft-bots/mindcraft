@@ -1,5 +1,6 @@
 import OpenAIApi from 'openai';
 import { strictFormat } from '../utils/text.js';
+import { normalizeUsage } from '../utils/usage.js';
 
 export class LMStudio {
     static prefix = 'lmstudio';
@@ -30,6 +31,7 @@ export class LMStudio {
                 throw new Error('Context length exceeded');
             console.log('Received.');
             res = completion.choices[0].message.content;
+            this.usage = normalizeUsage(completion.usage);
             if (res.includes('</think>')) {
                 if (!res.includes('<think>')) res = '<think>' + res;
                 res = res.replace(/<think>[\s\S]*?<\/think>/g, '').trim();

@@ -10,6 +10,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { selectAPI, createModel } from './_model_map.js';
 import { profileDefaults } from '../utils/profiles.js';
+import { normalizeUsage, formatUsage } from '../utils/usage.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -201,12 +202,13 @@ export class Prompter {
 
             try {
                 generation = await this.chat_model.sendRequest(messages, prompt);
+                this.last_usage = normalizeUsage(this.chat_model.usage);
                 if (typeof generation !== 'string') {
                     console.error('Error: Generated response is not a string', generation);
                     throw new Error('Generated response is not a string');
                 }
                 console.log("Generated response:", generation);
-                await this._saveLog(prompt, messages, generation, 'conversation');
+                await this._saveLog(prompt, messages, generation, 'conversation', this.last_usage);
 
             } catch (error) {
                 console.error('Error during message generation or file writing:', error);
@@ -241,11 +243,12 @@ export class Prompter {
             prompt = this.profile.coding;
             prompt = await this.replaceStrings(prompt, messages, this.coding_examples);
             resp = await this.code_model.sendRequest(messages, prompt);
+            this.last_usage = normalizeUsage(this.code_model.usage);
         } finally {
             // a request that throws left this set, and no code was written again until a restart
             this.awaiting_coding = false;
         }
-        await this._saveLog(prompt, messages, resp, 'coding');
+        await this._saveLog(prompt, messages, resp, 'coding', this.last_usage);
         return resp;
     }
 
@@ -254,7 +257,8 @@ export class Prompter {
         let prompt = this.profile.saving_memory;
         prompt = await this.replaceStrings(prompt, null, null, to_summarize);
         let resp = await this.chat_model.sendRequest([], prompt);
-        await this._saveLog(prompt, to_summarize, resp, 'memSaving');
+        this.last_usage = normalizeUsage(this.chat_model.usage);
+        await this._saveLog(prompt, to_summarize, resp, 'memSaving', this.last_usage);
         if (resp?.includes('</think>')) {
             const [_, afterThink] = resp.split('</think>')
             resp = afterThink;
@@ -269,11 +273,12 @@ export class Prompter {
         return await this.vision_model.sendVisionRequest(messages, prompt, imageBuffer);
     }
 
-    async _saveLog(prompt, messages, generation, tag) {
+    async _saveLog(prompt, messages, generation, tag, usage) {
         if (!settings.log_all_prompts)
             return;
         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const logEntry = `[${timestamp}] \nPrompt:\n${prompt}\n\nConversation:\n${JSON.stringify(messages, null, 2)}\n\nResponse:\n${generation}\n\n`;
+        const usageLine = formatUsage(usage);
+        const logEntry = `[${timestamp}] \nPrompt:\n${prompt}\n\nConversation:\n${JSON.stringify(messages, null, 2)}\n\nResponse:\n${generation}\n\nToken usage: ${usageLine || 'unknown'}\n\n`;
         const logFile = `${tag}_${timestamp}.txt`;
         await this._saveToFile(logFile, logEntry);
     }

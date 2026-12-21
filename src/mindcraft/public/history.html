@@ -83,6 +83,7 @@
         .turn.assistant { align-self: flex-end; background: #2a5a88; color: #f2f7fc; border-radius: 14px 14px 4px 14px; }
         .turn.assistant .who { color: #cfe6fb; }
         .turn.assistant .cmd { color: #bcdcf7; }
+        .turn .usage { display: block; font-size: 0.75em; opacity: 0.72; margin-top: 3px; font-variant-numeric: tabular-nums; }
         .turn.system { color: var(--muted); font-size: 0.92em; }
         .turn.system .who { color: var(--amber); }
         /* between the bubbles: where a run's stored turns begin, and where what is still in context begins */
@@ -242,6 +243,20 @@
             }
             return html + proseHTML(text.slice(last));
         }
+        const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+        function formatCount(n) {
+            n = Number(n);
+            if (!Number.isFinite(n)) return String(n);
+            return compact.format(n);
+        }
+        function usageLabel(u) {
+            if (!u || typeof u !== 'object') return '';
+            const parts = [];
+            if (u.prompt_tokens != null) parts.push(`in ${formatCount(u.prompt_tokens)}`);
+            if (u.completion_tokens != null) parts.push(`out ${formatCount(u.completion_tokens)}`);
+            if (u.total_tokens != null) parts.push(`${formatCount(u.total_tokens)} total`);
+            return parts.join(' · ');
+        }
         function turnHTML(bot, turn) {
             let who = turn.role === 'assistant' ? bot : 'system';
             let text = String(turn.content ?? '');
@@ -255,7 +270,9 @@
             }
             const body = readableCommands && turn.role === 'assistant' ? readableHTML(text) : esc(text);
             const title = turn.time ? ` title="${esc(exact(turn.time))}"` : '';
-            return `<div class="turn ${esc(turn.role)}" data-n="${turn.n}"${title}><span class="who"${color}>${esc(who)}</span>${body}</div>`;
+            const usage = usageLabel(turn.usage);
+            const usageHtml = usage ? `<span class="usage" title="token usage">${usage}</span>` : '';
+            return `<div class="turn ${esc(turn.role)}" data-n="${turn.n}"${title}><span class="who"${color}>${esc(who)}</span>${body}${usageHtml}</div>`;
         }
 
         // ---- the page ----

@@ -1,6 +1,7 @@
 import { Mistral as MistralClient } from '@mistralai/mistralai';
 import { getKey } from '../utils/keys.js';
 import { strictFormat } from '../utils/text.js';
+import { normalizeUsage } from '../utils/usage.js';
 
 export class Mistral {
     static prefix = 'mistral';
@@ -56,6 +57,7 @@ export class Mistral {
             });
 
             result = response.choices[0].message.content;
+            this.usage = normalizeUsage(response.usage);
         } catch (err) {
             if (err.message.includes("A request containing images has been given to a model which does not have the 'vision' capability.")) {
                 result = "Vision is only supported by certain models.";

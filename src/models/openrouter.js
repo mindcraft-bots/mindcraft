@@ -1,6 +1,7 @@
 import OpenAIApi from 'openai';
 import { getKey, hasKey } from '../utils/keys.js';
 import { strictFormat } from '../utils/text.js';
+import { normalizeUsage } from '../utils/usage.js';
 
 export class OpenRouter {
     static prefix = 'openrouter';
@@ -45,6 +46,7 @@ export class OpenRouter {
             }
             console.log('Received.');
             res = completion.choices[0].message.content;
+            this.usage = normalizeUsage(completion.usage);
         } catch (err) {
             console.error('Error while awaiting response:', err);
             // If the error indicates a context-length problem, we can slice the turns array, etc.
