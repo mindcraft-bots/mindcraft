@@ -1,0 +1,140 @@
+import settings from '../../settings.js';
+
+export const DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS = Object.freeze({
+    mode: 'delicate',
+    radius: 4,
+    threshold: 9,
+    strategy: 'stepped',
+    step: 2,
+    selection: 'first_valid',
+    bisectDepth: 2,
+});
+
+export const SCHEMATIC_PLACEMENT_MODES = Object.freeze([
+    'delicate', 'raise', 'clearing',
+]);
+
+const OPTION_DEFINITIONS = Object.freeze([
+    { argument: 'mode', setting: 'schematic_placement_mode', fallback: 'mode' },
+    { argument: 'radius', setting: 'schematic_search_radius', fallback: 'radius' },
+    { argument: 'threshold', setting: 'schematic_search_threshold', fallback: 'threshold' },
+    { argument: 'strategy', setting: 'schematic_search_strategy', fallback: 'strategy' },
+    { argument: 'step', setting: 'schematic_search_step', fallback: 'step' },
+    { argument: 'selection', setting: 'schematic_search_policy', fallback: 'selection' },
+    { argument: 'bisectDepth', setting: 'schematic_search_bisect_depth', fallback: 'bisectDepth' },
+]);
+
+const ALLOWED_ARGUMENTS = new Set(OPTION_DEFINITIONS.map(({ argument }) => argument));
+const ALLOWED_SETTINGS = new Set([
+    'schematic_placement_mode',
+    ...OPTION_DEFINITIONS.slice(1).map(({ setting }) => setting),
+]);
+
+export class SchematicPlacementOptionsError extends TypeError {
+    constructor(code, field, message) {
+        super(message);
+        this.name = 'SchematicPlacementOptionsError';
+        this.code = code;
+        this.field = field;
+    }
+}
+
+function fail(code, field, message) {
+    throw new SchematicPlacementOptionsError(code, field, message);
+}
+
+function validateValue(argument, value, source) {
+    const definition = OPTION_DEFINITIONS.find(({ argument: key }) => key === argument);
+    const label = source === 'settings' ? `setting ${definition.setting}` : `option ${argument}`;
+    if (argument === 'mode') {
+        if (!SCHEMATIC_PLACEMENT_MODES.includes(value)) {
+            fail(source === 'settings' ? 'SCHEMATIC_INVALID_CONFIG' : 'SCHEMATIC_INVALID_OPTION', argument,
+                `${label} must be delicate, raise, or clearing`);
+        }
+        return;
+    }
+
+    const valid = {
+        radius: () => Number.isSafeInteger(value) && value >= 0 && value <= 16,
+        threshold: () => Number.isSafeInteger(value) && value >= 1 && value <= 4097,
+        strategy: () => ['all', 'stepped', 'bisect'].includes(value),
+        step: () => Number.isSafeInteger(value) && value >= 1 && value <= 16,
+        selection: () => ['first_valid', 'exhaustive'].includes(value),
+        bisectDepth: () => Number.isSafeInteger(value) && value >= 0 && value <= 3,
+    }[argument]();
+    if (!valid) {
+        const ranges = {
+            radius: 'an integer from 0 to 16',
+            threshold: 'an integer from 1 to 4097',
+            strategy: 'all, stepped, or bisect',
+            step: 'an integer from 1 to 16',
+            selection: 'first_valid or exhaustive',
+            bisectDepth: 'an integer from 0 to 3',
+        };
+        fail(source === 'settings' ? 'SCHEMATIC_INVALID_CONFIG' : 'SCHEMATIC_INVALID_OPTION', argument,
+            `${label} must be ${ranges[argument]}`);
+    }
+}
+
+function requireObject(value, label) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new TypeError(`${label} must be an object`);
+    }
+}
+
+function rejectUnsupportedParameters(namedArgs, config) {
+    for (const key of Object.keys(namedArgs)) {
+        if (!ALLOWED_ARGUMENTS.has(key)) {
+            fail('SCHEMATIC_INVALID_OPTION', key, `Unsupported schematic option: ${key}`);
+        }
+    }
+    for (const key of Object.keys(config)) {
+        if (key.startsWith('schematic_') && !ALLOWED_SETTINGS.has(key)) {
+            fail('SCHEMATIC_INVALID_CONFIG', key, `Unsupported schematic setting: ${key}`);
+        }
+    }
+    if (config.schematics_dir !== undefined && config.schematics_dir !== null
+        && typeof config.schematics_dir !== 'string') {
+        fail('SCHEMATIC_INVALID_CONFIG', 'schematics_dir', 'setting schematics_dir must be a path string');
+    }
+}
+
+/** Resolve command options over local settings over built-ins, validating every configured value first. */
+export function resolveSchematicPlacementOptions(namedArgs = {}, config = settings) {
+    requireObject(namedArgs, 'named schematic options');
+    requireObject(config, 'schematic settings');
+    rejectUnsupportedParameters(namedArgs, config);
+
+    // A bad local value is a configuration error even when a command supplies an override.
+    for (const { argument, setting } of OPTION_DEFINITIONS) {
+        const configuredValue = config[setting];
+        if (configuredValue !== undefined && configuredValue !== null) {
+            validateValue(argument, configuredValue, 'settings');
+        }
+    }
+
+    const resolved = {};
+    const sources = {};
+    for (const { argument, setting, fallback } of OPTION_DEFINITIONS) {
+        const explicitValue = namedArgs[argument];
+        const configuredValue = config[setting];
+        if (explicitValue !== undefined && explicitValue !== null) {
+            validateValue(argument, explicitValue, 'argument');
+            resolved[argument] = explicitValue;
+            sources[argument] = 'argument';
+        } else if (configuredValue !== undefined && configuredValue !== null) {
+            resolved[argument] = configuredValue;
+            sources[argument] = 'settings';
+        } else {
+            resolved[argument] = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS[fallback];
+            sources[argument] = 'default';
+        }
+    }
+
+    return Object.freeze({
+        ...resolved,
+        modeSource: sources.mode,
+        sources: Object.freeze(sources),
+        allowsReviewedVegetationClearing: resolved.mode === 'clearing',
+    });
+}
