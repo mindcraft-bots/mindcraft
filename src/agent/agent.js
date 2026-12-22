@@ -6,8 +6,10 @@ import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
 import { watchAggro, isHostile } from './library/mobs.js';
 import { installReflexes } from './reflexes.js';
-import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands } from './commands/index.js';
+import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands, buildCommand } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
+import { cancelSchematicBuild } from './commands/actions.js';
+import { parseSchematicRequest } from './commands/schematic-request.js';
 import { SelfPrompter } from './self_prompter.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
 import { serverProxy, sendOutputToServer } from './mindserver_proxy.js';
@@ -36,6 +38,8 @@ export class Agent {
         // what players said within settings.listen_cooldown of each other, waiting to be answered together
         this.player_messages = [];
         this.player_message_timer = null;
+        this._schematicCommandSource = null;
+        this._schematicClearPrompt = null;
         // timers the agent set for itself with !setTimer: {seconds, message, at, handle}. Saved with the memory
         this.timers = [];
         this._disconnectHandled = false;
@@ -169,7 +173,16 @@ export class Agent {
 
 		this.respondFunc = respondFunc;
 
-        this.bot.on('whisper', respondFunc);
+        const respondOrConfirmSchematic = (username, message) => {
+            const pending = this._schematicClearPrompt;
+            if (pending && username === pending.source) {
+                const answer = String(message).trim().toLowerCase();
+                if (/^(?:yes|y)$/.test(answer)) { pending.finish(true); return; }
+                if (/^(?:no|n)$/.test(answer)) { pending.finish(false); return; }
+            }
+            respondFunc(username, message);
+        };
+        this.bot.on('whisper', respondOrConfirmSchematic);
         
         this.bot.on('chat', (username, message, translate) => {
             // the output of another player's command, like "[steve: Set the time to 1000]", looks like chat from them
@@ -177,7 +190,7 @@ export class Agent {
             // open chat is answered only by a bot that is the one agent in the game: with more, every one of them
             // would answer, so they are whispered to. An agent that is not in the game does not count
             if (serverProxy.getNumOtherAgents() > 0) return;
-            respondFunc(username, message);
+            respondOrConfirmSchematic(username, message);
         });
 
         // Set up auto-eat
@@ -218,6 +231,7 @@ export class Agent {
     }
 
     requestInterrupt() {
+        this.cancelSchematicConsent();
         this.bot.interrupt_code = true;
         this.bot.stopDigging();
         this.bot.collectBlock.cancelTask();
@@ -228,6 +242,53 @@ export class Agent {
     clearBotLogs() {
         this.bot.output = '';
         this.bot.interrupt_code = false;
+    }
+
+    cancelSchematicConsent() {
+        this._schematicClearPrompt?.finish(false);
+    }
+
+    requestSchematicClearConsent({ source, isCurrent }) {
+        return this.requestSchematicConsent({ source, isCurrent,
+            message: 'This schematic site contains reviewed vegetation. Clear only those approved plants for this build? Reply yes or no within 30 seconds.' });
+    }
+
+    requestSchematicContinuationConsent({ source, isCurrent, record }) {
+        const detail = record ? `${record.pack}/${record.name}@${record.release} (${record.mode}, ${record.orientation})` : 'the remembered schematic';
+        return this.requestSchematicConsent({ source, isCurrent,
+            message: `Continue ${detail} at its remembered site after fresh validation? Reply yes or no within 30 seconds. No previous clearing approval is reused.` });
+    }
+
+    async requestSchematicConsent({ source, isCurrent, message }) {
+        const allowedSource = typeof source === 'string' && source.length > 0 && source !== this.name &&
+            !serverProxy.isOtherAgent(source) &&
+            (settings.only_chat_with.length === 0 || settings.only_chat_with.includes(source));
+        if (!allowedSource || typeof this.bot?.whisper !== 'function' || typeof isCurrent !== 'function' ||
+            this.bot.interrupt_code || !isCurrent()) return false;
+        this.cancelSchematicConsent();
+        return await new Promise((resolve) => {
+            let settled = false;
+            let timeout;
+            let poll;
+            const finish = (approved) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeout);
+                clearInterval(poll);
+                if (this._schematicClearPrompt?.finish === finish) this._schematicClearPrompt = null;
+                let current = false;
+                try { current = isCurrent(); } catch { /* fail closed */ }
+                resolve(approved === true && current && !this.bot.interrupt_code);
+            };
+            this._schematicClearPrompt = { source, finish };
+            timeout = setTimeout(() => finish(false), 30_000);
+            poll = setInterval(() => {
+                let current = false;
+                try { current = isCurrent(); } catch { /* fail closed */ }
+                if (!current || this.bot.interrupt_code) finish(false);
+            }, 100);
+            try { this.bot.whisper(source, message); } catch { finish(false); }
+        });
     }
 
     shutUp() {
@@ -259,6 +320,19 @@ export class Agent {
         const from_other_bot = serverProxy.isOtherAgent(source);
 
         if (!self_prompt && !from_other_bot) { // from a player, who can type commands the old way, like !stop
+            const schematicRequest = parseSchematicRequest(message, {
+                botName: this.name,
+                knownBotNames: (serverProxy.getAgents?.() ?? []).map((agent) => agent.name),
+            });
+            if (schematicRequest.kind === 'other-bot') return false;
+            if (schematicRequest.kind === 'error') {
+                this.routeResponse(source, schematicRequest.message);
+                return false;
+            }
+            if (schematicRequest.kind === 'request') {
+                await this.runUserCommand(source, buildCommand(schematicRequest.commandName, schematicRequest.params), message);
+                return true;
+            }
             const user_command_name = containsLegacyCommand(message);
             if (user_command_name) {
                 if (!commandExists(user_command_name)) {
@@ -332,9 +406,17 @@ export class Agent {
                 if (checkInterrupt()) break;
                 this.self_prompter.handleUserPromptedCmd(self_prompt, isAction(command.commandName));
 
+                if (isAction(command.commandName) && !['!buildSchematic', '!continueSchematic'].includes(command.commandName)) {
+                    cancelSchematicBuild(this, command.commandName === '!stop' ? 'explicit-stop' : 'replacement');
+                }
+
                 this.routeResponse(source, pre_message, command);
 
-                let execute_res = await executeCommand(this, command);
+                const previousSource = this._schematicCommandSource;
+                this._schematicCommandSource = source;
+                let execute_res;
+                try { execute_res = await executeCommand(this, command); }
+                finally { this._schematicCommandSource = previousSource; }
                 const command_name = command.commandName;
 
                 console.log('Agent executed:', command_name, 'and got:', execute_res);
@@ -378,7 +460,14 @@ export class Agent {
             // the model only sees this one of the commands a player gives, since it writes the code from it
             await this.history.add(source, message ?? command.params.prompt);
         }
-        const result = await executeCommand(this, command);
+        if (isAction(command.commandName) && !['!buildSchematic', '!continueSchematic'].includes(command.commandName)) {
+            cancelSchematicBuild(this, command.commandName === '!stop' ? 'explicit-stop' : 'replacement');
+        }
+        const previousSource = this._schematicCommandSource;
+        this._schematicCommandSource = source;
+        let result;
+        try { result = await executeCommand(this, command); }
+        finally { this._schematicCommandSource = previousSource; }
         if (result)
             this.routeResponse(source, result);
         return result;

@@ -1,7 +1,23 @@
+import fs from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import process from 'node:process';
 import * as skills from '../library/skills.js';
+import { makeItem } from '../../utils/mcdata.js';
 import settings from '../settings.js';
 import { serverProxy } from '../mindserver_proxy.js';
 import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USED_ON, DESTINATION, LOOKED_AT, FOLLOWED } from './target.js';
+import { discoverSchematics, selectSchematic, selectSchematicByPrefix } from '../library/schematic/catalog.js';
+import { parseBoundedNbt, SCHEMATIC_NBT_LIMIT } from '../library/schematic/nbt.js';
+import { readValidatedSchematicTree } from '../library/schematic/readers.js';
+import { createActiveRegistryAdapter, previewSchematicMaterials, previewSchematicShoppingList } from '../library/schematic/registry.js';
+import { transformSchematic } from '../library/schematic/transforms.js';
+import { cancelSchematicExecution, executeSchematic } from '../library/schematic/executor.js';
+import { resolveSchematicPlacementOptions } from '../library/schematic/placement-options.js';
+import { continueRememberedSchematic } from '../library/schematic/continuation.js';
+import { createSchematicOperationMemory } from '../library/schematic/operation-memory.js';
+import { Vec3 } from 'vec3';
 
 function runAsAction (actionFn, resume = false, timeout = -1) {
     let actionLabel = null;  // Will be set on first use
@@ -30,6 +46,269 @@ async function forEachItem(agent, items, fn) {
     for (const [item_name, num] of Object.entries(items)) {
         if (agent.bot.interrupt_code) break;
         await fn(item_name, num);
+    }
+}
+
+const schematicBuilds = new WeakMap();
+const schematicAir = new Set(['air', 'cave_air', 'void_air']);
+const defaultOperationMemory = createSchematicOperationMemory({ rootDir: process.cwd() });
+
+function operationMemory(agent) {
+    return agent?.schematicOperationMemory ?? defaultOperationMemory;
+}
+
+export function cancelSchematicBuild(agent, reason = 'replacement') {
+    const pending = schematicBuilds.get(agent);
+    if (pending) pending.cancelled = true;
+    schematicBuilds.delete(agent);
+    return cancelSchematicExecution(agent?.bot, reason);
+}
+
+function validatedToSchematic(validated, registry, origin, operations = []) {
+    const [x, y, z] = validated.dims;
+    const states = validated.states.map((state) => {
+        const definition = registry.getBlockByName(state.name);
+        const variant = definition?.schematicStates?.find((candidate) => candidate &&
+            JSON.stringify(Object.entries(candidate.properties ?? {}).sort()) === JSON.stringify(Object.entries(state.properties ?? {}).sort()));
+        if (!variant || !Number.isSafeInteger(variant.stateId)) {
+            throw new Error(`Active canonical state table is unavailable for ${state.name}${JSON.stringify(state.properties)}`);
+        }
+        return { name: state.name, stateId: variant.stateId, properties: { ...variant.properties } };
+    });
+    const toVector = (value) => value && ({ x: value[0], y: value[1], z: value[2] });
+    return transformSchematic({
+        version: validated.version,
+        size: { x, y, z },
+        offset: toVector(validated.offset ?? [0, 0, 0]),
+        ...(validated.anchor ? { anchor: toVector(validated.anchor) } : {}),
+        cells: validated.indices.map((stateIndex) => states[stateIndex]),
+    }, { operations, origin, registry });
+}
+
+async function readSchematicFile(filePath) {
+    const file = await fs.open(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    try {
+        const stat = await file.stat();
+        if (!stat.isFile()) throw new Error('selected schematic path is not a regular file');
+        if (stat.size > SCHEMATIC_NBT_LIMIT) throw new RangeError('schematic file exceeds the 32 MiB input limit');
+        const chunks = [];
+        let total = 0;
+        while (total <= SCHEMATIC_NBT_LIMIT) {
+            const chunk = Buffer.alloc(Math.min(64 * 1024, SCHEMATIC_NBT_LIMIT + 1 - total));
+            const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
+            if (bytesRead === 0) break;
+            total += bytesRead;
+            if (total > SCHEMATIC_NBT_LIMIT) throw new RangeError('schematic file exceeds the 32 MiB input limit');
+            chunks.push(chunk.subarray(0, bytesRead));
+        }
+        return Buffer.concat(chunks, total);
+    } finally {
+        await file.close();
+    }
+}
+
+async function loadValidatedSchematic(agent, pack, name, format, version, prefix) {
+    const catalog = await discoverSchematics();
+    const selection = { pack, ...(name ? { name } : { prefix }), version, ...(format ? { format } : {}) };
+    const entry = prefix === undefined ? selectSchematic(catalog, selection) : selectSchematicByPrefix(catalog, selection);
+    const registry = createActiveRegistryAdapter(agent.bot);
+    const source = await readSchematicFile(entry.path);
+    const parsed = await parseBoundedNbt(source, 'big');
+    const validated = readValidatedSchematicTree(parsed.parsed, entry.version, entry.format, { registry });
+    const sourceFingerprint = createHash('sha256').update(source).digest('hex');
+    return { catalog, entry, registry, validated, sourceFingerprint };
+}
+
+async function placeSchematicCell({ bot, cell, position, Vec3Class }) {
+    if (bot.interrupt_code) throw new Error('schematic placement interrupted before cell edit');
+    const targetPosition = new Vec3Class(position.x, position.y, position.z);
+    const target = bot.blockAt(targetPosition);
+    if (!target || !schematicAir.has(target.name)) {
+        throw new Error(`refusing to replace changed or non-air target at ${position.x},${position.y},${position.z}`);
+    }
+    if (bot.modes?.isOn?.('cheat')) {
+        const properties = Object.entries(cell.properties).map(([key, value]) => `${key}=${value}`).join(',');
+        bot.chat(`/setblock ${position.x} ${position.y} ${position.z} minecraft:${cell.name}${properties ? `[${properties}]` : ''} keep`);
+        return;
+    }
+    let item = bot.inventory?.findInventoryItem?.(cell.name);
+    if (!item && bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function') {
+        await bot.creative.setInventorySlot(36, makeItem(cell.name, 1));
+        item = bot.inventory?.findInventoryItem?.(cell.name);
+    }
+    if (!item) throw new Error(`required inventory item unavailable: ${cell.name}`);
+    if (typeof bot.equip !== 'function' || typeof bot.placeBlock !== 'function') {
+        throw new Error('connected bot does not expose safe single-cell placement APIs');
+    }
+    const supports = [
+        { offset: [-1, 0, 0], face: [1, 0, 0] }, { offset: [1, 0, 0], face: [-1, 0, 0] },
+        { offset: [0, -1, 0], face: [0, 1, 0] }, { offset: [0, 1, 0], face: [0, -1, 0] },
+        { offset: [0, 0, -1], face: [0, 0, 1] }, { offset: [0, 0, 1], face: [0, 0, -1] },
+    ];
+    const support = supports.map(({ offset, face }) => ({
+        block: bot.blockAt(targetPosition.offset(...offset)), face: new Vec3Class(...face),
+    })).find(({ block }) => block?.boundingBox === 'block' && !schematicAir.has(block.name));
+    if (!support) throw new Error(`no solid adjacent support for safe placement at ${position.x},${position.y},${position.z}`);
+    await bot.equip(item, 'hand');
+    await bot.lookAt?.(targetPosition.offset(0.5, 0.5, 0.5), true);
+    await bot.placeBlock(support.block, support.face);
+}
+
+async function settleSchematicCell({ bot }) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    if (bot.interrupt_code) return;
+}
+
+function normalizeOrientation(value) {
+    const orientation = value === undefined || value === null ? 'north' : String(value).trim().toLowerCase();
+    if (!['north', 'east', 'south', 'west'].includes(orientation)) {
+        throw new TypeError('orientation must be north, east, south, or west');
+    }
+    return orientation;
+}
+
+function resolveTargetOrigin(bot, coordinates) {
+    const provided = coordinates.map((coordinate) => coordinate !== undefined && coordinate !== null);
+    if (provided.some(Boolean) && !provided.every(Boolean)) throw new TypeError('coordinates x, y, and z must be supplied together');
+    const target = provided.every(Boolean) ? coordinates : [bot.entity?.position?.x, bot.entity?.position?.y, bot.entity?.position?.z];
+    if (!target.every(Number.isFinite)) throw new TypeError('target coordinates must all be finite');
+    return Object.freeze({ x: Math.floor(target[0]), y: Math.floor(target[1]), z: Math.floor(target[2]) });
+}
+
+function readInventorySnapshot(agent) {
+    const items = typeof agent.bot.inventory?.items === 'function' ? agent.bot.inventory.items() : null;
+    if (items !== null && !Array.isArray(items)) throw new Error('connected bot inventory stack API returned an invalid snapshot');
+    return items;
+}
+
+function renderSurvivalMaterialPreview(agent, build, preview, inventoryItems) {
+    if (preview === undefined) {
+        inventoryItems ??= readInventorySnapshot(agent);
+        preview = previewSchematicMaterials(build.schematic, build.registry, inventoryItems);
+    }
+    const lines = [`Survival material preview for ${build.pack}/${build.name}@${build.version} (non-destructive; not a guarantee of obtainability or placement):`];
+    if (preview.items.length === 0) lines.push('- No fully verified gatherable item requirements.');
+    for (const item of preview.items) {
+        const inventory = item.available === null ? 'available/shortfall unknown (inventory snapshot unavailable)' :
+            `available ${item.available}, shortfall ${item.shortfall}`;
+        lines.push(`- ${item.itemName} (registry item ${item.itemId}): required ${item.required}, ${inventory}`);
+    }
+    if (preview.unresolved.length > 0) {
+        lines.push('Unresolved states (no quantity claimed):');
+        for (const entry of preview.unresolved) lines.push(`- ${entry.state}: ${entry.reason}`);
+    }
+    return lines.join('\n');
+}
+
+async function prepareSchematicBuild(agent, pack, name, format, { placementOptions = {}, orientation: requestedOrientation,
+    coordinates = [undefined, undefined, undefined], prefix } = {}) {
+    if (!pack || Boolean(name) === Boolean(prefix)) throw new Error('A schematic build requires an exact pack and exactly one of name or numeric prefix.');
+    const resolvedPlacement = resolveSchematicPlacementOptions(placementOptions);
+    const bot = agent.bot;
+    const version = bot.version;
+    const origin = resolveTargetOrigin(bot, coordinates);
+    const orientation = normalizeOrientation(requestedOrientation);
+    const operations = orientation === 'east' ? ['rotate90'] : orientation === 'south' ? ['rotate180'] :
+        orientation === 'west' ? ['rotate270'] : [];
+    const { catalog, entry, registry, validated, sourceFingerprint } = await loadValidatedSchematic(agent, pack, name, format, version, prefix);
+    const schematic = validatedToSchematic(validated, registry, origin, operations);
+    return { pack: entry.pack, name: entry.name, version, entry, registry, schematic, origin, orientation,
+        resolvedPlacement, sourceFingerprint, catalogWarnings: catalog.warnings, readerWarnings: validated.warnings };
+}
+
+function validateContinuationSupport({ bot, cell }) {
+    const offsets = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
+    return offsets.some(([x, y, z]) => {
+        const block = bot.blockAt(new Vec3(cell.position.x + x, cell.position.y + y, cell.position.z + z));
+        return block?.boundingBox === 'block' && !schematicAir.has(block.name);
+    });
+}
+
+async function buildSchematic(agent, { pack, name, prefix, format, mode, orientation, x, y, z,
+    radius, threshold, strategy, step, selection, bisectDepth, search }) {
+    let build;
+    try {
+        build = await prepareSchematicBuild(agent, pack, name, format, {
+            placementOptions: { mode, radius, threshold, strategy, step, selection, bisectDepth },
+            orientation, coordinates: [x, y, z], prefix,
+        });
+        for (const warning of [...build.catalogWarnings, ...build.readerWarnings]) {
+            skills.log(agent.bot, `Warning [${warning.code}]: ${warning.message}`);
+        }
+        const memory = operationMemory(agent);
+        build = { ...build, requestSource: agent._schematicCommandSource };
+        schematicBuilds.set(agent, build);
+        const result = await executeSchematic(agent.bot, build.schematic, {
+            placementOptions: build.resolvedPlacement,
+            planOptions: { search: search === true, horizontalSearch: search === true },
+            operationMemory: memory,
+            operationRecord: { schemaVersion: 1, pack: build.pack, name: build.name, release: build.entry.version,
+                format: build.entry.format, origin: build.origin, orientation: build.orientation, mode: build.resolvedPlacement.mode },
+            sourceIdentity: { path: build.entry.path, format: build.entry.format, version: build.entry.version, fingerprint: build.sourceFingerprint },
+            Vec3Class: Vec3,
+            placeCell: placeSchematicCell,
+            settle: settleSchematicCell,
+            requestClearConsent: ({ identity }) => agent.requestSchematicClearConsent?.({
+                source: build.requestSource,
+                isCurrent: () => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true &&
+                    agent.bot?.world === identity.world && agent.bot?.game?.dimension === identity.dimension &&
+                    agent.bot?._client === identity.client && agent.bot?.entity === identity.entity &&
+                    agent.bot?.version === identity.version && agent.bot?.registry === identity.registry,
+            }) ?? false,
+            isClearSiteCurrent: () => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true,
+            digObstruction: async ({ bot, block }) => {
+                if (bot.interrupt_code || !block?.diggable || typeof bot.dig !== 'function') {
+                    throw new Error('reviewed vegetation is no longer safely diggable');
+                }
+                await bot.dig(block, true);
+            },
+            cleanup: ({ bot }) => {
+                bot.stopDigging?.();
+                if (typeof bot.pathfinder?.setGoal === 'function') bot.pathfinder.setGoal(null);
+                else bot.pathfinder?.stop?.();
+            },
+        });
+        if (result.status === 'completed') {
+            skills.log(agent.bot, `Schematic ${build.pack}/${build.name}@${build.version} completed (${result.completedWork.length} confirmed cells) at ${result.origin.x},${result.origin.y},${result.origin.z} (${build.orientation}, ${result.mode}).`);
+        }
+    } catch (error) {
+        const message = `Schematic build failed: ${error.message}`;
+        skills.log(agent.bot, message);
+        return message;
+    } finally {
+        if (schematicBuilds.get(agent) === build) schematicBuilds.delete(agent);
+    }
+}
+
+async function continueSchematic(agent) {
+    try {
+        const source = agent._schematicCommandSource;
+        if (typeof source !== 'string' || !source || source === agent.name || serverProxy.isOtherAgent(source)) {
+            throw new Error('Schematic continuation requires an explicit player-issued request.');
+        }
+        const memory = operationMemory(agent);
+        const result = await continueRememberedSchematic({
+            bot: agent.bot, memory, explicitRequest: true, config: settings,
+            requestConfirmation: ({ record, firstMissingIndex, cellCount }) => agent.requestSchematicContinuationConsent?.({
+                source, record, firstMissingIndex, cellCount, isCurrent: () => !agent.bot?.interrupt_code,
+            }) ?? false,
+            Vec3Class: Vec3,
+            placeCell: placeSchematicCell,
+            validateContinuationSupport,
+            settle: settleSchematicCell,
+            cleanup: ({ bot }) => bot.stopDigging?.(),
+        });
+        const message = result.status === 'refused' ? `Schematic continuation refused by ${result.policy} policy.` :
+            result.status === 'unavailable' ? 'Schematic continuation is unavailable because no valid latest operation is remembered.' :
+                result.status === 'declined' ? 'Schematic continuation was declined; no blocks were placed.' :
+                    result.status === 'already-complete' ? 'The remembered schematic is already complete; no blocks were placed.' :
+                        `Schematic continuation completed from the remembered selected site (first missing cell ${result.firstMissingIndex ?? 'none'}).`;
+        skills.log(agent.bot, message);
+        return message;
+    } catch (error) {
+        const message = `Schematic continuation failed: ${error.message}`;
+        skills.log(agent.bot, message);
+        return message;
     }
 }
 
@@ -506,6 +785,78 @@ export const actionsList = [
         perform: runAsAction(async (agent) => {
             await skills.goToSurface(agent.bot);
         })
+    },
+    {
+        name: '!previewSchematicMaterials',
+        description: 'Show a non-destructive material preview for one exact compiled schematic, using the connected bot registry.',
+        params: {
+            'pack': { type: 'string', description: 'Exact pack directory name shown by listSchematics.' },
+            'name': { type: 'string', description: 'Exact schematic directory name shown by listSchematics.' },
+            'format': { type: 'string', description: 'Optional exact format (sponge or mcedit) when the catalogue has an ambiguous variant.', optional: true },
+        },
+        perform: runAsAction(async (agent, pack, name, format) => {
+            try {
+                const { catalog, entry, registry, validated } = await loadValidatedSchematic(agent, pack, name,
+                    format, agent.bot.version);
+                const inventory = readInventorySnapshot(agent);
+                let schematic;
+                let preview = validated.shoppingList
+                    ? previewSchematicShoppingList(validated.shoppingList, registry, inventory)
+                    : null;
+                if (preview == null) {
+                    const origin = resolveTargetOrigin(agent.bot, [undefined, undefined, undefined]);
+                    schematic = validatedToSchematic(validated, registry, origin);
+                    preview = previewSchematicMaterials(schematic, registry, inventory);
+                }
+                const message = renderSurvivalMaterialPreview(agent, { pack: entry.pack, name: entry.name,
+                    version: entry.version, schematic, registry }, preview, inventory);
+                for (const warning of [...catalog.warnings, ...validated.warnings]) {
+                    if (warning.code === 'shopping-list-invalid') {
+                        console.warn('Schematic material preview fallback:', warning);
+                        continue;
+                    }
+                    skills.log(agent.bot, `Warning [${warning.code}]: ${warning.message}`);
+                }
+                skills.log(agent.bot, message);
+                return message;
+            } catch (error) {
+                const message = `Schematic material preview failed: ${error.message}`;
+                skills.log(agent.bot, message);
+                return message;
+            }
+        }),
+    },
+    {
+        name: '!buildSchematic',
+        description: 'Build one exact compiled schematic at the bot position or explicit finite coordinates; supports delicate, raise, or clearing policies and cardinal orientation.',
+        params: {
+            'pack': { type: 'string', description: 'Exact pack directory name shown by listSchematics.' },
+            'name': { type: 'string', description: 'Exact schematic name; provide name or numeric prefix, but not both.', optional: true },
+            'prefix': { type: 'string', description: 'Numeric filename prefix inside the exact pack; provide name or prefix, but not both.', optional: true },
+            'format': { type: 'string', description: 'Optional exact format (sponge or mcedit).', optional: true },
+            'mode': { type: 'string', description: 'Optional placement policy: delicate, raise, or clearing.', optional: true },
+            'orientation': { type: 'string', description: 'Optional cardinal orientation: north, east, south, or west.', optional: true },
+            'x': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target X; supply x, y, and z together.', optional: true },
+            'y': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target Y; supply x, y, and z together.', optional: true },
+            'z': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target Z; supply x, y, and z together.', optional: true },
+            'radius': { type: 'int', description: 'Horizontal candidate search radius, 0–16.', optional: true },
+            'threshold': { type: 'int', description: 'Maximum candidate mismatch threshold.', optional: true },
+            'strategy': { type: 'string', description: 'Candidate sampling strategy: all, stepped, or bisect.', optional: true },
+            'step': { type: 'int', description: 'Stepped candidate sampling interval, 1–16.', optional: true },
+            'selection': { type: 'string', description: 'Candidate selection policy: first_valid or exhaustive.', optional: true },
+            'bisectDepth': { type: 'int', description: 'Candidate bisection sampling depth, 0–3.', optional: true },
+            'search': { type: 'boolean', description: 'Enable bounded horizontal candidate search.', optional: true, default: false },
+        },
+        perform: runAsAction((agent, pack, name, prefix, format, mode, orientation, x, y, z,
+            radius, threshold, strategy, step, selection, bisectDepth, search = false) =>
+            buildSchematic(agent, { pack, name, prefix, format, mode, orientation, x, y, z,
+                radius, threshold, strategy, step, selection, bisectDepth, search }), false, -1, { returnOnInterrupt: true }),
+    },
+    {
+        name: '!continueSchematic',
+        description: 'Explicitly analyze and continue the latest remembered core schematic at its saved site after fresh validation.',
+        params: {},
+        perform: runAsAction((agent) => continueSchematic(agent), false, -1, { returnOnInterrupt: true }),
     },
     {
         name: '!useOn',

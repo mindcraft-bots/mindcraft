@@ -176,6 +176,8 @@ function convertArg(command, name, param, value) {
                 arg = Number(arg.trim());
             if (typeof arg !== 'number' || Number.isNaN(arg))
                 return { error: `Param '${name}' of ${commandName} must be a ${TYPE_NAMES[param.type]}, but was given ${JSON.stringify(value)}.` };
+            if (param.finite && !Number.isFinite(arg))
+                return { error: `Param '${name}' of ${commandName} must be finite, but was given ${JSON.stringify(value)}.` };
             if (param.type === 'int' && !Number.isInteger(arg))
                 return { error: `Param '${name}' of ${commandName} must be a whole number, but was given ${value}.` };
             const domain = param.domain;
@@ -267,6 +269,19 @@ export function buildCommand(name, params = {}) {
             return { error: converted.error };
         args.push(converted.value);
         checked[param_name] = converted.value;
+    }
+    const groups = new Map();
+    for (const [paramName, param] of defined) {
+        if (!param.allOrNoneGroup) continue;
+        const group = groups.get(param.allOrNoneGroup) ?? [];
+        group.push(paramName);
+        groups.set(param.allOrNoneGroup, group);
+    }
+    for (const [groupName, names] of groups) {
+        const supplied = names.filter((paramName) => Object.hasOwn(checked, paramName)).length;
+        if (supplied !== 0 && supplied !== names.length) {
+            return { error: `${withoutBang(command.name)} requires all ${groupName} parameters together: ${names.join(', ')}.` };
+        }
     }
     return { commandName: command.name, args, params: checked };
 }
