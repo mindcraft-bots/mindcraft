@@ -43,6 +43,25 @@ The first example uses the bot's current position and the configured default pol
 
 Search is a modifier of the selected placement policy, not a separate policy. The catalogue never silently substitutes a different pack or schematic. If a selection is absent or ambiguous, inspect the listed variants and make the selection exact; where variants differ only by format, provide `format` as a named command parameter.
 
+## CLI-style Usage & Keyword Grammar Reference
+
+Notation: `<required>` is required, `[optional]` is optional, and `a|b` means choose one. These are exact core-runtime forms; chat wording that is not listed as accepted below is rejected rather than guessed.
+
+```text
+!listSchematics
+!previewSchematicMaterials <pack> <name> [<sponge|mcedit>]
+!buildSchematic <pack>/<name> [<delicate|raise|clearing>] [facing|rotated <north|east|south|west>] [nearby|search] [at [x=]<x> [y=]<y> [z=]<z>]
+!buildSchematic <pack> prefix=<prefix> [<delicate|raise|clearing>] [orientation=<north|east|south|west>] [search=true] [x=<x> y=<y> z=<z>]
+!continueSchematic
+<bot>, build <pack>/<name> [<delicate|raise|clearing>] [facing|rotated <north|east|south|west>] [nearby|search] [at [x=]<x> [y=]<y> [z=]<z>]
+<bot>, build [#]<prefix> <of|from> <pack> [<delicate|raise|clearing>] [facing|rotated <north|east|south|west>] [nearby|search] [at [x=]<x> [y=]<y> [z=]<z>]
+<bot>, continue building
+```
+
+The addressed-chat parser also accepts `build <pack> <name>`; prefix selectors require a numeric prefix and an `of` or `from` pack phrase. `at` coordinates must be all positional or all labeled, in `x`, `y`, `z` order. `facing` and `rotated` take one cardinal direction; a bare cardinal direction is also accepted. The only placement modes are `delicate`, `raise`, and `clearing`; `nearby` and `search` request bounded search.
+
+Token boundaries are strict: `build` is the accepted build verb (not `construct`, `place`, or `make`); `facing`/`rotated` do not accept `to the`; `find a flat spot`, `clear grass`, `exact`, and `with a foundation` are not aliases. The list and preview actions use the explicit bang commands above, not the phrases `list schematics` or `preview materials`. Of the listed conversational filler, only `please` is ignored (as are the parser's grammatical `the` and `schematic` tokens); `could you please`, `a cozy cottage`, `a small house`, and `around here` are not ignored filler. Any other unknown or trailing word fails closed.
+
 ## Placement policies and safety
 
 The only placement policies are:
