@@ -568,8 +568,10 @@ test('unsupported direct build policy is rejected before catalog or block access
         output: '',
     };
     const agent = { bot, actions: { async runAction(_label, fn) { await fn(); return { message: bot.output }; } } };
-    const result = await getCommand('buildSchematic').perform(agent, 'p', 'n', undefined, undefined, 'grading');
-    assert.match(result, /Schematic build failed:.*delicate, raise, or clearing/);
+    for (const mode of ['grading', 'destructive']) {
+        const result = await getCommand('buildSchematic').perform(agent, 'p', 'n', undefined, undefined, mode);
+        assert.match(result, /Schematic build failed:.*delicate, raise, or clearing/);
+    }
     assert.equal(reads, 0);
 });
 

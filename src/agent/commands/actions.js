@@ -17,7 +17,7 @@ import { validateMcEditStructure, validateSpongeStructure } from '../library/sch
 import { createActiveRegistryAdapter, previewSchematicMaterials, previewSchematicShoppingList,
     requireExactJavaRelease, resolveCanonicalBlockStates } from '../library/schematic/registry.js';
 import { transformSchematic } from '../library/schematic/transforms.js';
-import { cancelSchematicExecution, executeSchematic } from '../library/schematic/executor.js';
+import { assertSchematicExecutableMode, cancelSchematicExecution, executeSchematic } from '../library/schematic/executor.js';
 import { resolveSchematicPlacementOptions } from '../library/schematic/placement-options.js';
 import { evaluateSchematicSite } from '../library/schematic/site-evaluators.js';
 import { resolveSchematicCapabilities } from '../library/schematic/site-validation.js';
@@ -1168,6 +1168,7 @@ async function prepareSchematicBuild(agent, pack, name, format, { placementOptio
     coordinates = [undefined, undefined, undefined], prefix, search = false } = {}) {
     if (!pack || Boolean(name) === Boolean(prefix)) throw new Error('A schematic build requires an exact pack and exactly one of name or numeric prefix.');
     const resolvedPlacement = resolveSchematicPlacementOptions(placementOptions, settings, { search: search === true });
+    assertSchematicExecutableMode(resolvedPlacement.mode);
     const bot = agent.bot;
     const version = bot.version;
     const origin = resolveTargetOrigin(bot, coordinates);

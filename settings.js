@@ -62,13 +62,21 @@ const settings = {
     "log_all_prompts": false, // log ALL prompts to file
 
     // "schematics_dir": "schematics/packs", // compiled schematic content directory; note: SCHEMATICS_DIR takes precedence over schematics_dir, then 'schematics/packs'.
-    // "schematic_placement_mode": "delicate", // delicate (default), raise, or clearing
+    // "schematic_placement_mode": "delicate", // delicate, clearing, raise, grading, or destructive
+    // "schematic_continuation_policy": "ask", // ask, allow, deny, or off
     // "schematic_search_radius": 4, // integer from 0 to 16 blocks
     // "schematic_search_threshold": 9, // strict full-grid mismatch threshold, integer from 1 to 4097
     // "schematic_search_strategy": "stepped", // all, stepped, or bisect
     // "schematic_search_step": 2, // integer from 1 to 16 blocks
     // "schematic_search_policy": "first_valid", // first_valid or exhaustive
     // "schematic_search_bisect_depth": 2, // integer from 0 to 3
+    // "schematic_search_options": 1, // number of site options, integer from 1 to 5
+    // "schematic_search_max_tier": "grading", // delicate, clearing, raise, grading, or destructive
+    // "schematic_search_min_spacing": 6, // integer from 2 to 32 blocks
+    // "schematic_grading_max_cut": 2, // nonnegative safe integer; 0 disables cutting
+    // "schematic_grading_max_fill": 2, // nonnegative safe integer; 0 disables filling
+    // "schematic_grading_max_reads": 4096, // positive safe integer
+    // "schematic_grading_max_edits": 128, // positive safe integer
 };
 
 export default settings;
