@@ -9,10 +9,12 @@ import { makeItem } from '../../utils/mcdata.js';
 import settings from '../settings.js';
 import { serverProxy } from '../mindserver_proxy.js';
 import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USED_ON, DESTINATION, LOOKED_AT, FOLLOWED } from './target.js';
-import { discoverSchematics, selectSchematic, selectSchematicByPrefix } from '../library/schematic/catalog.js';
+import { selectSchematic, selectSchematicByPrefix } from '../library/schematic/catalog.js';
 import { parseBoundedNbt, SCHEMATIC_NBT_LIMIT } from '../library/schematic/nbt.js';
 import { readValidatedSchematicTree } from '../library/schematic/readers.js';
-import { createActiveRegistryAdapter, previewSchematicMaterials, previewSchematicShoppingList } from '../library/schematic/registry.js';
+import { resolveSchematicsDirectory } from '../library/schematic/config.js';
+import { validateMcEditStructure, validateSpongeStructure } from '../library/schematic/formats.js';
+import { createActiveRegistryAdapter, previewSchematicMaterials, previewSchematicShoppingList, requireExactJavaRelease } from '../library/schematic/registry.js';
 import { transformSchematic } from '../library/schematic/transforms.js';
 import { cancelSchematicExecution, executeSchematic } from '../library/schematic/executor.js';
 import { resolveSchematicPlacementOptions } from '../library/schematic/placement-options.js';
@@ -146,6 +148,105 @@ export async function readSchematicFile(root, filePath, filesystem = fs) {
     }
 }
 
+function containedBy(root, candidate) {
+    const relative = path.relative(root, candidate);
+    return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+function requireSafeCatalogSegment(value, label) {
+    if (typeof value !== 'string' || !value || value === '.' || value === '..'
+        || /[<>:"/\\|?*]/.test(value)
+        || value.split('').some((character) => character.charCodeAt(0) <= 0x1f || character.charCodeAt(0) === 0x7f)) {
+        throw new TypeError(`safe ${label} required`);
+    }
+    return value;
+}
+
+async function assertNoSymlinkComponents(absolutePath, filesystem) {
+    const parsed = path.parse(absolutePath);
+    let current = parsed.root;
+    let stat;
+    const components = absolutePath.slice(parsed.root.length).split(path.sep).filter(Boolean);
+    if (components.length === 0) components.push('');
+    for (const component of components) {
+        current = path.join(current, component);
+        stat = await filesystem.lstat(current);
+        if (stat.isSymbolicLink()) throw new Error(`schematic path contains a symbolic link: ${current}`);
+    }
+    return stat;
+}
+
+async function checkedCommandCatalogPath(root, candidate, filesystem) {
+    if (!containedBy(root, candidate)) throw new Error('schematic path escapes configured directory');
+    const stat = await filesystem.lstat(candidate);
+    if (stat.isSymbolicLink()) throw new Error(`schematic path contains a symbolic link: ${candidate}`);
+    const canonical = await filesystem.realpath(candidate);
+    if (!containedBy(root, canonical) || canonical !== candidate) {
+        throw new Error(`schematic path is not canonical within configured directory: ${candidate}`);
+    }
+    return stat;
+}
+
+/** Command-side discovery reads dimension metadata only through the fd-pinned safe-open boundary. */
+export async function discoverCommandSchematics(options = {}) {
+    const { filesystem = fs } = options;
+    const configuredDirectory = resolveSchematicsDirectory(options);
+    let rootStat;
+    try {
+        rootStat = await assertNoSymlinkComponents(configuredDirectory, filesystem);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return Object.freeze({ directory: configuredDirectory, entries: Object.freeze([]),
+                warnings: Object.freeze([{ code: 'missing-directory',
+                    message: 'No local compiled schematics directory is present.', directory: configuredDirectory }]) });
+        }
+        throw error;
+    }
+    if (!rootStat.isDirectory()) throw new Error(`schematic directory must be a directory: ${configuredDirectory}`);
+
+    const root = await filesystem.realpath(configuredDirectory);
+    if (root !== configuredDirectory) throw new Error(`schematic directory is not canonical: ${configuredDirectory}`);
+    const entries = [];
+    const formatExtensions = { '.schem': 'sponge', '.schematic': 'mcedit' };
+
+    for (const packName of await filesystem.readdir(root)) {
+        const packPath = path.join(root, packName);
+        if (!(await checkedCommandCatalogPath(root, packPath, filesystem)).isDirectory()) continue;
+        const pack = requireSafeCatalogSegment(packName, 'pack name');
+        for (const assetName of await filesystem.readdir(packPath)) {
+            const assetPath = path.join(packPath, assetName);
+            if (!(await checkedCommandCatalogPath(root, assetPath, filesystem)).isDirectory()) continue;
+            const name = requireSafeCatalogSegment(assetName, 'schematic name');
+            for (const versionName of await filesystem.readdir(assetPath)) {
+                const filePath = path.join(assetPath, versionName);
+                if (!(await checkedCommandCatalogPath(root, filePath, filesystem)).isFile()) continue;
+                const extension = path.extname(versionName);
+                const format = formatExtensions[extension];
+                if (!format) continue;
+                const version = versionName.slice(0, -extension.length);
+                requireExactJavaRelease(version);
+                const source = await readSchematicFile(root, filePath, filesystem);
+                const parsed = await parseBoundedNbt(source, 'big');
+                const structure = format === 'sponge'
+                    ? validateSpongeStructure(parsed.parsed)
+                    : validateMcEditStructure(parsed.parsed);
+                const [width, height, depth] = structure.dims;
+                entries.push(Object.freeze({ pack, name, version, format, path: filePath,
+                    dimensions: Object.freeze({ width, height, depth }) }));
+            }
+        }
+    }
+
+    entries.sort((left, right) => left.pack.localeCompare(right.pack)
+        || left.name.localeCompare(right.name)
+        || left.version.localeCompare(right.version)
+        || left.format.localeCompare(right.format));
+    const warnings = entries.length === 0
+        ? [{ code: 'empty-directory', message: 'The compiled schematics directory contains no versioned schematic files.', directory: root }]
+        : [];
+    return Object.freeze({ directory: root, entries: Object.freeze(entries), warnings: Object.freeze(warnings) });
+}
+
 export function assertExactSchematicInterpretation(validated) {
     if (validated.warnings?.some((warning) => warning.code === 'legacy-metadata-zero-fallback')) {
         throw new Error('MCEdit content uses an inexact ID/zero-metadata state fallback');
@@ -181,7 +282,7 @@ async function loadContinuationSchematic(record, { bot } = {}) {
     if (typeof record.contentFingerprint !== 'string' || !/^[a-f\d]{64}$/.test(record.contentFingerprint)) {
         throw new Error('remembered schematic has no valid content fingerprint');
     }
-    const catalog = await discoverSchematics();
+    const catalog = await discoverCommandSchematics();
     const entry = selectSchematic(catalog, { pack: record.pack, name: record.name,
         version: record.release, format: record.format });
     const source = await readSchematicFile(catalog.directory, entry.path);
@@ -210,7 +311,7 @@ async function loadContinuationSchematic(record, { bot } = {}) {
 }
 
 async function loadValidatedSchematic(agent, pack, name, format, version, prefix) {
-    const catalog = await discoverSchematics();
+    const catalog = await discoverCommandSchematics();
     const selection = { pack, ...(name ? { name } : { prefix }), version, ...(format ? { format } : {}) };
     const entry = prefix === undefined ? selectSchematic(catalog, selection) : selectSchematicByPrefix(catalog, selection);
     const registry = createActiveRegistryAdapter(agent.bot);

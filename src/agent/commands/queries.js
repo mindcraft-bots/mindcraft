@@ -3,20 +3,20 @@ import * as mc from '../../utils/mcdata.js';
 import { serverProxy } from '../mindserver_proxy.js';
 import { Vec3 } from 'vec3';
 import { resolveTarget, LOCATED } from './target.js';
-import { discoverSchematics } from '../library/schematic/catalog.js';
+import { discoverCommandSchematics } from './actions.js';
 
 
 const pad = (str) => {
     return '\n' + str + '\n';
-}
+};
 
 // queries are commands that just return strings and don't affect anything in the world
 export const queryList = [
     {
         name: '!listSchematics',
         description: 'List compiled schematics available in SCHEMATICS_DIR. Only exact versioned catalogue entries are shown; no compiler or bundled pack is used.',
-        perform: async function () {
-            const catalog = await discoverSchematics();
+        perform: async function (agent, options = {}) {
+            const catalog = await discoverCommandSchematics(options);
             const lines = [`COMPILED SCHEMATICS (${catalog.directory})`];
             for (const entry of catalog.entries) {
                 const { width, height, depth } = entry.dimensions;

@@ -7,7 +7,7 @@ import path from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
 import { buildCommand, executeCommand, getCommand, getCommandSpec } from '../../src/agent/commands/index.js';
-import { assertExactSchematicInterpretation, readSchematicFile } from '../../src/agent/commands/actions.js';
+import { assertExactSchematicInterpretation, discoverCommandSchematics, readSchematicFile } from '../../src/agent/commands/actions.js';
 import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 
@@ -216,6 +216,57 @@ test('schematic file consumption refuses ancestor replacement at the safe-open b
     } finally {
         await fs.unlink(ancestor).catch(() => {});
         await fs.rename(movedAncestor, ancestor).catch(() => {});
+    }
+});
+
+test('action and !listSchematics discovery refuse ancestor replacement before reading outside dimensions', async (t) => {
+    const container = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-command-discovery-race-'));
+    t.after(() => fs.rm(container, { recursive: true, force: true }));
+    const listSchematics = getCommand('!listSchematics');
+    const discoveryPaths = [
+        ['action', (options) => discoverCommandSchematics(options)],
+        ['query', (options) => listSchematics.perform(undefined, options)],
+    ];
+    for (const [label, discover] of discoveryPaths) {
+        const ancestor = path.join(container, `${label}-ancestor`);
+        const movedAncestor = path.join(container, `${label}-ancestor-original`);
+        const outside = path.join(container, `${label}-outside`);
+        const root = path.join(ancestor, 'catalog');
+        const outsideRoot = path.join(outside, 'catalog');
+        const entryPath = path.join(root, 'pack', 'house', '1.21.6.schem');
+        const outsideEntry = path.join(outsideRoot, 'pack', 'house', '1.21.6.schem');
+        await fs.mkdir(path.dirname(entryPath), { recursive: true });
+        await fs.mkdir(path.dirname(outsideEntry), { recursive: true });
+        await fs.writeFile(entryPath, minimalSponge());
+        await fs.writeFile(outsideEntry, minimalSponge('air'));
+
+        let swapped = false;
+        let readsAfterSwap = 0;
+        const filesystem = { ...fs, async open(target, ...args) {
+            if (!swapped && typeof target === 'string' && target.endsWith('/catalog')) {
+                swapped = true;
+                await fs.rename(ancestor, movedAncestor);
+                await fs.symlink(outside, ancestor, 'dir');
+            }
+            const handle = await fs.open(target, ...args);
+            return new Proxy(handle, { get(targetHandle, property) {
+                if (property === 'read') return (...readArgs) => {
+                    if (swapped) readsAfterSwap++;
+                    return targetHandle.read(...readArgs);
+                };
+                const value = Reflect.get(targetHandle, property, targetHandle);
+                return typeof value === 'function' ? value.bind(targetHandle) : value;
+            } });
+        } };
+        try {
+            await assert.rejects(discover({ env: { SCHEMATICS_DIR: root }, filesystem }),
+                /path changed during safe open/);
+            assert.equal(swapped, true, `${label} discovery hit the ancestor replacement at metadata open`);
+            assert.equal(readsAfterSwap, 0, `${label} discovery read no outside file bytes or dimensions after replacement`);
+        } finally {
+            await fs.unlink(ancestor).catch(() => {});
+            await fs.rename(movedAncestor, ancestor).catch(() => {});
+        }
     }
 });
 
