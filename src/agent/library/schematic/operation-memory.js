@@ -1,0 +1,354 @@
+import { constants as fsConstants } from 'node:fs';
+import { Buffer } from 'node:buffer';
+import * as fs from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+import process from 'node:process';
+import { TextDecoder } from 'node:util';
+
+export const SCHEMATIC_OPERATION_MEMORY_MAX_BYTES = 4096;
+
+const RECORD_KEYS = ['schemaVersion', 'pack', 'name', 'release', 'format', 'origin', 'orientation', 'mode'];
+const ORIGIN_KEYS = ['x', 'y', 'z'];
+const ORIENTATIONS = new Set(['north', 'east', 'south', 'west']);
+const MODES = new Set(['delicate', 'clearing', 'raise']);
+const runtimeStates = new Map();
+const WARNING_DETAILS = Object.freeze({
+    absent: Object.freeze({ code: 'SCHEMATIC_MEMORY_ABSENT', message: 'No remembered schematic operation is available.' }),
+    corrupt: Object.freeze({ code: 'SCHEMATIC_MEMORY_CORRUPT', message: 'Remembered schematic operation is invalid; continuation is unavailable.' }),
+    unsafe: Object.freeze({ code: 'SCHEMATIC_MEMORY_UNSAFE', message: 'Remembered schematic operation path is unsafe; continuation is unavailable.' }),
+    unavailable: Object.freeze({ code: 'SCHEMATIC_MEMORY_UNAVAILABLE', message: 'Remembered schematic operation could not be read; continuation is unavailable.' }),
+    write: Object.freeze({ code: 'SCHEMATIC_MEMORY_WRITE_FAILED', message: 'Remembered schematic operation could not be saved; memory is unavailable.' }),
+});
+
+function memoryError(kind) {
+    return Object.assign(new Error(kind), { kind });
+}
+
+function ownPlainData(value, expectedKeys, kind = 'corrupt') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw memoryError(kind);
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) throw memoryError(kind);
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    const keys = Reflect.ownKeys(descriptors);
+    if (keys.length !== expectedKeys.length || keys.some((key) => typeof key !== 'string' || !expectedKeys.includes(key))) {
+        throw memoryError(kind);
+    }
+    for (const key of expectedKeys) {
+        const descriptor = descriptors[key];
+        if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) throw memoryError(kind);
+    }
+    return descriptors;
+}
+
+function boundedLabel(value, maxLength) {
+    return typeof value === 'string' && value.length > 0 && value.length <= maxLength
+        && ![...value].some((character) => character.codePointAt(0) < 32 || character.codePointAt(0) === 127);
+}
+
+function journalVersion(stat) {
+    return Object.freeze({ dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs });
+}
+
+function sameJournalVersion(left, right) {
+    return left && right && Object.keys(left).every((key) => left[key] === right[key]);
+}
+
+/** Return a frozen copy of the deliberately small persisted operation contract. */
+export function validateSchematicOperationRecord(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw memoryError('corrupt');
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) throw memoryError('corrupt');
+    const allDescriptors = Object.getOwnPropertyDescriptors(value);
+    const allKeys = Reflect.ownKeys(allDescriptors);
+    const expectedKeys = RECORD_KEYS;
+    if (allKeys.length !== expectedKeys.length || allKeys.some((key) => typeof key !== 'string' || !expectedKeys.includes(key)) ||
+        expectedKeys.some((key) => !allDescriptors[key]?.enumerable || !Object.hasOwn(allDescriptors[key], 'value'))) {
+        throw memoryError('corrupt');
+    }
+    const descriptors = Object.fromEntries(expectedKeys.map((key) => [key, allDescriptors[key]]));
+    const field = (key) => descriptors[key].value;
+    if (field('schemaVersion') !== 1 || !boundedLabel(field('pack'), 128)
+        || !boundedLabel(field('name'), 128) || !boundedLabel(field('release'), 32)
+        || !boundedLabel(field('format'), 24) || !ORIENTATIONS.has(field('orientation'))
+        || !MODES.has(field('mode'))) {
+        throw memoryError('corrupt');
+    }
+
+    const originDescriptors = ownPlainData(field('origin'), ORIGIN_KEYS);
+    const origin = {};
+    for (const axis of ORIGIN_KEYS) {
+        const coordinate = originDescriptors[axis].value;
+        if (!Number.isSafeInteger(coordinate)) throw memoryError('corrupt');
+        origin[axis] = coordinate;
+    }
+
+    const record = {};
+    for (const key of RECORD_KEYS) record[key] = key === 'origin' ? Object.freeze(origin) : field(key);
+    const encoded = JSON.stringify(record);
+    if (Buffer.byteLength(encoded, 'utf8') > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
+    return Object.freeze(record);
+}
+
+/**
+ * Create explicit, process-local IO for the one ignored tmp/ journal. Nothing is read
+ * until read() is called; operation identities never enter the persisted record.
+ */
+export function createSchematicOperationMemory({
+    rootDir = process.cwd(),
+    warn = (warning) => console.warn(`[${warning.code}] ${warning.message}`),
+    filesystem = fs,
+} = {}) {
+    if (typeof rootDir !== 'string' || typeof warn !== 'function' || !filesystem) {
+        throw new TypeError('rootDir, warning callback, and filesystem are required');
+    }
+    const root = path.resolve(rootDir);
+    const directory = path.join(root, 'tmp');
+    const journal = path.join(directory, 'last_schematic_op.json');
+    let state = runtimeStates.get(journal);
+    if (!state) {
+        state = { generation: 0, currentIdentity: null, queue: Promise.resolve(), versions: new WeakMap() };
+        runtimeStates.set(journal, state);
+    }
+    const warned = new Set();
+
+    function report(kind) {
+        const warning = WARNING_DETAILS[kind] ?? WARNING_DETAILS.unavailable;
+        if (warned.has(warning.code)) return;
+        warned.add(warning.code);
+        try { warn(warning); } catch { /* Logging must not change journal semantics. */ }
+    }
+
+    function serialize(action) {
+        const result = state.queue.then(action, action);
+        state.queue = result.then(() => undefined, () => undefined);
+        return result;
+    }
+
+    function identity() {
+        return state.currentIdentity ??= Object.freeze({ generation: ++state.generation });
+    }
+
+    async function safeDirectory(create) {
+        const rootStat = await filesystem.lstat(root);
+        if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw memoryError('unsafe');
+        let directoryStat;
+        try {
+            directoryStat = await filesystem.lstat(directory);
+        } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+            if (!create) return null;
+            await filesystem.mkdir(directory, { mode: 0o700 });
+            directoryStat = await filesystem.lstat(directory);
+        }
+        if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) throw memoryError('unsafe');
+        const rootReal = await filesystem.realpath(root);
+        const directoryReal = await filesystem.realpath(directory);
+        if (directoryReal !== path.join(rootReal, 'tmp')) throw memoryError('unsafe');
+        return Object.freeze({ dev: directoryStat.dev, ino: directoryStat.ino });
+    }
+
+    async function assertSameDirectory(snapshot) {
+        const current = await safeDirectory(false);
+        if (!current || current.dev !== snapshot.dev || current.ino !== snapshot.ino) throw memoryError('unsafe');
+    }
+
+    async function safeJournalStat() {
+        let stat;
+        try {
+            stat = await filesystem.lstat(journal);
+        } catch (error) {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+        }
+        if (stat.isSymbolicLink() || !stat.isFile()) throw memoryError('unsafe');
+        return stat;
+    }
+
+    async function readRecord() {
+        const dirSnapshot = await safeDirectory(false);
+        if (!dirSnapshot) return null;
+        const before = await safeJournalStat();
+        if (!before) return null;
+        if (before.size > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
+
+        let handle;
+        try {
+            const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+            handle = await filesystem.open(journal, fsConstants.O_RDONLY | noFollow);
+            const opened = await handle.stat();
+            if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) throw memoryError('unsafe');
+            if (opened.size > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
+            const buffer = Buffer.alloc(SCHEMATIC_OPERATION_MEMORY_MAX_BYTES + 1);
+            let length = 0;
+            while (length < buffer.length) {
+                const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+                if (bytesRead === 0) break;
+                length += bytesRead;
+            }
+            if (length > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
+            await assertSameDirectory(dirSnapshot);
+            const after = await safeJournalStat();
+            if (!after || !sameJournalVersion(journalVersion(opened), journalVersion(after))) throw memoryError('unsafe');
+            let parsed;
+            try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length))); }
+            catch { throw memoryError('corrupt'); }
+            return { record: validateSchematicOperationRecord(parsed), version: journalVersion(after) };
+        } finally {
+            await handle?.close();
+        }
+    }
+
+    async function assertReplaceableJournal() {
+        await safeJournalStat();
+    }
+
+    async function publish(token, record) {
+        const bytes = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');
+        if (bytes.length > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
+        const dirSnapshot = await safeDirectory(true);
+        await assertReplaceableJournal();
+        const temporary = path.join(directory, `.last_schematic_op.${process.pid}.${randomBytes(8).toString('hex')}.tmp`);
+        let handle;
+        let temporaryStat;
+        try {
+            handle = await filesystem.open(temporary, 'wx', 0o600);
+            await handle.writeFile(bytes);
+            await handle.sync();
+            temporaryStat = await handle.stat();
+            await handle.close();
+            handle = null;
+            if (token !== state.currentIdentity) return false;
+            await assertSameDirectory(dirSnapshot);
+            await assertReplaceableJournal();
+            if (token !== state.currentIdentity) return false;
+            await filesystem.rename(temporary, journal);
+            const published = await safeJournalStat();
+            if (token !== state.currentIdentity) {
+                if (published?.dev === temporaryStat.dev && published.ino === temporaryStat.ino) {
+                    await removeJournalVersion(dirSnapshot, published, () => true);
+                }
+                return false;
+            }
+            if (!published || published.dev !== temporaryStat.dev || published.ino !== temporaryStat.ino) return false;
+            state.versions.set(token, journalVersion(published));
+            return true;
+        } finally {
+            await handle?.close().catch(() => {});
+            await filesystem.unlink(temporary).catch((error) => {
+                if (error.code !== 'ENOENT') throw error;
+            });
+        }
+    }
+
+    async function removeJournalVersion(dirSnapshot, stat, isCurrent) {
+        // Pin the selected inode before moving the pathname. A competing publisher can
+        // replace that pathname at any await, including immediately before the rename.
+        const handle = await filesystem.open(journal, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+        const temporary = path.join(directory, `.last_schematic_op.${process.pid}.${randomBytes(8).toString('hex')}.tmp`);
+        let moved = false;
+        try {
+            const opened = await handle.stat();
+            if (!opened.isFile() || !sameJournalVersion(journalVersion(stat), journalVersion(opened)) ||
+                !isCurrent()) return false;
+            await assertSameDirectory(dirSnapshot);
+            try { await filesystem.rename(journal, temporary); }
+            catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+            moved = true;
+            const candidate = await filesystem.lstat(temporary);
+            if (!isCurrent() || !candidate.isFile() || candidate.isSymbolicLink() ||
+                candidate.dev !== opened.dev || candidate.ino !== opened.ino ||
+                candidate.size !== opened.size || candidate.mtimeMs !== opened.mtimeMs) {
+                // Restore without overwriting a journal another publisher has already installed.
+                try { await filesystem.link(temporary, journal); }
+                catch (error) { if (error.code !== 'EEXIST') throw error; }
+                await filesystem.unlink(temporary);
+                moved = false;
+                return false;
+            }
+            await filesystem.unlink(temporary);
+            moved = false;
+            return true;
+        } finally {
+            await handle.close();
+            // On an unexpected restore failure retain the moved file rather than delete it.
+            if (moved) report('write');
+        }
+    }
+
+    async function remove(token) {
+        const dirSnapshot = await safeDirectory(false);
+        if (!dirSnapshot) return true;
+        await assertSameDirectory(dirSnapshot);
+        const stat = await safeJournalStat();
+        if (token !== state.currentIdentity) return false;
+        const expected = state.versions.get(token);
+        if (expected === null || (expected && stat && !sameJournalVersion(expected, journalVersion(stat)))) return false;
+        if (!stat) return true;
+        return removeJournalVersion(dirSnapshot, stat, () => token === state.currentIdentity);
+    }
+
+    return Object.freeze({
+        /** Claim a generation; invalidation retains the selected journal version. */
+        beginOperation({ invalidate } = {}) {
+            const expected = invalidate ? (state.versions.get(invalidate) ?? null) : undefined;
+            state.currentIdentity = Object.freeze({ generation: ++state.generation });
+            if (invalidate) state.versions.set(state.currentIdentity, expected);
+            return state.currentIdentity;
+        },
+
+        /** Check whether an asynchronous explicit action still owns latest-operation memory. */
+        isCurrent(operationIdentity) {
+            return operationIdentity === state.currentIdentity;
+        },
+
+        /** Read the latest local journal; callers may suppress the absent warning during startup. */
+        read({ warnIfAbsent = true } = {}) {
+            const token = identity();
+            return serialize(async () => {
+                let record = null;
+                let selectedIdentity = token;
+                try {
+                    const selected = token === state.currentIdentity ? await readRecord() : null;
+                    if (token !== state.currentIdentity) record = null;
+                    else if (selected) {
+                        const previous = state.versions.get(token);
+                        if (previous && !sameJournalVersion(previous, selected.version)) {
+                            selectedIdentity = state.currentIdentity = Object.freeze({ generation: ++state.generation });
+                        }
+                        state.versions.set(selectedIdentity, selected.version);
+                        record = selected.record;
+                    } else if (!record && warnIfAbsent) report('absent');
+                } catch (error) {
+                    report(error.kind ?? (error.code === 'ENOENT' ? 'absent' : 'unavailable'));
+                }
+                return Object.freeze({ record, identity: selectedIdentity });
+            });
+        },
+
+        /** Atomically publish only if this exact operation still owns latest memory. */
+        update(operationIdentity, value) {
+            const record = validateSchematicOperationRecord(value);
+            return serialize(async () => {
+                if (operationIdentity !== state.currentIdentity) return false;
+                try { return await publish(operationIdentity, record); }
+                catch (error) {
+                    report(error.kind === 'unsafe' ? 'unsafe' : 'write');
+                    return false;
+                }
+            });
+        },
+
+        /** Remove only the operation record still owned by this generation. */
+        delete(operationIdentity) {
+            return serialize(async () => {
+                if (operationIdentity !== state.currentIdentity) return false;
+                try { return await remove(operationIdentity); }
+                catch (error) {
+                    report(error.kind === 'unsafe' ? 'unsafe' : 'write');
+                    return false;
+                }
+            });
+        },
+    });
+}
