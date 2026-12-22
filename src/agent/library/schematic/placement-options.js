@@ -6,20 +6,29 @@ export const MAX_SCHEMATIC_ELEVATION = 128;
 
 export const DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS = Object.freeze(Object.defineProperty({
     mode: 'delicate',
+    continuationPolicy: 'ask',
     radius: 4,
     threshold: 9,
     strategy: 'stepped',
     step: 2,
     selection: 'first_valid',
     bisectDepth: 2,
+    options: 1,
+    maxTier: 'grading',
+    minSpacing: 6,
+    gradingMaxCut: 2,
+    gradingMaxFill: 2,
+    gradingMaxReads: 4096,
+    gradingMaxEdits: 128,
 }, 'elevation', { value: 0, enumerable: false }));
 
 export const SCHEMATIC_PLACEMENT_MODES = Object.freeze([
-    'delicate', 'raise', 'clearing',
+    'delicate', 'clearing', 'raise', 'grading', 'destructive',
 ]);
 
 const OPTION_DEFINITIONS = Object.freeze([
     { argument: 'mode', setting: 'schematic_placement_mode', fallback: 'mode' },
+    { argument: 'continuationPolicy', setting: 'schematic_continuation_policy', fallback: 'continuationPolicy' },
     { argument: 'elevation', setting: null, fallback: 'elevation' },
     { argument: 'radius', setting: 'schematic_search_radius', fallback: 'radius' },
     { argument: 'threshold', setting: 'schematic_search_threshold', fallback: 'threshold' },
@@ -27,6 +36,13 @@ const OPTION_DEFINITIONS = Object.freeze([
     { argument: 'step', setting: 'schematic_search_step', fallback: 'step' },
     { argument: 'selection', setting: 'schematic_search_policy', fallback: 'selection' },
     { argument: 'bisectDepth', setting: 'schematic_search_bisect_depth', fallback: 'bisectDepth' },
+    { argument: 'options', setting: 'schematic_search_options', fallback: 'options' },
+    { argument: 'maxTier', setting: 'schematic_search_max_tier', fallback: 'maxTier' },
+    { argument: 'minSpacing', setting: 'schematic_search_min_spacing', fallback: 'minSpacing' },
+    { argument: 'gradingMaxCut', setting: 'schematic_grading_max_cut', fallback: 'gradingMaxCut' },
+    { argument: 'gradingMaxFill', setting: 'schematic_grading_max_fill', fallback: 'gradingMaxFill' },
+    { argument: 'gradingMaxReads', setting: 'schematic_grading_max_reads', fallback: 'gradingMaxReads' },
+    { argument: 'gradingMaxEdits', setting: 'schematic_grading_max_edits', fallback: 'gradingMaxEdits' },
 ]);
 
 const ALLOWED_ARGUMENTS = new Set(OPTION_DEFINITIONS.map(({ argument }) => argument));
@@ -55,7 +71,21 @@ function validateValue(argument, value, source) {
     if (argument === 'mode') {
         if (!SCHEMATIC_PLACEMENT_MODES.includes(value)) {
             fail(source === 'settings' ? 'SCHEMATIC_INVALID_CONFIG' : 'SCHEMATIC_INVALID_OPTION', argument,
-                `${label} must be delicate, raise, or clearing`);
+                `${label} must be delicate, clearing, raise, grading, or destructive`);
+        }
+        return;
+    }
+    if (argument === 'continuationPolicy') {
+        if (!['ask', 'allow', 'deny', 'off'].includes(value)) {
+            fail(source === 'settings' ? 'SCHEMATIC_INVALID_CONFIG' : 'SCHEMATIC_INVALID_OPTION', argument,
+                `${label} must be ask, allow, deny, or off`);
+        }
+        return;
+    }
+    if (argument === 'maxTier') {
+        if (!SCHEMATIC_PLACEMENT_MODES.includes(value)) {
+            fail(source === 'settings' ? 'SCHEMATIC_INVALID_CONFIG' : 'SCHEMATIC_INVALID_OPTION', argument,
+                `${label} must be delicate, clearing, raise, grading, or destructive`);
         }
         return;
     }
@@ -75,6 +105,12 @@ function validateValue(argument, value, source) {
         step: () => Number.isSafeInteger(value) && value >= 1 && value <= 16,
         selection: () => ['first_valid', 'exhaustive'].includes(value),
         bisectDepth: () => Number.isSafeInteger(value) && value >= 0 && value <= 3,
+        options: () => Number.isSafeInteger(value) && value >= 1 && value <= 5,
+        minSpacing: () => Number.isSafeInteger(value) && value >= 2 && value <= 32,
+        gradingMaxCut: () => Number.isSafeInteger(value) && value >= 0,
+        gradingMaxFill: () => Number.isSafeInteger(value) && value >= 0,
+        gradingMaxReads: () => Number.isSafeInteger(value) && value > 0,
+        gradingMaxEdits: () => Number.isSafeInteger(value) && value > 0,
     }[argument]();
     if (!valid) {
         const ranges = {
@@ -84,6 +120,12 @@ function validateValue(argument, value, source) {
             step: 'an integer from 1 to 16',
             selection: 'first_valid or exhaustive',
             bisectDepth: 'an integer from 0 to 3',
+            options: 'an integer from 1 to 5',
+            minSpacing: 'an integer from 2 to 32',
+            gradingMaxCut: 'a nonnegative safe integer',
+            gradingMaxFill: 'a nonnegative safe integer',
+            gradingMaxReads: 'a positive safe integer',
+            gradingMaxEdits: 'a positive safe integer',
         };
         fail(source === 'settings' ? 'SCHEMATIC_INVALID_CONFIG' : 'SCHEMATIC_INVALID_OPTION', argument,
             `${label} must be ${ranges[argument]}`);
