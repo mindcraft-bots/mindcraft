@@ -9,6 +9,8 @@ import { TextDecoder } from 'node:util';
 export const SCHEMATIC_OPERATION_MEMORY_MAX_BYTES = 4096;
 
 const RECORD_KEYS = ['schemaVersion', 'pack', 'name', 'release', 'format', 'origin', 'orientation', 'mode'];
+const CONTEXT_KEYS = ['owner', 'worldIdentity', 'dimension', 'contentFingerprint'];
+const ALL_RECORD_KEYS = [...RECORD_KEYS, ...CONTEXT_KEYS];
 const ORIGIN_KEYS = ['x', 'y', 'z'];
 const ORIENTATIONS = new Set(['north', 'east', 'south', 'west']);
 const MODES = new Set(['delicate', 'clearing', 'raise']);
@@ -55,14 +57,16 @@ function sameJournalVersion(left, right) {
 }
 
 /** Return a frozen copy of the deliberately small persisted operation contract. */
-export function validateSchematicOperationRecord(value) {
+export function validateSchematicOperationRecord(value, { requireContinuationContext = false } = {}) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw memoryError('corrupt');
     const prototype = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) throw memoryError('corrupt');
     const allDescriptors = Object.getOwnPropertyDescriptors(value);
     const allKeys = Reflect.ownKeys(allDescriptors);
-    const expectedKeys = RECORD_KEYS;
-    if (allKeys.length !== expectedKeys.length || allKeys.some((key) => typeof key !== 'string' || !expectedKeys.includes(key)) ||
+    const hasContext = CONTEXT_KEYS.some((key) => Object.hasOwn(allDescriptors, key));
+    if (requireContinuationContext && !hasContext) throw memoryError('corrupt');
+    const expectedKeys = hasContext ? ALL_RECORD_KEYS : RECORD_KEYS;
+    if (allKeys.length !== expectedKeys.length || allKeys.some((key) => typeof key !== 'string' || !ALL_RECORD_KEYS.includes(key)) ||
         expectedKeys.some((key) => !allDescriptors[key]?.enumerable || !Object.hasOwn(allDescriptors[key], 'value'))) {
         throw memoryError('corrupt');
     }
@@ -72,6 +76,11 @@ export function validateSchematicOperationRecord(value) {
         || !boundedLabel(field('name'), 128) || !boundedLabel(field('release'), 32)
         || !boundedLabel(field('format'), 24) || !ORIENTATIONS.has(field('orientation'))
         || !MODES.has(field('mode'))) {
+        throw memoryError('corrupt');
+    }
+    if (hasContext && (!boundedLabel(field('owner'), 64) || !boundedLabel(field('worldIdentity'), 128) ||
+        !boundedLabel(field('dimension'), 128) || typeof field('contentFingerprint') !== 'string' ||
+        !/^[a-f\d]{64}$/.test(field('contentFingerprint')))) {
         throw memoryError('corrupt');
     }
 
@@ -84,7 +93,7 @@ export function validateSchematicOperationRecord(value) {
     }
 
     const record = {};
-    for (const key of RECORD_KEYS) record[key] = key === 'origin' ? Object.freeze(origin) : field(key);
+    for (const key of expectedKeys) record[key] = key === 'origin' ? Object.freeze(origin) : field(key);
     const encoded = JSON.stringify(record);
     if (Buffer.byteLength(encoded, 'utf8') > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
     return Object.freeze(record);
@@ -328,7 +337,7 @@ export function createSchematicOperationMemory({
 
         /** Atomically publish only if this exact operation still owns latest memory. */
         update(operationIdentity, value) {
-            const record = validateSchematicOperationRecord(value);
+            const record = validateSchematicOperationRecord(value, { requireContinuationContext: true });
             return serialize(async () => {
                 if (operationIdentity !== state.currentIdentity) return false;
                 try { return await publish(operationIdentity, record); }

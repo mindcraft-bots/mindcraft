@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { getCommand } from '../../src/agent/commands/index.js';
 import { createActiveRegistryAdapter } from '../../src/agent/library/schematic/registry.js';
 import { continueRememberedSchematic } from '../../src/agent/library/schematic/continuation.js';
 import { executeSchematic } from '../../src/agent/library/schematic/executor.js';
@@ -78,7 +79,8 @@ test('simultaneous bots retain their own operation data and placement callbacks'
             Vec3Class: fixture.Vec3Class, config: {}, now: () => 0, yieldControl: async () => {}, cleanup: () => {},
             placementOptions: { mode: 'delicate' }, operationMemory: memory,
             operationRecord: { schemaVersion: 1, pack: owner, name: 'house', release: '1.21.6', format: 'sponge-v2',
-                origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate' }, sourceIdentity,
+                origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate', owner,
+                worldIdentity: 'a'.repeat(64), dimension: 'overworld', contentFingerprint: 'b'.repeat(64) }, sourceIdentity,
             placeCell: ({ bot, cell, position, sourceIdentity: callbackSource }) => {
                 assert.strictEqual(bot, fixture.bot);
                 assert.strictEqual(callbackSource, sourceIdentity);
@@ -133,4 +135,22 @@ test('continuation refuses a world identity changed after the confirmation snaps
         validateContinuationSupport: () => true, placeCell: () => { writes++; }, settle: async () => {}, cleanup: async () => {},
         now: () => 0, yieldControl: async () => {} }), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
     assert.equal(writes, 0);
+});
+
+test('explicit continuation refuses legacy records without persisted owner, world, dimension, and fingerprint', async () => {
+    const fixture = continuationFixture();
+    let worldReads = 0;
+    fixture.bot.blockAt = (position) => {
+        worldReads++;
+        return fixture.world.get(pointKey(position)) ?? fixture.block('air');
+    };
+    fixture.bot.output = '';
+    const memory = { read: () => ({ record: fixture.record, identity: 'remembered-op' }),
+        isCurrent: () => true, delete: () => true };
+    const agent = { name: 'Andy', bot: fixture.bot, _schematicCommandSource: 'Builder', schematicOperationMemory: memory,
+        actions: { async runAction(_name, callback) { await callback(); return { message: fixture.bot.output }; } } };
+
+    const result = await getCommand('continueSchematic').perform(agent);
+    assert.match(result, /Schematic continuation failed: remembered operation owner, world, or dimension no longer matches/);
+    assert.equal(worldReads, 0, 'unproven persisted identity refuses before world inspection');
 });

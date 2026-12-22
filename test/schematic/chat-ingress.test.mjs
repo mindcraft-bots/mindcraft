@@ -19,6 +19,12 @@ test('addressed and bang build ingress normalize to the shared named command', (
     assert.deepEqual(buildCommand(addressed.commandName, addressed.params).params, expected.params);
 });
 
+test('documented continuation bang command is recognized case-insensitively', () => {
+    for (const message of ['!continueSchematic', '!continueschematic', '!CONTINUESCHEMATIC']) {
+        assert.deepEqual(parse(message), { kind: 'request', commandName: '!continueSchematic', params: {} }, message);
+    }
+});
+
 test('prefix selection, coordinates, and cardinal orientation are supported without option selection', () => {
     assert.deepEqual(parse('Andy, build #02 from pack1 rotated south at x=-4 y=70 z=9'), {
         kind: 'request', commandName: '!buildSchematic',

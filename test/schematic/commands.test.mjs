@@ -1,7 +1,31 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { EventEmitter } from 'node:events';
+import * as fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
 import test from 'node:test';
-import { buildCommand, getCommand, getCommandSpec } from '../../src/agent/commands/index.js';
+import { buildCommand, executeCommand, getCommand, getCommandSpec } from '../../src/agent/commands/index.js';
+import { assertExactSchematicInterpretation, readSchematicFile } from '../../src/agent/commands/actions.js';
 import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
+import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
+
+const concat = (...parts) => Buffer.concat(parts);
+const byte = (value) => Buffer.from([value & 0xff]);
+const short = (value) => { const output = Buffer.alloc(2); output.writeInt16BE(value); return output; };
+const int = (value) => { const output = Buffer.alloc(4); output.writeInt32BE(value); return output; };
+const string = (value) => { const data = Buffer.from(value); const size = Buffer.alloc(2); size.writeUInt16BE(data.length); return concat(size, data); };
+const tag = (type, name, payload) => concat(byte(type), string(name), payload);
+const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
+const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buffer.from(values)));
+
+function minimalSponge(state = 'stone') {
+    return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
+        tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
+        tag(3, 'PaletteMax', int(1)), compound('Palette', [tag(3, `minecraft:${state}`, int(0))]),
+        byteArray('BlockData', [0])]);
+}
 
 test('shared registry exposes exactly the four schematic core commands', () => {
     const schematicNames = getCommandSpec().map(({ name }) => name)
@@ -52,4 +76,122 @@ test('unsupported direct build policy is rejected before catalog or block access
     const result = await getCommand('buildSchematic').perform(agent, 'p', 'n', undefined, undefined, 'grading');
     assert.match(result, /Schematic build failed:.*delicate, raise, or clearing/);
     assert.equal(reads, 0);
+});
+
+test('named build command hands resolved placement metadata to the executor exactly once', async (t) => {
+    const previousDirectory = process.env.SCHEMATICS_DIR;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-command-build-'));
+    process.env.SCHEMATICS_DIR = root;
+    t.after(async () => {
+        if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+        else process.env.SCHEMATICS_DIR = previousDirectory;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const asset = path.join(root, 'pack', 'house');
+    await fs.mkdir(asset, { recursive: true });
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge());
+
+    const definitions = Object.fromEntries(['air', 'stone'].map((name, stateId) => [name, {
+        name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
+        diggable: name !== 'air', boundingBox: name === 'air' ? 'empty' : 'block', hardness: 1, tags: [],
+    }]));
+    const runtimeBlock = (definition) => ({ ...definition, properties: {}, getProperties: () => ({}),
+        entity: null, blockEntity: null, nbt: null });
+    const world = new Map([['0,63,0', runtimeBlock(definitions.stone)]]);
+    const bot = new EventEmitter();
+    let placements = 0;
+    Object.assign(bot, { version: '1.21.6', registry: { version: { dataVersion: 1234 }, blocksByName: definitions,
+        blocksByStateId: Object.fromEntries(Object.values(definitions).map((block) => [block.stateId, block])) },
+    world: {}, game: { dimension: 'overworld', gameMode: 'survival' }, _client: Object.assign(new EventEmitter(), { host: 'test.local', port: 25565 }),
+    entity: { position: { x: 0.5, y: 64, z: 0.5 } },
+    interrupt_code: false, health: 20, inventory: { findInventoryItem: (name) => ({ name }) },
+    blockAt(position) { return world.get(`${position.x},${position.y},${position.z}`) ?? runtimeBlock(definitions.air); },
+    equip() { return Promise.resolve(); }, lookAt() { return Promise.resolve(); },
+    placeBlock() { placements++; world.set('0,64,0', runtimeBlock(definitions.stone)); },
+    stopDigging() {}, chat() {} });
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const agent = { name: 'Andy', bot, _schematicCommandSource: 'Builder', schematicOperationMemory: memory,
+        actions: { async runAction(_name, callback) {
+            await callback();
+            const message = bot.output;
+            bot.output = '';
+            return { message, interrupted: false, timedout: false };
+        } } };
+    const command = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'delicate', x: 0, y: 64, z: 0 });
+    assert.equal(command.error, undefined);
+    assert.match(await executeCommand(agent, command), /completed/);
+    assert.equal(world.get('0,64,0').name, 'stone');
+    assert.equal(placements, 1);
+    const stored = (await memory.read()).record;
+    assert.equal(stored.mode, 'delicate');
+    assert.equal(stored.contentFingerprint.length, 64);
+    assert.equal(stored.owner, 'Builder');
+    assert.equal(stored.dimension, 'overworld');
+    assert.equal(stored.worldIdentity.length, 64);
+
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge('air'));
+    const continuation = buildCommand('!continueSchematic', {});
+    assert.equal(continuation.error, undefined);
+    assert.match(await executeCommand(agent, continuation), /content fingerprint changed/);
+    assert.equal(placements, 1, 'changed content is rejected before any continuation placement');
+
+    for (const race of ['target', 'support', 'lifecycle', 'look-target', 'look-support', 'look-lifecycle']) {
+        world.set('0,64,0', runtimeBlock(definitions.air));
+        world.set('0,63,0', runtimeBlock(definitions.stone));
+        bot.interrupt_code = false;
+        bot.equip = () => {
+            if (race === 'target') world.set('0,64,0', runtimeBlock(definitions.stone));
+            if (race === 'support') world.set('0,63,0', runtimeBlock(definitions.air));
+            if (race === 'lifecycle') bot.interrupt_code = true;
+            return Promise.resolve();
+        };
+        bot.lookAt = () => {
+            if (race === 'look-target') world.set('0,64,0', runtimeBlock(definitions.stone));
+            if (race === 'look-support') world.set('0,63,0', runtimeBlock(definitions.air));
+            if (race === 'look-lifecycle') bot.interrupt_code = true;
+            return Promise.resolve();
+        };
+        await executeCommand(agent, command);
+        assert.equal(placements, 1, `${race} changed after equip must be rejected before placement`);
+    }
+});
+
+test('schematic file consumption pins ancestor directory handles across symlink replacement', async (t) => {
+    const container = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-open-race-'));
+    t.after(() => fs.rm(container, { recursive: true, force: true }));
+    const ancestor = path.join(container, 'ancestor');
+    const movedAncestor = path.join(container, 'ancestor-original');
+    const outside = path.join(container, 'outside');
+    const root = path.join(ancestor, 'catalog');
+    const outsideRoot = path.join(outside, 'catalog');
+    const entryPath = path.join(root, 'pack', 'house', '1.21.6.schem');
+    await fs.mkdir(path.dirname(entryPath), { recursive: true });
+    await fs.mkdir(path.join(outsideRoot, 'pack', 'house'), { recursive: true });
+    const originalBytes = Buffer.from('selected in pinned directory');
+    await fs.writeFile(entryPath, originalBytes);
+    await fs.writeFile(path.join(outsideRoot, 'pack', 'house', '1.21.6.schem'), 'outside replacement');
+    let swapped = false;
+    const filesystem = { ...fs, async open(target, ...args) {
+        if (!swapped && typeof target === 'string' && target.endsWith('/catalog')) {
+            swapped = true;
+            await fs.rename(ancestor, movedAncestor);
+            await fs.symlink(outside, ancestor, 'dir');
+        }
+        return fs.open(target, ...args);
+    } };
+    try {
+        const bytes = await readSchematicFile(root, entryPath, filesystem);
+        assert.equal(swapped, true, 'ancestor was replaced at the consuming open boundary');
+        assert.deepEqual(bytes, originalBytes, 'the pinned directory, not the replacement symlink target, was consumed');
+    } finally {
+        await fs.unlink(ancestor).catch(() => {});
+        await fs.rename(movedAncestor, ancestor).catch(() => {});
+    }
+});
+
+test('adapted schematic consumers reject reader results with inexact legacy state fallback', () => {
+    assert.throws(() => assertExactSchematicInterpretation({
+        warnings: [{ code: 'legacy-metadata-zero-fallback', uncertainCells: 1 }],
+    }), /inexact ID\/zero-metadata state fallback/);
+    assert.doesNotThrow(() => assertExactSchematicInterpretation({ warnings: [] }));
 });

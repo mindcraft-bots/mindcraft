@@ -21,6 +21,10 @@ const record = Object.freeze({
     origin: Object.freeze({ x: -12, y: 64, z: 35 }),
     orientation: 'west',
     mode: 'clearing',
+    owner: 'Builder',
+    worldIdentity: 'a'.repeat(64),
+    dimension: 'overworld',
+    contentFingerprint: 'b'.repeat(64),
 });
 
 async function temporaryRoot(t) {
@@ -71,6 +75,7 @@ test('explicit restart read returns the compact record and never runs it', async
     const persisted = await fs.readFile(path.join(root, 'tmp', 'last_schematic_op.json'), 'utf8');
     assert.deepEqual(Object.keys(JSON.parse(persisted)), [
         'schemaVersion', 'pack', 'name', 'release', 'format', 'origin', 'orientation', 'mode',
+        'owner', 'worldIdentity', 'dimension', 'contentFingerprint',
     ]);
     const restarted = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
     assert.deepEqual((await restarted.read()).record, record);
@@ -88,6 +93,12 @@ test('unsupported later-policy records and extra summary data are rejected', asy
     }
     assert.throws(() => validateSchematicOperationRecord({ ...record, consent: true }), { kind: 'corrupt' });
     assert.throws(() => validateSchematicOperationRecord({ ...record, journal: [] }), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord({ ...record, contentFingerprint: 'unknown' }), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord({ ...record, owner: undefined }), { kind: 'corrupt' });
+    assert.throws(() => memory.update(memory.beginOperation(), {
+        schemaVersion: 1, pack: 'p', name: 'n', release: '1.21.6', format: 'sponge',
+        origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate',
+    }), { kind: 'corrupt' }, 'new continuation records require complete persisted identity context');
     const identity = memory.beginOperation();
     assert.equal(await memory.update(identity, record), true);
     const persisted = JSON.parse(await fs.readFile(path.join(root, 'tmp', 'last_schematic_op.json'), 'utf8'));

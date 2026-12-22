@@ -174,7 +174,7 @@ export function parseSchematicRequest(message, { botName = '', knownBotNames = [
     const bang = /^!(buildSchematic|continueSchematic|findSchematicSite)\b/i.exec(trimmed);
     if (bang) {
         if (/^!findSchematicSite\b/i.test(trimmed)) return refused('!findSchematicSite is not available in the core runtime.');
-        if (bang[1].toLowerCase() === 'continueSchematic') return parseContinue(trimmed.slice(bang[0].length), true);
+        if (bang[1].toLowerCase() === 'continueschematic') return parseContinue(trimmed.slice(bang[0].length), true);
         return parseBuild(trimmed.slice(bang[0].length), true);
     }
     const address = ADDRESS.exec(message);

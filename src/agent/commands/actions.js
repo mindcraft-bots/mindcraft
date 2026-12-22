@@ -3,6 +3,7 @@ import { constants as fsConstants } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import process from 'node:process';
+import path from 'node:path';
 import * as skills from '../library/skills.js';
 import { makeItem } from '../../utils/mcdata.js';
 import settings from '../settings.js';
@@ -88,8 +89,34 @@ function validatedToSchematic(validated, registry, origin, operations = []) {
     }, { operations, origin, registry });
 }
 
-async function readSchematicFile(filePath) {
-    const file = await fs.open(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+async function openCatalogFile(root, filePath, filesystem = fs) {
+    const absoluteRoot = path.resolve(root);
+    const absoluteFile = path.resolve(filePath);
+    const relative = path.relative(absoluteRoot, absoluteFile);
+    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+        throw new Error('selected schematic path is outside the configured content directory');
+    }
+    const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+    const directoryFlag = fsConstants.O_DIRECTORY ?? 0;
+    let directory = await filesystem.open(path.parse(absoluteRoot).root, fsConstants.O_RDONLY | directoryFlag);
+    try {
+        const rootParts = absoluteRoot.slice(path.parse(absoluteRoot).root.length).split(path.sep).filter(Boolean);
+        const parentParts = path.dirname(relative).split(path.sep).filter((part) => part && part !== '.');
+        for (const component of [...rootParts, ...parentParts]) {
+            const next = await filesystem.open(`/proc/self/fd/${directory.fd}/${component}`,
+                fsConstants.O_RDONLY | directoryFlag | noFollow);
+            await directory.close();
+            directory = next;
+        }
+        return await filesystem.open(`/proc/self/fd/${directory.fd}/${path.basename(relative)}`,
+            fsConstants.O_RDONLY | noFollow);
+    } finally {
+        await directory.close();
+    }
+}
+
+export async function readSchematicFile(root, filePath, filesystem = fs) {
+    const file = await openCatalogFile(root, filePath, filesystem);
     try {
         const stat = await file.stat();
         if (!stat.isFile()) throw new Error('selected schematic path is not a regular file');
@@ -110,19 +137,84 @@ async function readSchematicFile(filePath) {
     }
 }
 
+export function assertExactSchematicInterpretation(validated) {
+    if (validated.warnings?.some((warning) => warning.code === 'legacy-metadata-zero-fallback')) {
+        throw new Error('MCEdit content uses an inexact ID/zero-metadata state fallback');
+    }
+}
+
+function schematicWorldIdentity(bot) {
+    const client = bot?._client;
+    const socket = client?.socket;
+    const endpoint = typeof client?.serverAddress === 'string' && client.serverAddress ? client.serverAddress :
+        typeof client?.host === 'string' && client.host && Number.isInteger(client.port) ? `${client.host}:${client.port}` :
+            typeof socket?.remoteAddress === 'string' && socket.remoteAddress && Number.isInteger(socket.remotePort)
+                ? `${socket.remoteAddress}:${socket.remotePort}` : null;
+    const worldId = bot?.world?.uuid ?? bot?.world?.id;
+    const stableIdentity = typeof worldId === 'string' && worldId ? `world:${worldId}` :
+        Number.isSafeInteger(worldId) ? `world:${worldId}` : endpoint ? `server:${endpoint}` : null;
+    return stableIdentity ? createHash('sha256').update(stableIdentity).digest('hex') : null;
+}
+
+function continuationContextMatches(agent, source, record) {
+    return Boolean(record && typeof record.owner === 'string' && record.owner === source &&
+        typeof record.worldIdentity === 'string' && record.worldIdentity !== 'unavailable' &&
+        typeof record.dimension === 'string' && record.dimension === agent.bot?.game?.dimension &&
+        typeof record.contentFingerprint === 'string' && /^[a-f\d]{64}$/.test(record.contentFingerprint) &&
+        record.worldIdentity === schematicWorldIdentity(agent.bot));
+}
+
+async function loadContinuationSchematic(record, { bot } = {}) {
+    if (typeof record.contentFingerprint !== 'string' || !/^[a-f\d]{64}$/.test(record.contentFingerprint)) {
+        throw new Error('remembered schematic has no valid content fingerprint');
+    }
+    const catalog = await discoverSchematics();
+    const entry = selectSchematic(catalog, { pack: record.pack, name: record.name,
+        version: record.release, format: record.format });
+    const source = await readSchematicFile(catalog.directory, entry.path);
+    const fingerprint = createHash('sha256').update(source).digest('hex');
+    if (fingerprint !== record.contentFingerprint) throw new Error('remembered schematic content fingerprint changed');
+    const registry = createActiveRegistryAdapter(bot);
+    const parsed = await parseBoundedNbt(source, 'big');
+    const validated = readValidatedSchematicTree(parsed.parsed, entry.version, entry.format, { registry });
+    assertExactSchematicInterpretation(validated);
+    const states = validated.states.map((state) => {
+        const definition = registry.getBlockByName(state.name);
+        const variant = definition?.schematicStates?.find((candidate) => candidate &&
+            JSON.stringify(Object.entries(candidate.properties ?? {}).sort()) === JSON.stringify(Object.entries(state.properties ?? {}).sort()));
+        if (!variant || !Number.isSafeInteger(variant.stateId)) {
+            throw new Error(`Active canonical state table is unavailable for ${state.name}${JSON.stringify(state.properties)}`);
+        }
+        return Object.freeze({ name: state.name, stateId: variant.stateId, properties: Object.freeze({ ...variant.properties }) });
+    });
+    const [x, y, z] = validated.dims;
+    return Object.freeze({ schematic: Object.freeze({ version: validated.version, size: Object.freeze({ x, y, z }),
+        offset: Object.freeze(validated.offset ?? [0, 0, 0]), ...(validated.anchor ? { anchor: Object.freeze(validated.anchor) } : {}),
+        cells: Object.freeze(validated.indices.map((stateIndex) => states[stateIndex])) }), registry, entry,
+    sourceIdentity: Object.freeze({ pack: entry.pack, name: entry.name, release: entry.version, format: entry.format,
+        path: entry.path, fingerprint }) });
+}
+
 async function loadValidatedSchematic(agent, pack, name, format, version, prefix) {
     const catalog = await discoverSchematics();
     const selection = { pack, ...(name ? { name } : { prefix }), version, ...(format ? { format } : {}) };
     const entry = prefix === undefined ? selectSchematic(catalog, selection) : selectSchematicByPrefix(catalog, selection);
     const registry = createActiveRegistryAdapter(agent.bot);
-    const source = await readSchematicFile(entry.path);
+    const source = await readSchematicFile(catalog.directory, entry.path);
     const parsed = await parseBoundedNbt(source, 'big');
     const validated = readValidatedSchematicTree(parsed.parsed, entry.version, entry.format, { registry });
+    assertExactSchematicInterpretation(validated);
     const sourceFingerprint = createHash('sha256').update(source).digest('hex');
     return { catalog, entry, registry, validated, sourceFingerprint };
 }
 
-async function placeSchematicCell({ bot, cell, position, Vec3Class }) {
+function samePlacementState(left, right) {
+    const properties = (block) => typeof block?.getProperties === 'function' ? block.getProperties() : block?.properties ?? {};
+    return Boolean(left && right && left.name === right.name && left.stateId === right.stateId &&
+        JSON.stringify(Object.entries(properties(left)).sort()) === JSON.stringify(Object.entries(properties(right)).sort()));
+}
+
+async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLifecycle = () => {} }) {
     if (bot.interrupt_code) throw new Error('schematic placement interrupted before cell edit');
     const targetPosition = new Vec3Class(position.x, position.y, position.z);
     const target = bot.blockAt(targetPosition);
@@ -149,12 +241,25 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class }) {
         { offset: [0, 0, -1], face: [0, 0, 1] }, { offset: [0, 0, 1], face: [0, 0, -1] },
     ];
     const support = supports.map(({ offset, face }) => ({
-        block: bot.blockAt(targetPosition.offset(...offset)), face: new Vec3Class(...face),
+        offset, block: bot.blockAt(targetPosition.offset(...offset)), face: new Vec3Class(...face),
     })).find(({ block }) => block?.boundingBox === 'block' && !schematicAir.has(block.name));
     if (!support) throw new Error(`no solid adjacent support for safe placement at ${position.x},${position.y},${position.z}`);
     await bot.equip(item, 'hand');
+    validateLifecycle();
+    if (bot.interrupt_code) throw new Error('schematic placement interrupted while equipping');
     await bot.lookAt?.(targetPosition.offset(0.5, 0.5, 0.5), true);
-    await bot.placeBlock(support.block, support.face);
+    validateLifecycle();
+    if (bot.interrupt_code) throw new Error('schematic placement interrupted while aiming');
+    const currentTarget = bot.blockAt(targetPosition);
+    const currentSupport = bot.blockAt(targetPosition.offset(...support.offset));
+    if (!samePlacementState(target, currentTarget) || !schematicAir.has(currentTarget?.name)) {
+        throw new Error(`refusing to place into a changed target at ${position.x},${position.y},${position.z}`);
+    }
+    if (!samePlacementState(support.block, currentSupport) || currentSupport?.boundingBox !== 'block' || schematicAir.has(currentSupport.name)) {
+        throw new Error(`refusing to place against changed support at ${position.x},${position.y},${position.z}`);
+    }
+    validateLifecycle();
+    await bot.placeBlock(currentSupport, support.face);
 }
 
 async function settleSchematicCell({ bot }) {
@@ -241,12 +346,18 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         const memory = operationMemory(agent);
         build = { ...build, requestSource: agent._schematicCommandSource };
         schematicBuilds.set(agent, build);
-        const result = await executeSchematic(agent.bot, build.schematic, {
+        const bot = agent.bot;
+        const requestSource = build.requestSource;
+        const result = await executeSchematic(bot, build.schematic, {
             placementOptions: build.resolvedPlacement,
             planOptions: { search: search === true, horizontalSearch: search === true },
             operationMemory: memory,
             operationRecord: { schemaVersion: 1, pack: build.pack, name: build.name, release: build.entry.version,
-                format: build.entry.format, origin: build.origin, orientation: build.orientation, mode: build.resolvedPlacement.mode },
+                format: build.entry.format, origin: build.origin, orientation: build.orientation, mode: build.resolvedPlacement.mode,
+                owner: typeof requestSource === 'string' && requestSource ? requestSource : 'unavailable',
+                worldIdentity: schematicWorldIdentity(bot) ?? 'unavailable',
+                dimension: typeof bot.game?.dimension === 'string' ? bot.game.dimension : 'unavailable',
+                contentFingerprint: build.sourceFingerprint },
             sourceIdentity: { path: build.entry.path, format: build.entry.format, version: build.entry.version, fingerprint: build.sourceFingerprint },
             Vec3Class: Vec3,
             placeCell: placeSchematicCell,
@@ -290,11 +401,30 @@ async function continueSchematic(agent) {
             throw new Error('Schematic continuation requires an explicit player-issued request.');
         }
         const memory = operationMemory(agent);
+        let selectedRecord = null;
+        let contextValidated = false;
+        const currentContext = () => continuationContextMatches(agent, source, selectedRecord);
         const result = await continueRememberedSchematic({
             bot: agent.bot, memory, explicitRequest: true, config: settings,
-            requestConfirmation: ({ record, firstMissingIndex, cellCount }) => agent.requestSchematicContinuationConsent?.({
-                source, record, firstMissingIndex, cellCount, isCurrent: () => !agent.bot?.interrupt_code,
-            }) ?? false,
+            onSelection: ({ record }) => { selectedRecord = record; },
+            loadSchematic: async (record, options) => {
+                if (!continuationContextMatches(agent, source, record)) {
+                    throw new Error('remembered operation owner, world, or dimension no longer matches');
+                }
+                const loaded = await loadContinuationSchematic(record, options);
+                contextValidated = true;
+                return loaded;
+            },
+            isInterrupted: () => agent.bot?.interrupt_code === true || (contextValidated && !currentContext()),
+            requestConfirmation: async ({ record, firstMissingIndex, cellCount }) => {
+                if (!continuationContextMatches(agent, source, record)) return false;
+                const accepted = await (agent.requestSchematicContinuationConsent?.({
+                    source, record, firstMissingIndex, cellCount, isCurrent: currentContext,
+                }) ?? false);
+                if (accepted !== true || !currentContext()) return false;
+                const reloaded = await loadContinuationSchematic(record, { bot: agent.bot });
+                return currentContext() && reloaded.sourceIdentity.fingerprint === record.contentFingerprint;
+            },
             Vec3Class: Vec3,
             placeCell: placeSchematicCell,
             validateContinuationSupport,

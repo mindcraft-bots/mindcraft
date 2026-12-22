@@ -166,7 +166,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     { kind: 'foundation', cell: foundation, position: foundation.position }, lifecycleOptions);
                 check();
                 if (schematicAirNames.has(target.name)) {
-                    await placeCell(Object.freeze({ bot, cell: foundation, position: foundation.position, Vec3Class, sourceIdentity }));
+                    await placeCell(Object.freeze({ bot, cell: foundation, position: foundation.position, Vec3Class,
+                        sourceIdentity, validateLifecycle: check }));
                     check();
                     await settle({ bot, cell: foundation, position: foundation.position });
                     check();
@@ -250,7 +251,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             if (mode === 'raise' ? !schematicAirNames.has(beforePlace.name) : !sameSnapshot(beforePlace, expected)) {
                 throw executionError('SCHEMATIC_SITE_CHANGED', `Schematic target changed immediately before placement at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
-            await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class, sourceIdentity }));
+            await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class, sourceIdentity,
+                validateLifecycle: check }));
             check();
             await settle({ bot, cell, position: cell.position });
             check();
@@ -289,7 +291,30 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
 
 /** Resolve and execute one safe core placement policy. */
 export function executeSchematic(bot, schematic, { placementOptions = {}, config, ...executionOptions } = {}) {
-    const resolved = resolveSchematicPlacementOptions(placementOptions, config);
+    const hasResolutionMetadata = Object.hasOwn(placementOptions, 'modeSource') || Object.hasOwn(placementOptions, 'sources') ||
+        Object.hasOwn(placementOptions, 'allowsReviewedVegetationClearing');
+    let resolved;
+    if (hasResolutionMetadata) {
+        const keys = ['mode', 'radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth'];
+        const sourceNames = new Set(['argument', 'settings', 'default']);
+        if (keys.some((key) => !Object.hasOwn(placementOptions, key)) ||
+            !placementOptions.sources || typeof placementOptions.sources !== 'object' || Array.isArray(placementOptions.sources) ||
+            Object.keys(placementOptions.sources).length !== keys.length ||
+            keys.some((key) => !sourceNames.has(placementOptions.sources[key])) ||
+            placementOptions.modeSource !== placementOptions.sources.mode ||
+            placementOptions.allowsReviewedVegetationClearing !== (placementOptions.mode === 'clearing')) {
+            throw new TypeError('resolved schematic placement options contain invalid provenance metadata');
+        }
+        const checked = resolveSchematicPlacementOptions(Object.fromEntries(keys.map((key) => [key, placementOptions[key]])), config);
+        if (keys.some((key) => checked[key] !== placementOptions[key])) {
+            throw new TypeError('resolved schematic placement options failed value validation');
+        }
+        resolved = Object.freeze({ ...checked, modeSource: placementOptions.modeSource,
+            sources: Object.freeze({ ...placementOptions.sources }),
+            allowsReviewedVegetationClearing: placementOptions.allowsReviewedVegetationClearing });
+    } else {
+        resolved = resolveSchematicPlacementOptions(placementOptions, config);
+    }
     if (resolved.mode === 'raise') verifiedSchematicDimensionBounds(bot);
     const planOptions = { ...executionOptions.planOptions, radius: resolved.radius, threshold: resolved.threshold,
         strategy: resolved.strategy, step: resolved.step, selection: resolved.selection, bisectDepth: resolved.bisectDepth };
