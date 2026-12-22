@@ -77,12 +77,31 @@ function watchHollows(bot) {
 //   - It looked at the fireball, which comes at the bot's middle, so from the eyes the look was down, and a
 //     fireball that was hit went into the ground at the bot's feet. It now looks at the ghast, which is where
 //     the fireball should go, and looks a tick before it swings: the server takes the look it was last sent.
-//   - A swing the server finds out of reach costs nothing, so the bot swings on every tick from a little before
-//     the fireball can be in reach until it is gone. Being a tick or two wrong about where it is does not matter.
+//   - Looking a tick before swinging lets the server take the look it was last sent; swings wait until the
+//     fireball's 3x3x3 targeting box (its 1x1x1 hit-box inflated by its 1-block pick radius) enters vanilla entity
+//     interaction range (3 blocks in survival, 5 in creative) so the bot never attacks from outside legal reach.
+
+/**
+ * Shortest distance from `eye` to a ghast fireball's 3x3x3 targeting box:
+ * its 1x1x1 hit-box (measured from bottom-center `at`) inflated by 1 block on every side.
+ */
+export function fireballBoxDistance(eye, at) {
+    const dx = Math.max(0, Math.abs(eye.x - at.x) - 1.5);
+    const dy = eye.y < at.y - 1 ? (at.y - 1) - eye.y : eye.y > at.y + 2 ? eye.y - (at.y + 2) : 0;
+    const dz = Math.max(0, Math.abs(eye.z - at.z) - 1.5);
+    return Math.hypot(dx, dy, dz);
+}
+
+/** Whether a ghast fireball at `at` is within vanilla entity interaction range of `eye`. */
+export function isFireballInReach(eye, at, gameMode = 'survival') {
+    if (gameMode === 'spectator') return false;
+    const reach = gameMode === 'creative' ? 5.0 : 3.0;
+    return fireballBoxDistance(eye, at) <= reach + 1e-9;
+}
+
 function watchFireballs(bot) {
     const balls = new Map(); // entity id -> what is known of it
     const REACT = 9.5; // blocks from the eyes, as worked out, at which the bot stops and turns to the ghast
-    const SWING = 8.5; // and from which it swings
     bot.on('entitySpawn', (entity) => {
         if (entity?.name !== 'fireball' || !bot.entity) return;
         const from = entity.position.clone();
@@ -148,7 +167,7 @@ function watchFireballs(bot) {
         const shooter = coming.shooter;
         const back_to = shooter && shooter.isValid !== false && bot.entities[shooter.id] === shooter ? shooter.position.offset(0, (shooter.height ?? 4) / 2, 0) : coming.from;
         bot.lookAt(back_to, true).catch(() => {});
-        if (coming.looked >= 1 && coming_distance < SWING) {
+        if (coming.looked >= 1 && isFireballInReach(eye, coming.at, bot.game?.gameMode)) {
             try { bot.attack(coming.entity); coming.swung = true; } catch (err) { /* gone already */ }
         }
         coming.looked++;
