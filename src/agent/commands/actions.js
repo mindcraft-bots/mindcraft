@@ -19,6 +19,9 @@ import { continueRememberedSchematic } from '../library/schematic/continuation.j
 import { createSchematicOperationMemory } from '../library/schematic/operation-memory.js';
 import { Vec3 } from 'vec3';
 
+// Preserve immediate side effects and promise rejection for synchronous commands.
+const promiseFromSync = fn => new Promise(resolve => resolve(fn()));
+
 function runAsAction (actionFn, resume = false, timeout = -1) {
     let actionLabel = null;  // Will be set on first use
     
@@ -36,7 +39,7 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
         if (code_return.interrupted && !code_return.timedout)
             return;
         return code_return.message;
-    }
+    };
 
     return wrappedAction;
 }
@@ -355,27 +358,33 @@ export const actionsList = [
         name: '!stfu',
         operatorOnly: true,
         description: 'Stop all chatting and self prompting, but continue current action.',
-        perform: async function (agent) {
-            agent.openChat('Shutting up.');
-            agent.shutUp();
-            return;
+        perform: function (agent) {
+            return promiseFromSync(() => {
+                agent.openChat('Shutting up.');
+                agent.shutUp();
+                return;
+            });
         }
     },
     {
         name: '!restart',
         operatorOnly: true,
         description: 'Restart the agent process.',
-        perform: async function (agent) {
-            agent.cleanKill();
+        perform: function (agent) {
+            return promiseFromSync(() => {
+                agent.cleanKill();
+            });
         }
     },
     {
         name: '!clearChat',
         operatorOnly: true,
         description: 'Clear the chat history.',
-        perform: async function (agent) {
-            agent.history.clear();
-            return agent.name + "'s chat history was cleared, starting new conversation from scratch.";
+        perform: function (agent) {
+            return promiseFromSync(() => {
+                agent.history.clear();
+                return agent.name + "'s chat history was cleared, starting new conversation from scratch.";
+            });
         }
     },
     {
@@ -636,15 +645,17 @@ export const actionsList = [
             'mode_name': { type: 'string', description: 'The name of the mode to enable.' },
             'on': { type: 'boolean', description: 'Whether to enable or disable the mode.' }
         },
-        perform: async function (agent, mode_name, on) {
-            const modes = agent.bot.modes;
-            if (!modes.exists(mode_name))
-            return `Mode ${mode_name} does not exist.` + modes.getDocs();
-            if (modes.isOn(mode_name) === on)
-            return `Mode ${mode_name} is already ${on ? 'on' : 'off'}.`;
-            modes.setOn(mode_name, on);
-            serverProxy.reportModes(modes.getList()); // kept by the MindServer: a restart starts from it
-            return `Mode ${mode_name} is now ${on ? 'on' : 'off'}.`;
+        perform: function (agent, mode_name, on) {
+            return promiseFromSync(() => {
+                const modes = agent.bot.modes;
+                if (!modes.exists(mode_name))
+                return `Mode ${mode_name} does not exist.` + modes.getDocs();
+                if (modes.isOn(mode_name) === on)
+                return `Mode ${mode_name} is already ${on ? 'on' : 'off'}.`;
+                modes.setOn(mode_name, on);
+                serverProxy.reportModes(modes.getList()); // kept by the MindServer: a restart starts from it
+                return `Mode ${mode_name} is now ${on ? 'on' : 'off'}.`;
+            });
         }
     },
     {
@@ -653,16 +664,20 @@ export const actionsList = [
         params: {
             'prompt': { type: 'string', description: 'The goal prompt.' },
         },
-        perform: async function (agent, prompt) {
-            agent.self_prompter.start(prompt);
+        perform: function (agent, prompt) {
+            return promiseFromSync(() => {
+                agent.self_prompter.start(prompt);
+            });
         }
     },
     {
         name: '!endGoal',
         description: 'Call when you have accomplished your goal. It will stop self-prompting and the current action. ',
-        perform: async function (agent) {
-            agent.self_prompter.stop();
-            return 'Self-prompting stopped.';
+        perform: function (agent) {
+            return promiseFromSync(() => {
+                agent.self_prompter.stop();
+                return 'Self-prompting stopped.';
+            });
         }
     },
     {
@@ -749,11 +764,13 @@ export const actionsList = [
             'seconds': { type: 'int', description: 'How many seconds until the timer runs out.', domain: [1, 86400, '[]'] },
             'message': { type: 'string', description: 'What to be reminded of when it runs out.' },
         },
-        perform: async function (agent, seconds, message) {
-            const res = agent.setTimer(seconds, message);
-            const list = res.running.map(t => `"${t.message}" in ${t.left} s`).join(', ');
-            if (res.error) return `Timer not set. ${res.error} Running: ${list}.`;
-            return `Timer set for ${seconds} seconds. Running (${res.running.length} of 3): ${list}.`;
+        perform: function (agent, seconds, message) {
+            return promiseFromSync(() => {
+                const res = agent.setTimer(seconds, message);
+                const list = res.running.map(t => `"${t.message}" in ${t.left} s`).join(', ');
+                if (res.error) return `Timer not set. ${res.error} Running: ${list}.`;
+                return `Timer set for ${seconds} seconds. Running (${res.running.length} of 3): ${list}.`;
+            });
         }
     },
     {
@@ -775,7 +792,7 @@ export const actionsList = [
         description: 'Digs down a specified distance. Will stop if it reaches lava, water, or a fall of >=4 blocks below the bot.',
         params: {'distance': { type: 'int', description: 'Distance to dig down', domain: [1, Number.MAX_SAFE_INTEGER] }},
         perform: runAsAction(async (agent, distance) => {
-            await skills.digDown(agent.bot, distance)
+            await skills.digDown(agent.bot, distance);
         })
     },
     {

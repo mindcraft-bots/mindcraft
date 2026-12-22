@@ -31,7 +31,10 @@ export default [
   {
     files: ["src/**/*.js", "test/**/*.mjs"],
     languageOptions: {
-      globals: globals.nodeBuiltin,
+      globals: {
+        ...Object.fromEntries(Object.keys(globals.browser).map(name => [name, "off"])),
+        ...globals.nodeBuiltin,
+      },
     },
   },
 ];

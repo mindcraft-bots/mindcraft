@@ -17,6 +17,9 @@ import settings from './settings.js';
 import { speak } from './speak.js';
 import { log, validateNameFormat, handleDisconnection } from './connection_handler.js';
 
+// Run synchronous work immediately while retaining promise rejection and return semantics.
+const promiseFromSync = fn => new Promise(resolve => resolve(fn()));
+
 export class Agent {
     /**
      * @param {boolean} load_mem - take up the memory and history saved on disk.
@@ -169,7 +172,7 @@ export class Agent {
             } catch (error) {
                 console.error('Error handling message:', error);
             }
-        }
+        };
 
 		this.respondFunc = respondFunc;
 
@@ -204,7 +207,7 @@ export class Agent {
         // auto-eat started one at 14 food with a zombie in its face. It waits until nothing hostile is in reach
         // and no fight is on; a bot that is starving eats all the same
         const eat = this.bot.autoEat.eat;
-        this.bot.autoEat.eat = async (...args) => {
+        this.bot.autoEat.eat = (...args) => promiseFromSync(() => {
             const bot = this.bot;
             if (bot.food > 6 && bot.entity) {
                 if (bot.in_combat || this.actions.currentActionLabel === 'action:attack') return false;
@@ -214,7 +217,7 @@ export class Agent {
                 }
             }
             return eat(...args);
-        };
+        });
 
         if (save_data?.self_prompt) {
             if (init_message) {
@@ -383,7 +386,7 @@ export class Agent {
             console.log(`${this.name} full response to ${source}: ""${res}""`);
 
             if (res.trim().length === 0) {
-                console.warn('no response')
+                console.warn('no response');
                 break; // empty response ends loop
             }
 
@@ -479,16 +482,18 @@ export class Agent {
      * @param {string} message - what the bot said.
      * @param {Object} command - the command it used, if any, shown after the message as settings.show_command_syntax says.
      */
-    async routeResponse(to_player, message, command=null) {
-        if (this.shut_up) return;
-        let command_text = '';
-        if (command && settings.show_command_syntax === 'full')
-            command_text = `*${formatCommand(command)}*`;
-        else if (command && settings.show_command_syntax === 'shortened')
-            command_text = `*used ${command.commandName.substring(1)}*`;
+    routeResponse(to_player, message, command=null) {
+        return promiseFromSync(() => {
+            if (this.shut_up) return;
+            let command_text = '';
+            if (command && settings.show_command_syntax === 'full')
+                command_text = `*${formatCommand(command)}*`;
+            else if (command && settings.show_command_syntax === 'shortened')
+                command_text = `*used ${command.commandName.substring(1)}*`;
 
-        if (message || command_text)
-            this.openChat(message, command_text);
+            if (message || command_text)
+                this.openChat(message, command_text);
+        });
     }
 
     /**
@@ -583,7 +588,7 @@ export class Agent {
                 this.cleanKill(msg);
             }
         });
-        this.bot.on('messagestr', async (message, _, jsonMsg) => {
+        this.bot.on('messagestr', (message, _, jsonMsg) => promiseFromSync(() => {
             if (jsonMsg.translate && jsonMsg.translate.startsWith('death') && message.startsWith(this.name)) {
                 console.log('Agent died: ', message);
                 let death_pos = this.bot.entity.position;
@@ -594,7 +599,7 @@ export class Agent {
                 let dimention = this.bot.game.dimension;
                 this.handleMessage('system', `You died at position ${death_pos_text || "unknown"} in the ${dimention} dimension with the final message: '${message}'. Previous actions were stopped and you have respawned.`);
             }
-        });
+        }));
         this.bot.on('idle', () => {
             this.bot.clearControlStates();
             this.bot.pathfinder.stop(); // clear any lingering pathfinder
