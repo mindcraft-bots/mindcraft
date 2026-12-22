@@ -461,10 +461,33 @@ export function schematicCellSatisfied(snapshot, cell) {
 }
 
 export function isProtectedSiteObstruction(snapshot) {
-    if (snapshot.attached !== '[null,null,null,null]' || snapshot.diggable === false ||
+    if (!snapshot || typeof snapshot.name !== 'string' || !snapshot.properties || typeof snapshot.properties !== 'object' ||
+        snapshot.attached !== '[null,null,null,null]' || snapshot.diggable === false ||
         PROTECTED_NAME.test(snapshot.name) || /^(?:water|lava|powder_snow|fire|cactus|magma_block)$/.test(snapshot.name)) return true;
     return Object.entries(snapshot.properties).some(([key, value]) => /(?:water|fluid)/i.test(key) &&
         value !== false && !['false', 'none', 'empty', 'dry'].includes(String(value).toLowerCase()));
+}
+
+const PREPARATION_HAZARD_TAG = /(?:hazard|danger|fluid|water|lava|portal|unbreakable|block[_:]?entity|container)/i;
+const PREPARATION_HAZARD_NAME = /(?:^|_)(?:water|lava|bubble_column|fire|soul_fire|portal|end_portal|end_gateway|bedrock|barrier|moving_piston)(?:_|$)|(?:chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|command_block|structure_block|jigsaw|ender_chest|beacon|conduit|decorated_pot)/i;
+const NATURAL_TERRAIN_TAG = /(?:natural|terrain|base_stone|dirt|sand|gravel|snow)/i;
+
+function hasUnsafeFluidState(snapshot) {
+    return Object.entries(snapshot.properties).some(([key, value]) => /(?:water|fluid|lava)/i.test(key) &&
+        value !== false && !['false', 'none', 'empty', 'dry'].includes(String(value).toLowerCase()));
+}
+
+/** Shared hard safety boundary for grading/destructive/finder; clearing keeps its vegetation-only classifier. */
+export function isUnsafeSchematicPreparationHazard(snapshot) {
+    if (!snapshot || typeof snapshot.name !== 'string' || !/^[a-z0-9_]+$/.test(snapshot.name) ||
+        !Number.isSafeInteger(snapshot.stateId) || snapshot.stateId < 0 || !snapshot.properties ||
+        typeof snapshot.properties !== 'object' || Array.isArray(snapshot.properties) ||
+        snapshot.attached !== '[null,null,null,null]' || snapshot.diggable !== true ||
+        !['block', 'empty'].includes(snapshot.boundingBox) || !Number.isFinite(snapshot.hardness) ||
+        snapshot.hardness < 0 || !Array.isArray(snapshot.tags) ||
+        snapshot.tags.some((tag) => typeof tag !== 'string')) return true;
+    if (PREPARATION_HAZARD_NAME.test(snapshot.name) || hasUnsafeFluidState(snapshot)) return true;
+    return snapshot.tags.some((tag) => PREPARATION_HAZARD_TAG.test(tag));
 }
 
 /** A target matching the bot's current floor is never an authorized preparation edit. */
@@ -485,6 +508,21 @@ export function assertSchematicEditDoesNotRemoveBotSupport(bot, position) {
         throw siteError('SCHEMATIC_SITE_UNSAFE', `Site-preparation edit would remove the bot support at ${position.x},${position.y},${position.z}`);
     }
     return true;
+}
+
+/** Destructive classification admits only positively classified ordinary blocks outside live bot footing. */
+export function isSafeDestructiveSiteCell(snapshot, { bot, position = snapshot?.position } = {}) {
+    if (isUnsafeSchematicPreparationHazard(snapshot) || isProtectedSiteObstruction(snapshot)) return false;
+    return isSchematicBotSupportPosition(bot, position) === false;
+}
+
+/** Grading additionally requires natural-terrain tags and explicit contextual/support evidence. */
+export function isSafeGradingSiteCell(snapshot, {
+    bot, position = snapshot?.position, naturalContext = false, continuousSupport = false,
+} = {}) {
+    return isSafeDestructiveSiteCell(snapshot, { bot, position }) && snapshot.boundingBox === 'block' &&
+        naturalContext === true && continuousSupport === true &&
+        snapshot.tags.some((tag) => NATURAL_TERRAIN_TAG.test(tag));
 }
 
 /** True only for the small reviewed plant set; this cannot establish natural provenance. */
