@@ -5,13 +5,19 @@ import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchemati
     isRegisteredSchematicSupportSurface, isSchematicSupportSurface } from './site-validation.js';
 import { revalidateRaiseCompletedSite, revalidateRaiseEdit, revalidateRaiseSchematicSite } from './raise-planner.js';
 import { evaluateSchematicSite } from './site-evaluators.js';
-import { MAX_SCHEMATIC_ELEVATION, resolveSchematicPlacementOptions } from './placement-options.js';
+import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS, MAX_SCHEMATIC_ELEVATION, resolveSchematicPlacementOptions } from './placement-options.js';
 import { assertSchematicOperationRecoverySupported, validateSchematicOperationRecord,
     SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from './operation-memory.js';
 import { resolveSchematicPlacementItemName } from './placement-item.js';
 
 const activeOperations = new WeakMap();
 const REVIEWED_ACCESS_ENVELOPE_MARGIN = 16;
+const executableModes = Object.freeze(['delicate', 'clearing', 'raise']);
+export function assertSchematicExecutableMode(mode) {
+    if (!executableModes.includes(mode)) {
+        throw new RangeError(`Schematic execution policy must be delicate, raise, or clearing (received ${mode})`);
+    }
+}
 const sameProperties = (left = {}, right = {}) => {
     const keys = Object.keys(left).sort();
     const other = Object.keys(right).sort();
@@ -1767,7 +1773,7 @@ export function executeSchematic(bot, schematic, { placementOptions = {}, config
         Object.hasOwn(placementOptions, 'allowsReviewedVegetationClearing');
     let resolved;
     if (hasResolutionMetadata) {
-        const keys = ['mode', 'radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth'];
+        const keys = Object.keys(DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS);
         const sourceNames = new Set(['argument', 'settings', 'default']);
         if (keys.some((key) => !Object.hasOwn(placementOptions, key)) ||
             !placementOptions.sources || typeof placementOptions.sources !== 'object' || Array.isArray(placementOptions.sources) ||
@@ -1787,6 +1793,7 @@ export function executeSchematic(bot, schematic, { placementOptions = {}, config
     } else {
         resolved = resolveSchematicPlacementOptions(placementOptions, config);
     }
+    assertSchematicExecutableMode(resolved.mode);
     if (resolved.mode === 'raise') verifiedSchematicDimensionBounds(bot);
     const planOptions = { ...executionOptions.planOptions, radius: resolved.radius, threshold: resolved.threshold, strategy: resolved.strategy,
         step: resolved.step, selection: resolved.selection, bisectDepth: resolved.bisectDepth,
