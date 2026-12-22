@@ -28,4 +28,10 @@ export default [
       "no-floating-promise/no-floating-promise": "error", // Disallow Promises without error handling or awaiting
     },
   },
+  {
+    files: ["src/**/*.js", "test/**/*.mjs"],
+    languageOptions: {
+      globals: globals.nodeBuiltin,
+    },
+  },
 ];
