@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { Buffer } from 'node:buffer';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import process from 'node:process';
 import path from 'node:path';
 import * as skills from '../library/skills.js';
@@ -56,6 +56,7 @@ async function forEachItem(agent, items, fn) {
 const schematicBuilds = new WeakMap();
 const schematicAir = new Set(['air', 'cave_air', 'void_air']);
 const defaultOperationMemory = createSchematicOperationMemory({ rootDir: process.cwd() });
+const schematicIdentityTokens = new WeakMap();
 
 function operationMemory(agent) {
     return agent?.schematicOperationMemory ?? defaultOperationMemory;
@@ -108,8 +109,16 @@ async function openCatalogFile(root, filePath, filesystem = fs) {
             await directory.close();
             directory = next;
         }
-        return await filesystem.open(`/proc/self/fd/${directory.fd}/${path.basename(relative)}`,
+        const file = await filesystem.open(`/proc/self/fd/${directory.fd}/${path.basename(relative)}`,
             fsConstants.O_RDONLY | noFollow);
+        try {
+            const openedPath = await filesystem.realpath(`/proc/self/fd/${file.fd}`);
+            if (openedPath !== absoluteFile) throw new Error('selected schematic path changed during safe open');
+            return file;
+        } catch (error) {
+            await file.close();
+            throw error;
+        }
     } finally {
         await directory.close();
     }
@@ -145,15 +154,19 @@ export function assertExactSchematicInterpretation(validated) {
 
 function schematicWorldIdentity(bot) {
     const client = bot?._client;
-    const socket = client?.socket;
-    const endpoint = typeof client?.serverAddress === 'string' && client.serverAddress ? client.serverAddress :
-        typeof client?.host === 'string' && client.host && Number.isInteger(client.port) ? `${client.host}:${client.port}` :
-            typeof socket?.remoteAddress === 'string' && socket.remoteAddress && Number.isInteger(socket.remotePort)
-                ? `${socket.remoteAddress}:${socket.remotePort}` : null;
-    const worldId = bot?.world?.uuid ?? bot?.world?.id;
-    const stableIdentity = typeof worldId === 'string' && worldId ? `world:${worldId}` :
-        Number.isSafeInteger(worldId) ? `world:${worldId}` : endpoint ? `server:${endpoint}` : null;
-    return stableIdentity ? createHash('sha256').update(stableIdentity).digest('hex') : null;
+    const world = bot?.world;
+    const objectToken = (value) => {
+        if (!value || (typeof value !== 'object' && typeof value !== 'function')) return null;
+        let token = schematicIdentityTokens.get(value);
+        if (!token) {
+            token = randomBytes(32).toString('hex');
+            schematicIdentityTokens.set(value, token);
+        }
+        return token;
+    };
+    const identityParts = [objectToken(bot), objectToken(client), objectToken(client?.socket ?? client), objectToken(world)];
+    if (identityParts.some((part) => part === null)) return null;
+    return createHash('sha256').update(identityParts.join(':')).digest('hex');
 }
 
 function continuationContextMatches(agent, source, record) {
@@ -188,8 +201,9 @@ async function loadContinuationSchematic(record, { bot } = {}) {
         return Object.freeze({ name: state.name, stateId: variant.stateId, properties: Object.freeze({ ...variant.properties }) });
     });
     const [x, y, z] = validated.dims;
+    const toVector = (value) => Object.freeze({ x: value[0], y: value[1], z: value[2] });
     return Object.freeze({ schematic: Object.freeze({ version: validated.version, size: Object.freeze({ x, y, z }),
-        offset: Object.freeze(validated.offset ?? [0, 0, 0]), ...(validated.anchor ? { anchor: Object.freeze(validated.anchor) } : {}),
+        offset: toVector(validated.offset ?? [0, 0, 0]), ...(validated.anchor ? { anchor: toVector(validated.anchor) } : {}),
         cells: Object.freeze(validated.indices.map((stateIndex) => states[stateIndex])) }), registry, entry,
     sourceIdentity: Object.freeze({ pack: entry.pack, name: entry.name, release: entry.version, format: entry.format,
         path: entry.path, fingerprint }) });

@@ -78,7 +78,8 @@ export function validateSchematicOperationRecord(value, { requireContinuationCon
         || !MODES.has(field('mode'))) {
         throw memoryError('corrupt');
     }
-    if (hasContext && (!boundedLabel(field('owner'), 64) || !boundedLabel(field('worldIdentity'), 128) ||
+    if (hasContext && (!boundedLabel(field('owner'), 64) ||
+        !(field('worldIdentity') === 'unavailable' || /^[a-f\d]{64}$/.test(field('worldIdentity'))) ||
         !boundedLabel(field('dimension'), 128) || typeof field('contentFingerprint') !== 'string' ||
         !/^[a-f\d]{64}$/.test(field('contentFingerprint')))) {
         throw memoryError('corrupt');

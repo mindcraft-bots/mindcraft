@@ -111,10 +111,11 @@ test('named build command hands resolved placement metadata to the executor exac
     stopDigging() {}, chat() {} });
     const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
     const agent = { name: 'Andy', bot, _schematicCommandSource: 'Builder', schematicOperationMemory: memory,
+        requestSchematicContinuationConsent: () => true,
         actions: { async runAction(_name, callback) {
             await callback();
-            const message = bot.output;
-            bot.output = '';
+            const message = agent.bot.output;
+            agent.bot.output = '';
             return { message, interrupted: false, timedout: false };
         } } };
     const command = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'delicate', x: 0, y: 64, z: 0 });
@@ -129,34 +130,62 @@ test('named build command hands resolved placement metadata to the executor exac
     assert.equal(stored.dimension, 'overworld');
     assert.equal(stored.worldIdentity.length, 64);
 
-    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge('air'));
     const continuation = buildCommand('!continueSchematic', {});
     assert.equal(continuation.error, undefined);
+    assert.match(await executeCommand(agent, continuation), /already complete/);
+    assert.equal(placements, 1, 'valid continuation revalidates the completed build without another placement');
+
+    const originalWorld = bot.world;
+    const originalClient = bot._client;
+    for (const replacement of [
+        { ...bot },
+        { ...bot, _client: Object.assign(new EventEmitter(), { host: 'test.local', port: 25565 }) },
+        { ...bot, world: {} },
+    ]) {
+        agent.bot = Object.assign(new EventEmitter(), replacement);
+        const result = await executeCommand(agent, continuation);
+        assert.match(result, /remembered operation owner, world, or dimension no longer matches/);
+        assert.equal(placements, 1, 'continuation refuses a different bot, connection, or world at the same endpoint');
+    }
+    agent.bot = bot;
+    bot.world = originalWorld;
+    bot._client = originalClient;
+
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge('air'));
     assert.match(await executeCommand(agent, continuation), /content fingerprint changed/);
     assert.equal(placements, 1, 'changed content is rejected before any continuation placement');
 
-    for (const race of ['target', 'support', 'lifecycle', 'look-target', 'look-support', 'look-lifecycle']) {
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge());
+    let preparationCalls = 0;
+    for (const race of ['target', 'support', 'lifecycle', 'look-target', 'look-support', 'look-lifecycle', 'world']) {
         world.set('0,64,0', runtimeBlock(definitions.air));
         world.set('0,63,0', runtimeBlock(definitions.stone));
+        bot.world = originalWorld;
         bot.interrupt_code = false;
+        preparationCalls = 0;
         bot.equip = () => {
+            preparationCalls++;
             if (race === 'target') world.set('0,64,0', runtimeBlock(definitions.stone));
             if (race === 'support') world.set('0,63,0', runtimeBlock(definitions.air));
             if (race === 'lifecycle') bot.interrupt_code = true;
+            if (race === 'world') bot.world = {};
             return Promise.resolve();
         };
         bot.lookAt = () => {
+            preparationCalls++;
             if (race === 'look-target') world.set('0,64,0', runtimeBlock(definitions.stone));
             if (race === 'look-support') world.set('0,63,0', runtimeBlock(definitions.air));
             if (race === 'look-lifecycle') bot.interrupt_code = true;
             return Promise.resolve();
         };
-        await executeCommand(agent, command);
+        const result = await executeCommand(agent, command);
+        assert.match(result, /Schematic build failed:/, `${race} race should refuse the placement`);
+        assert.ok(preparationCalls > 0, `${race} must exercise equip/look preparation`);
         assert.equal(placements, 1, `${race} changed after equip must be rejected before placement`);
     }
 });
 
-test('schematic file consumption pins ancestor directory handles across symlink replacement', async (t) => {
+test('schematic file consumption refuses ancestor replacement at the safe-open boundary', async (t) => {
     const container = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-open-race-'));
     t.after(() => fs.rm(container, { recursive: true, force: true }));
     const ancestor = path.join(container, 'ancestor');
@@ -180,9 +209,10 @@ test('schematic file consumption pins ancestor directory handles across symlink 
         return fs.open(target, ...args);
     } };
     try {
-        const bytes = await readSchematicFile(root, entryPath, filesystem);
+        await assert.rejects(readSchematicFile(root, entryPath, filesystem), /path changed during safe open/);
         assert.equal(swapped, true, 'ancestor was replaced at the consuming open boundary');
-        assert.deepEqual(bytes, originalBytes, 'the pinned directory, not the replacement symlink target, was consumed');
+        assert.deepEqual(await fs.readFile(path.join(outsideRoot, 'pack', 'house', '1.21.6.schem')),
+            Buffer.from('outside replacement'), 'outside replacement content is never consumed');
     } finally {
         await fs.unlink(ancestor).catch(() => {});
         await fs.rename(movedAncestor, ancestor).catch(() => {});

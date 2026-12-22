@@ -95,6 +95,10 @@ test('unsupported later-policy records and extra summary data are rejected', asy
     assert.throws(() => validateSchematicOperationRecord({ ...record, journal: [] }), { kind: 'corrupt' });
     assert.throws(() => validateSchematicOperationRecord({ ...record, contentFingerprint: 'unknown' }), { kind: 'corrupt' });
     assert.throws(() => validateSchematicOperationRecord({ ...record, owner: undefined }), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord({ ...record, worldIdentity: 'test.local:25565' }), { kind: 'corrupt' },
+        'server addresses do not prove bot, connection, or world continuity');
+    assert.doesNotThrow(() => validateSchematicOperationRecord({ ...record, worldIdentity: 'unavailable' }),
+        'an explicitly unavailable identity remains detached but cannot authorize continuation');
     assert.throws(() => memory.update(memory.beginOperation(), {
         schemaVersion: 1, pack: 'p', name: 'n', release: '1.21.6', format: 'sponge',
         origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate',
