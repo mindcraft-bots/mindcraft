@@ -427,7 +427,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         removeTemporaryBlock, ensureAccess, verifyTemporaryOwnership = () => false,
         recovery = null, isTemporaryInterruption = () => false, destructiveIntent = false,
         requestDestructiveConsent = () => false, isDestructiveConsentCurrent = () => true,
-        validateDigTool = null, clearSite = false, onSiteSelected = null } = options;
+        validateDigTool = null, clearSite = false, onSiteSelected = null, onOperationStarted = null } = options;
     assertSchematicOperationRecoverySupported(operationRecord);
     if (!bot || (typeof bot !== 'object' && typeof bot !== 'function')) throw new TypeError('connected bot required');
     if (typeof Vec3Class !== 'function' || typeof placeCell !== 'function') {
@@ -439,6 +439,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         typeof isTemporaryInterruption !== 'function' || typeof requestDestructiveConsent !== 'function' ||
         typeof isDestructiveConsentCurrent !== 'function' || typeof destructiveIntent !== 'boolean' ||
         typeof clearSite !== 'boolean' || (onSiteSelected !== null && typeof onSiteSelected !== 'function') ||
+        (onOperationStarted !== null && typeof onOperationStarted !== 'function') ||
         (validateDigTool !== null && typeof validateDigTool !== 'function') ||
         (removeTemporaryBlock !== undefined && typeof removeTemporaryBlock !== 'function') ||
         typeof verifyTemporaryOwnership !== 'function' ||
@@ -783,6 +784,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             if (!operationMemory.isCurrent(memoryIdentity)) {
                 throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Schematic operation memory identity is no longer current');
             }
+            onOperationStarted?.(Object.freeze({ identity: memoryIdentity }));
             if (mode !== 'destructive' && !operationRecord && !await operationMemory.delete(memoryIdentity)) {
                 throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Previous continuation memory could not be invalidated');
             }

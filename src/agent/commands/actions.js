@@ -17,7 +17,7 @@ import { validateMcEditStructure, validateSpongeStructure } from '../library/sch
 import { createActiveRegistryAdapter, previewSchematicMaterials, previewSchematicShoppingList,
     requireExactJavaRelease, resolveCanonicalBlockStates } from '../library/schematic/registry.js';
 import { transformSchematic } from '../library/schematic/transforms.js';
-import { assertSchematicExecutableMode, cancelSchematicExecution, executeSchematic } from '../library/schematic/executor.js';
+import { assertSchematicExecutableMode, cancelSchematicExecution, describeSchematicRecovery, executeSchematic } from '../library/schematic/executor.js';
 import { resolveSchematicPlacementOptions } from '../library/schematic/placement-options.js';
 import { evaluateSchematicSite } from '../library/schematic/site-evaluators.js';
 import { resolveSchematicCapabilities } from '../library/schematic/site-validation.js';
@@ -70,6 +70,9 @@ const defaultOperationMemory = createSchematicOperationMemory({ rootDir: process
 const schematicIdentityTokens = new WeakMap();
 const schematicSiteMemories = new WeakMap();
 const schematicSiteContexts = new WeakMap();
+const schematicRecoveries = new WeakMap();
+const schematicOperationIdentities = new WeakMap();
+const schematicContinuations = new WeakMap();
 
 function siteMemory(agent) {
     let memory = schematicSiteMemories.get(agent);
@@ -80,15 +83,74 @@ function siteMemory(agent) {
     return memory;
 }
 
+export function invalidateSchematicSiteMemory(agent, reason = 'session-lost') {
+    const memory = schematicSiteMemories.get(agent);
+    if (memory) memory.invalidate(reason);
+    schematicSiteContexts.delete(agent);
+    discardSchematicRecovery(agent, reason);
+    return Boolean(memory);
+}
+
 function operationMemory(agent) {
     return agent?.schematicOperationMemory ?? defaultOperationMemory;
 }
 
 export function cancelSchematicBuild(agent, reason = 'replacement') {
     const pending = schematicBuilds.get(agent);
+    const continuation = schematicContinuations.get(agent);
     if (pending) pending.cancelled = true;
+    if (continuation) {
+        continuation.cancelled = true;
+        continuation.reason = reason;
+        schematicContinuations.delete(agent);
+    }
     schematicBuilds.delete(agent);
-    return cancelSchematicExecution(agent?.bot, reason);
+    const retained = schematicRecoveries.get(agent);
+    schematicRecoveries.delete(agent);
+    invalidateSchematicSiteMemory(agent, reason === 'explicit-stop' ? 'explicit-stop' : 'cancelled');
+    agent?.cancelSchematicConsent?.();
+    const cancelled = retained?.recovery
+        ? cancelSchematicExecution(agent?.bot, retained.recovery, reason)
+        : cancelSchematicExecution(agent?.bot, reason);
+    // A replacement/explicit stop advances journal ownership before deletion so an in-flight
+    // executor cannot republish an operation that the user has cancelled.
+    const operationIdentity = schematicOperationIdentities.get(agent);
+    if (operationIdentity) {
+        const memory = operationMemory(agent);
+        const identity = memory.beginOperation({ invalidate: operationIdentity });
+        schematicOperationIdentities.delete(agent);
+        void memory.delete(identity);
+    }
+    return cancelled;
+}
+
+function eligibleSchematicInterruption(bot) {
+    if (!bot?.interrupt_code) return false;
+    if (bot.in_combat) return true;
+    const position = bot.entity?.position;
+    if (!position || typeof bot.blockAt !== 'function') return false;
+    let feet;
+    let head;
+    try {
+        feet = bot.blockAt(position)?.name;
+        head = bot.blockAt(position.offset(0, 1, 0))?.name;
+    } catch { return false; }
+    if ([feet, head].some((name) => name === 'lava' || name === 'fire')) return true;
+    if (bot.oxygenLevel !== undefined && bot.oxygenLevel < 8 && [feet, head].includes('water')) return true;
+    return Date.now() - (bot.lastDamageTime ?? 0) < 3000 &&
+        (bot.health < 5 || (bot.lastDamageTaken ?? 0) >= bot.health);
+}
+
+function samePoint(left, right) {
+    return Boolean(left && right && ['x', 'y', 'z'].every((axis) => left[axis] === right[axis]));
+}
+
+function discardSchematicRecovery(agent, reason) {
+    const retained = schematicRecoveries.get(agent);
+    if (!retained) return false;
+    schematicRecoveries.delete(agent);
+    cancelSchematicExecution(retained.bot, retained.recovery, reason);
+    return true;
 }
 
 function validatedToSchematic(validated, registry, origin, operations = []) {
@@ -1218,6 +1280,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
     agent.bot.output ??= '';
     try {
         const memory = siteMemory(agent);
+        if (option !== undefined && schematicRecoveries.has(agent)) discardSchematicRecovery(agent, 'replacement-build');
         if (option !== undefined) {
             if (pack !== undefined || name !== undefined || prefix !== undefined || format !== undefined || mode !== undefined ||
                 orientation !== undefined || x !== undefined || y !== undefined || z !== undefined || radius !== undefined ||
@@ -1267,10 +1330,13 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         } else {
             memory.invalidateForBuild();
             schematicSiteContexts.delete(agent);
+            const recovery = schematicRecoveries.get(agent);
+            const coordinates = recovery && x === undefined && y === undefined && z === undefined
+                ? [recovery.requestOrigin.x, recovery.requestOrigin.y, recovery.requestOrigin.z] : [x, y, z];
             build = await prepareSchematicBuild(agent, pack, name, format, {
                 placementOptions: { mode, radius, threshold, strategy, step, selection, bisectDepth,
                     gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits, elevation, lift },
-                orientation, coordinates: [x, y, z], prefix,
+                orientation, coordinates, prefix,
             });
         }
         for (const warning of [...build.catalogWarnings, ...build.readerWarnings]) {
@@ -1278,6 +1344,33 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         }
         const operation = operationMemory(agent);
         build = { ...build, requestSource: agent._schematicCommandSource };
+        const sourceIdentity = Object.freeze({ path: build.entry.path, format: build.entry.format,
+            version: build.entry.version, fingerprint: build.sourceFingerprint });
+        const retained = schematicRecoveries.get(agent);
+        if (retained) {
+            const recoveryState = describeSchematicRecovery(retained.recovery);
+            const matches = retained.requestSource === build.requestSource && retained.pack === build.pack &&
+                retained.name === build.name && retained.release === build.entry.version && retained.format === build.entry.format &&
+                retained.fingerprint === build.sourceFingerprint && samePoint(retained.requestOrigin, build.origin) &&
+                retained.world === agent.bot?.world && retained.client === agent.bot?._client &&
+                retained.entity === agent.bot?.entity && retained.dimension === agent.bot?.game?.dimension &&
+                retained.version === agent.bot?.version && retained.orientation === build.orientation &&
+                retained.mode === build.resolvedPlacement.mode &&
+                retained.search === (search === true) &&
+                retained.placementOptions === JSON.stringify(build.resolvedPlacement) &&
+                recoveryState?.eligible === true && recoveryState.invalidated === false &&
+                recoveryState.sourceIdentity === retained.sourceIdentity && samePoint(recoveryState.origin, retained.origin) &&
+                recoveryState.world === retained.world && recoveryState.dimension === retained.dimension;
+            if (!matches) {
+                discardSchematicRecovery(agent, 'replacement');
+                throw new Error('Interrupted build ownership, source, origin, dimension, or options changed; recovery was invalidated. Start a fresh build.');
+            }
+            build.sourceIdentity = retained.sourceIdentity;
+            build.recovery = retained.recovery;
+        } else {
+            build.sourceIdentity = sourceIdentity;
+            build.recovery = null;
+        }
         schematicBuilds.set(agent, build);
         const bot = agent.bot;
         const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });
@@ -1312,7 +1405,10 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                 worldIdentity: schematicWorldIdentity(bot) ?? 'unavailable',
                 dimension: typeof bot.game?.dimension === 'string' ? bot.game.dimension : 'unavailable',
                 contentFingerprint: build.sourceFingerprint },
-            sourceIdentity: { path: build.entry.path, format: build.entry.format, version: build.entry.version, fingerprint: build.sourceFingerprint },
+            sourceIdentity: build.sourceIdentity,
+            recovery: build.recovery,
+            isTemporaryInterruption: ({ bot: interruptedBot }) => eligibleSchematicInterruption(interruptedBot),
+            onOperationStarted: ({ identity }) => schematicOperationIdentities.set(agent, identity),
             Vec3Class: Vec3,
             placeCell: (options) => placeSchematicCell({ ...options, ensureAccess, onTemporaryPlaced: options.temporary
                 ? ({ position, expectedState }) => temporaryOwnership.set(`${position.x},${position.y},${position.z}`, expectedState)
@@ -1361,10 +1457,28 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                 else bot.pathfinder?.stop?.();
             },
         });
+        if (result.status === 'interrupted' && result.recovery) {
+            const recoveryState = describeSchematicRecovery(result.recovery);
+            schematicRecoveries.set(agent, { recovery: result.recovery, sourceIdentity: build.sourceIdentity,
+                requestSource: build.requestSource, pack: build.pack, name: build.name, release: build.entry.version,
+                format: build.entry.format, fingerprint: build.sourceFingerprint, requestOrigin: build.origin,
+                origin: recoveryState?.origin ?? result.origin,
+                search: search === true,
+                bot, world: bot.world, client: bot._client, entity: bot.entity, dimension: bot.game?.dimension,
+                version: bot.version, orientation: build.orientation, mode: build.resolvedPlacement.mode,
+                placementOptions: JSON.stringify(build.resolvedPlacement) });
+            const progress = describeSchematicRecovery(result.recovery)?.completedWork.length ?? result.completedWork.length;
+            const message = `Schematic build paused after ${progress} confirmed cells due to an eligible temporary safety interruption. ` +
+                'Repeat the same build request from the same player to continue at the remembered site after fresh validation.';
+            skills.log(agent.bot, message);
+            return message;
+        }
+        if (result.status === 'completed') schematicRecoveries.delete(agent);
         if (result.status === 'completed') {
             skills.log(agent.bot, `Schematic ${build.pack}/${build.name}@${build.version} completed (${result.completedWork.length} confirmed cells) at ${result.origin.x},${result.origin.y},${result.origin.z} (${build.orientation}, ${result.mode}).`);
         }
     } catch (error) {
+        if (schematicRecoveries.has(agent)) discardSchematicRecovery(agent, 'failed');
         const message = validatedResourceEvidence(error)
             ? `Schematic build blocked by missing survival resources.${formatSchematicSearchEvidence(error)}`
             : `Schematic build failed: ${describeSchematicFailure(error)}${formatSchematicSearchEvidence(error)}`;
@@ -1380,12 +1494,14 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
 async function continueSchematic(agent) {
     let stopWatchingTemporaryBlocks = null;
     let operationOwnedTemporary = null;
+    const memory = operationMemory(agent);
+    const continuation = { memory, identity: null, cancelled: false, reason: null };
+    schematicContinuations.set(agent, continuation);
     try {
         const source = agent._schematicCommandSource;
         if (typeof source !== 'string' || !source || source === agent.name || serverProxy.isOtherAgent(source)) {
             throw new Error('Schematic continuation requires an explicit player-issued request.');
         }
-        const memory = operationMemory(agent);
         const bot = agent.bot;
         const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });
         operationOwnedTemporary = new Set();
@@ -1405,7 +1521,13 @@ async function continueSchematic(agent) {
         const currentContext = () => continuationContextMatches(agent, source, selectedRecord);
         const result = await continueRememberedSchematic({
             bot: agent.bot, memory, explicitRequest: true, config: settings,
-            onSelection: ({ record }) => { selectedRecord = record; },
+            onSelection: ({ record, identity }) => {
+                selectedRecord = record;
+                continuation.identity = identity;
+                if (identity && memory.isCurrent(identity) && continuationContextMatches(agent, source, record)) {
+                    schematicOperationIdentities.set(agent, identity);
+                }
+            },
             loadSchematic: async (record, options) => {
                 if (!continuationContextMatches(agent, source, record)) {
                     throw new Error('remembered operation owner, world, or dimension no longer matches');
@@ -1414,7 +1536,9 @@ async function continueSchematic(agent) {
                 contextValidated = true;
                 return loaded;
             },
-            isInterrupted: () => agent.bot?.interrupt_code === true || (contextValidated && !currentContext()),
+            isInterrupted: () => continuation.cancelled || agent.bot?.interrupt_code === true ||
+                (continuation.identity !== null && !memory.isCurrent(continuation.identity)) ||
+                (contextValidated && !currentContext()),
             requestConfirmation: async ({ record, firstMissingIndex, cellCount }) => {
                 if (!continuationContextMatches(agent, source, record)) return false;
                 const accepted = await (agent.requestSchematicContinuationConsent?.({
@@ -1463,6 +1587,7 @@ async function continueSchematic(agent) {
     } finally {
         stopWatchingTemporaryBlocks?.();
         operationOwnedTemporary?.clear();
+        if (schematicContinuations.get(agent) === continuation) schematicContinuations.delete(agent);
     }
 }
 
