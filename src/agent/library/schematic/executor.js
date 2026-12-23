@@ -1428,6 +1428,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 completeSchematicEdit(recoveryHandle, editJournalIndex, placed);
                 operation.uncertainEdit = false;
             }
+            if (mode === 'grading') gradingExpected.set(gradingKey(cell.position), placed);
             snapshots[cell.index] = placed;
             executionSnapshots[cell.index] = placed;
             completed.add(cell.index);
@@ -1437,6 +1438,9 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             updateSchematicRecoveryCandidate(recoveryHandle, candidate);
         }
 
+        if (mode === 'grading') {
+            for (const snapshot of gradingExpected.values()) readGradingExact(snapshot.position, 'completion validation');
+        }
         const finalValidation = mode === 'raise' ? revalidateRaiseCompletedSite(bot, candidate, lifecycleOptions) :
             await (mode === 'clearing' ? revalidateClearingSchematicSite : revalidateDelicateSchematicSite)(bot,
                 { ...candidate, site: { ...candidate.site, snapshots: Object.freeze(snapshots) } }, lifecycleOptions);
