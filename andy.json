@@ -1,6 +1,5 @@
 {
     "name": "Dafeiyu",
-
-    "model": "deepseek"
-
+    "model": "deepseek",
+    "embedding": { "api": "ollama", "model": "dengcao/Dmeta-embedding-zh:F16" }
 }

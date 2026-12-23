@@ -45,12 +45,14 @@ export const INTENTS = [
 
 /**
  * 可路由的意图及路由方式：
- *   'skill' — 走语义匹配，scope 限定候选范围（'all' 全部命令，'query' 只查查询类）。
+ *   'skill' — 走语义匹配，scope 限定候选范围：
+ *       'action' 只匹配动作命令（EXECUTE 用，绝不把只读查询命令当成"执行"了任务）
+ *       'query'  只匹配查询类命令（QUERY_STATE 用）
  *   'fixed' — 直接映射到固定命令，无需语义匹配。
  * 不在表里的意图（QUESTION/CHAT/CONDITIONAL/MULTI_TASK/PAUSE/RESUME/UNKNOWN）回落对话循环。
  */
 export const INTENT_ROUTES = {
-    EXECUTE: { mode: 'skill', scope: 'all' },
+    EXECUTE: { mode: 'skill', scope: 'action' },
     QUERY_STATE: { mode: 'skill', scope: 'query' },
     CANCEL: { mode: 'fixed', command: '!stop' },
 };
@@ -79,6 +81,13 @@ const PARAMS_SYSTEM =
     'Numbers are JSON numbers. A Target param takes an object with exactly one of the fields it accepts, like ' +
     '{"entity_type": "sheep"}, {"player": "name"}, {"block_type": "chest"} or {"block_loc": [x, y, z]}. ' +
     'Reply {} when no params can be extracted.';
+
+/** 技能复核的系统提示词：在近距打平的候选命令里挑最匹配的，输出 JSON。 */
+const RERANK_SYSTEM =
+    'You disambiguate which command of a Minecraft bot best matches what a player said. You are given the ' +
+    'player\'s message and a few candidate commands with their descriptions. Reply with ONLY one JSON object ' +
+    '{"command": "<chosen command name>"} picking the single best match, or {"command": null} if none of the ' +
+    'candidates fits the request well.';
 
 /**
  * 系统提示词精简后 $COMMAND_DOCS 的替身：命令由路由系统执行，对话只处理疑问、闲聊与兜底。
@@ -163,10 +172,12 @@ export class RouteTrace {
     summary() {
         const intent = this.stages.find(s => s.name === 'intent');
         const match = this.stages.find(s => s.name === 'match');
+        const rerank = this.stages.find(s => s.name === 'rerank');
         const execute = this.stages.find(s => s.name === 'execute');
+        const command = rerank && rerank.command ? rerank.command : (match && match.command);
         let text;
         if (this.decision === 'routed')
-            text = `${match && match.command ? match.command : '?'} via ${intent ? intent.intent : '?'} intent` +
+            text = `${command || '?'} via ${intent ? intent.intent : '?'} intent` +
                 (execute ? `, executed in ${(execute.ms / 1000).toFixed(1)}s` : '');
         else
             text = `fallback via ${intent ? intent.intent : 'no'} intent`;
@@ -196,6 +207,9 @@ export class SemanticRouter {
         this.agent = agent;
         this.threshold = settings.semantic_routing_threshold ?? 0.45;
         this.min_confidence = settings.semantic_routing_min_confidence ?? 0.5;
+        this.rerank = settings.semantic_routing_rerank !== false; // 近距打平时是否让大模型复核
+        this.rerank_threshold = settings.semantic_routing_rerank_threshold ?? 0.35; // 值得复核的最低 top1 分数
+        this.rerank_top_k = 3; // 复核时交给大模型的候选命令数
         this.index = []; // { name, description, is_action, params, text, embedding }
         this.method = 'embedding'; // 'embedding' | 'word-overlap'
         this.enabled = false;
@@ -231,6 +245,14 @@ export class SemanticRouter {
             }
         });
         this.method = embedded > 0 && embedded === this.index.length ? 'embedding' : 'word-overlap';
+        if (this.method !== 'embedding') {
+            // 词重叠对中文做不了语义匹配（"挖石头"和"收集方块"没有共同字），
+            // 直连请求会回落到对话循环，由大模型按命令文档处理——宁可不路由，也不误路由。
+            this.log(`WARNING: 语义向量不可用（${embedded}/${this.index.length} 条命令向量化成功），退回到词重叠匹配。` +
+                `词重叠对中文无法做语义匹配，直连请求将回落到对话循环。` +
+                `请在 profile 配置可用的 embedding，例如本地 Ollama 的中文向量模型：` +
+                `{"embedding": {"api": "ollama", "model": "dengcao/Dmeta-embedding-zh:F16"}}。`);
+        }
         mkdirSync(this.log_dir, { recursive: true });
         this.enabled = true;
         this.log(`initialized: ${this.index.length} commands indexed, match method: ${this.method}, threshold ${this.threshold}`);
@@ -292,22 +314,37 @@ export class SemanticRouter {
             similarity: match.best ? Math.round(match.best.score * 1000) / 1000 : 0,
             threshold: match.threshold,
             accepted: match.accepted,
-            top: match.top.slice(0, 3),
+            top: match.top.slice(0, 3).map(c => ({ name: c.name, score: c.score })), // 不把 embedding/entry 写进日志
         });
         this.log(`match: ${match.best ? match.best.name + ' sim=' + match.best.score.toFixed(2) : 'none'} ` +
             `(threshold ${match.threshold}, ${match.method})`);
-        if (!match.accepted)
+
+        // 命中（分数高且明显领先）直接走参数提取；近距打平且还有信号时，让大模型复核 top-k
+        let chosen = match.accepted ? match.best : null;
+        if (!chosen && this.rerank && this._worthReranking(match)) {
+            t = Date.now();
+            const rerank = await this.rerankSkill(message, match.top);
+            trace.stage('rerank', Date.now() - t, {
+                candidates: match.top.slice(0, this.rerank_top_k).map(c => c.name),
+                command: rerank.command,
+                reason: rerank.reason,
+            });
+            this.log(`rerank: ${rerank.command ?? 'none'} (${rerank.reason})`);
+            if (rerank.command)
+                chosen = match.top.find(c => c.name === rerank.command) ?? null;
+        }
+        if (!chosen)
             return trace.finish('fallback', match.best
-                ? `best match ${match.best.name} score ${match.best.score.toFixed(2)} below threshold ${match.threshold}`
+                ? `best match ${match.best.name} score ${match.best.score.toFixed(2)} not confident enough`
                 : 'no candidate commands');
 
         // ③ 参数提取（只带命中命令的参数定义，小模型调用）
         t = Date.now();
-        const params = await this.extractParams(message, match.best.entry);
+        const params = await this.extractParams(message, chosen.entry);
         trace.stage('params', Date.now() - t, { params });
         this.log(`params: ${JSON.stringify(params)}`);
 
-        return await this._executeCommand(trace, match.best.name, params);
+        return await this._executeCommand(trace, chosen.name, params);
     }
 
     /**
@@ -362,11 +399,16 @@ export class SemanticRouter {
 
     /**
      * ② 语义匹配：把玩家消息向量化，在技能索引里查最相似的命令。Embedding 不可用时
-     * 用词重叠打分。相似度低于 threshold 则不路由（宁可回落，不可误操作）。
-     * @param {string} scope - 'all' 或 'query'（只查查询类命令）。
+     * 用词重叠打分。相似度低于 threshold、或与次高分的差距小于 margin，则不路由
+     * （宁可回落对话循环，也不误操作）。
+     * @param {string} scope - 'action'（只匹配动作）、'query'（只匹配查询）或 'all'。
      */
     async matchSkill(message, scope = 'all') {
-        const candidates = this.index.filter(entry => scope === 'query' ? !entry.is_action : true);
+        const candidates = this.index.filter(entry => {
+            if (scope === 'query') return !entry.is_action;
+            if (scope === 'action') return entry.is_action;
+            return true;
+        });
         let scored;
         if (this.method === 'embedding') {
             const query = await this.agent.prompter.embedding_model.embed(message);
@@ -384,12 +426,51 @@ export class SemanticRouter {
         }
         scored.sort((a, b) => b.score - a.score);
         const best = scored.length > 0 ? scored[0] : null;
+        // 短文本向量对语义接近的命令（如"做床"和"睡觉的床"）容易打平；
+        // 要求最高分与次高分拉开差距（margin），接近打平时宁可回落对话循环也不误路由。
+        // embedding 分数更可靠，margin 小一些；word-overlap 只按字面重合，margin 更大。
+        const margin = this.method === 'embedding' ? 0.02 : 0.05;
+        const second = scored.length > 1 ? scored[1].score : -1;
         return {
             best: best ? { name: best.name, score: best.score, entry: best.entry } : null,
-            top: scored.map(c => ({ name: c.name, score: Math.round(c.score * 1000) / 1000 })),
-            accepted: best !== null && best.score >= this.threshold,
+            top: scored.map(c => ({ name: c.name, score: Math.round(c.score * 1000) / 1000, entry: c.entry })),
+            accepted: best !== null && best.score >= this.threshold && best.score - second >= margin,
             threshold: this.threshold,
             method: this.method,
+        };
+    }
+
+    /** 近距打平且 top1 分数仍达到复核下限（还有信号）时，才值得让大模型复核一次。 */
+    _worthReranking(match) {
+        return match.best !== null && match.best.score >= this.rerank_threshold;
+    }
+
+    /**
+     * ②b 技能复核：embedding 分不清的近距候选，交给大模型在 top-k 里挑一个。只发
+     * 候选命令名 + 描述 + 玩家原话，token 极少。返回 { command, reason }，command 为
+     * null 表示候选都不合适（回落对话循环）。
+     */
+    async rerankSkill(message, candidates) {
+        const list = candidates.slice(0, this.rerank_top_k)
+            .map(c => `- ${c.name}: ${c.entry.description}`).join('\n');
+        let res;
+        try {
+            res = await this.agent.prompter.chat_model.sendRequest(
+                [{ role: 'user', content: `Player's message: "${message}"\nCandidate commands:\n${list}` }],
+                RERANK_SYSTEM
+            );
+        } catch (err) {
+            this.log(`rerank error: ${String(err && err.message ? err.message : err)}`);
+            return { command: null, reason: 'rerank model unavailable' };
+        }
+        const parsed = parseJsonObj(res);
+        const name = parsed && typeof parsed.command === 'string' ? parsed.command.trim().replace(/^!/, '') : null;
+        const chosen = name ? candidates.find(c => c.name === name) : null;
+        if (chosen)
+            return { command: chosen.name, reason: `picked ${chosen.name}` };
+        return {
+            command: null,
+            reason: `none of ${candidates.slice(0, this.rerank_top_k).map(c => c.name).join(', ')} fits`,
         };
     }
 

@@ -236,7 +236,7 @@ export const actionsList = [
     },
     {
         name: '!collectBlocks',
-        description: '收集最近的指定类型方块。',
+        description: '采集/挖掘最近的指定类型方块，例如挖石头、挖煤、砍木头、挖泥土、挖铁矿。',
         params: {
             'type': { type: 'BlockName', description: '要收集的方块类型。' },
             'num': { type: 'int', description: '要收集的方块数量。', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
@@ -247,7 +247,7 @@ export const actionsList = [
     },
     {
         name: '!craftRecipe',
-        description: '将指定配方合成给定次数。',
+        description: '按配方合成/制作物品指定次数，例如做床、做工具、做木板、做武器、做装备。',
         params: {
             'recipe_name': { type: 'ItemName', description: '要合成的输出物品名称。' },
             'num': { type: 'int', description: '合成该配方的次数。注意这不是输出物品的数量，因为根据配方不同，一次可能合成出更多物品。', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
@@ -331,7 +331,7 @@ export const actionsList = [
     },
     {
         name: '!goToBed',
-        description: '前往一张床并睡觉：最近的或指定的床。',
+        description: '前往一张床并躺下睡觉，用于过夜跳过夜晚（睡觉，不是制作床）：最近的或指定的床。',
         params: { 'bed': BED },
         perform: runAsAction(async (agent, bed) => {
             const found = bed ? findTarget(agent, bed, BED) : {};

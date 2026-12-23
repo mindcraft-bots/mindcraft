@@ -27,7 +27,15 @@ export function toSinglePrompt(turns, system=null, stop_seq='***', model_nicknam
 }
 
 function _getWords(text) {
-    return text.replace(/[^a-zA-Z ]/g, '').toLowerCase().split(' ');
+    // ASCII 词（含数字），去掉空串
+    const ascii = String(text).toLowerCase().match(/[a-z0-9]+/g) || [];
+    // 中文：单字 + 二元组（bigram）。二元组更能区分语义，单字兜底短词匹配。
+    // 之前的实现用 [^a-zA-Z ] 把汉字全部删掉，中文消息会退化成空串、产生虚假的高分平局。
+    const han = (String(text).match(/[\u4e00-\u9fff]/g) || []).join('');
+    const bigrams = [];
+    for (let i = 0; i < han.length - 1; i++)
+        bigrams.push(han.slice(i, i + 2));
+    return [...new Set([...ascii, ...han, ...bigrams])];
 }
 
 export function wordOverlapScore(text1, text2) {

@@ -70,6 +70,34 @@ test('matchSkill picks the most similar command and respects the threshold', asy
     router.threshold = 0.3;
     const scoped = await router.matchSkill('collect the nearest blocks of oak log type', 'query');
     assert.equal(scoped.best.name, 'goTo'); // collectBlocks is an action, out of scope
+
+    // EXECUTE only looks at action commands, never at a read-only query
+    const action = await router.matchSkill('collect the nearest blocks of oak log type', 'action');
+    assert.equal(action.best.name, 'collectBlocks'); // goTo is a query, out of scope
+});
+
+test('Chinese word-overlap does not fabricate ties into a wrong match', async () => {
+    // regression: "帮我挖几个石头可以嘛" used to be cut to an empty string and tie stats/inventory at 0.5
+    const router = new SemanticRouter(fakeAgent(''));
+    router.method = 'word-overlap';
+    router.threshold = 0.45;
+    router.index = [
+        { name: 'stats', description: '', is_action: false, params: [], embedding: null,
+            text: 'stats: 获取机器人的位置、生命值、饥饿值和一天中的时间。' },
+        { name: 'inventory', description: '', is_action: false, params: [], embedding: null,
+            text: 'inventory: 获取机器人的背包。' },
+        { name: 'collectBlocks', description: '', is_action: true, embedding: null,
+            params: [{ name: 'type', type: 'BlockName' }, { name: 'num', type: 'int' }],
+            text: 'collectBlocks: 收集最近的给定类型的方块。 Params: type, num' },
+    ];
+    // EXECUTE 范围里只有动作命令，且中文与"收集方块"没有字面重合 → 得分低，不路由，回落对话循环
+    const match = await router.matchSkill('帮我挖几个石头可以嘛', 'action');
+    assert.equal(match.accepted, false);
+    assert.ok(match.best.score < router.threshold, `expected low score, got ${match.best.score}`);
+
+    // 全范围（含查询命令）也不会再出现 0.5 平局
+    const all = await router.matchSkill('帮我挖几个石头可以嘛', 'all');
+    assert.ok(all.top.filter(c => c.score >= 0.45).length === 0, 'no command should clear the threshold');
 });
 
 test('extractParams keeps only the params the command defines', async () => {
@@ -128,4 +156,58 @@ test('route falls back when the extracted params do not validate', async () => {
     assert.equal(trace.decision, 'fallback');
     assert.match(trace.reason, /missing param 'target'/);
     assert.ok(trace.stages.some(s => s.name === 'validate' && s.ok === false));
+});
+
+test('rerankSkill picks the command the model chooses', async () => {
+    const router = new SemanticRouter(fakeAgent('{"command": "craftRecipe"}'));
+    const candidates = [
+        { name: 'goToBed', score: 0.4, entry: { name: 'goToBed', description: '前往一张床并躺下睡觉。' } },
+        { name: 'craftRecipe', score: 0.39, entry: { name: 'craftRecipe', description: '按配方合成/制作物品。' } },
+    ];
+    const res = await router.rerankSkill('给我做一张床', candidates);
+    assert.deepEqual(res, { command: 'craftRecipe', reason: 'picked craftRecipe' });
+});
+
+test('rerankSkill hands back null when the model rejects all candidates', async () => {
+    const router = new SemanticRouter(fakeAgent('{"command": null}'));
+    const candidates = [
+        { name: 'goToBed', score: 0.4, entry: { name: 'goToBed', description: '睡觉。' } },
+        { name: 'fillBlocks', score: 0.39, entry: { name: 'fillBlocks', description: '填充方块。' } },
+    ];
+    const res = await router.rerankSkill('随便聊聊', candidates);
+    assert.equal(res.command, null);
+    assert.match(res.reason, /none of/);
+});
+
+test('only reranks when the top score still has signal', () => {
+    const router = new SemanticRouter(fakeAgent(''));
+    assert.equal(router._worthReranking({ best: { score: 0.4 } }), true);
+    assert.equal(router._worthReranking({ best: { score: 0.1 } }), false);
+    assert.equal(router._worthReranking({ best: null }), false);
+});
+
+test('route reranks a near-tie before validating the chosen command', async () => {
+    const router = new SemanticRouter(fakeAgent('{"intent": "EXECUTE", "confidence": 1}'));
+    router.enabled = true;
+    router.threshold = 0.45;
+    const goToEntry = { name: 'goTo', params: [{ name: 'target', type: 'Target', description: 'Where to go.', accepts: ['player', 'block_loc'] }] };
+    // near-tie: not directly routed (accepted=false) but above the rerank floor
+    router.matchSkill = () => Promise.resolve({
+        best: { name: 'goTo', score: 0.4, entry: goToEntry },
+        top: [
+            { name: 'goTo', score: 0.4, entry: goToEntry },
+            { name: 'attack', score: 0.39, entry: { name: 'attack', params: [] } },
+        ],
+        accepted: false,
+        threshold: 0.45,
+        method: 'word-overlap',
+    });
+    router.rerankSkill = () => Promise.resolve({ command: 'goTo', reason: 'picked goTo' });
+    router.extractParams = () => Promise.resolve({}); // goTo 缺 target → 校验失败，安全回落
+    const routed = await router.route('steve', '过去那里');
+    assert.equal(routed, null);
+    const trace = router.recent_traces[0];
+    assert.equal(trace.decision, 'fallback');
+    assert.ok(trace.stages.some(s => s.name === 'rerank' && s.command === 'goTo'), 'a rerank stage picked goTo');
+    assert.match(trace.reason, /missing param 'target'/);
 });
