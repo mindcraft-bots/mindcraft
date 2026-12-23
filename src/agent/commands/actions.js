@@ -23,6 +23,10 @@ import { evaluateSchematicSite } from '../library/schematic/site-evaluators.js';
 import { resolveSchematicCapabilities } from '../library/schematic/site-validation.js';
 import { continueRememberedSchematic } from '../library/schematic/continuation.js';
 import { createSchematicOperationMemory, SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from '../library/schematic/operation-memory.js';
+import { findSchematicSites } from '../library/schematic/site-finder.js';
+import { createSchematicSiteMemory } from '../library/schematic/site-memory.js';
+import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchematicAttemptIdentityCurrent } from '../library/schematic/site-validation.js';
+import { getSessionGeneration } from '../../mindcraft/sessions.js';
 import { Vec3 } from 'vec3';
 import pf from 'mineflayer-pathfinder';
 
@@ -64,6 +68,17 @@ const schematicAir = new Set(['air', 'cave_air', 'void_air']);
 const SCHEMATIC_EDIT_REACH = 4.5;
 const defaultOperationMemory = createSchematicOperationMemory({ rootDir: process.cwd() });
 const schematicIdentityTokens = new WeakMap();
+const schematicSiteMemories = new WeakMap();
+const schematicSiteContexts = new WeakMap();
+
+function siteMemory(agent) {
+    let memory = schematicSiteMemories.get(agent);
+    if (!memory) {
+        memory = createSchematicSiteMemory();
+        schematicSiteMemories.set(agent, memory);
+    }
+    return memory;
+}
 
 function operationMemory(agent) {
     return agent?.schematicOperationMemory ?? defaultOperationMemory;
@@ -1169,10 +1184,6 @@ async function prepareSchematicBuild(agent, pack, name, format, { placementOptio
     if (!pack || Boolean(name) === Boolean(prefix)) throw new Error('A schematic build requires an exact pack and exactly one of name or numeric prefix.');
     const resolvedPlacement = resolveSchematicPlacementOptions(placementOptions, settings, { search: search === true });
     assertSchematicExecutableMode(resolvedPlacement.mode);
-    // Terrain execution needs tool validation and destructive consent wiring not yet supplied by this action.
-    if (!['delicate', 'raise', 'clearing'].includes(resolvedPlacement.mode)) {
-        throw new RangeError('Schematic build policy must be delicate, raise, or clearing until terrain command integration is available');
-    }
     const bot = agent.bot;
     const version = bot.version;
     const origin = resolveTargetOrigin(bot, coordinates);
@@ -1193,20 +1204,145 @@ function validateContinuationSupport({ bot, cell }) {
     });
 }
 
+async function findSchematicSite(agent, { pack, name, prefix, format, orientation, x, y, z, options = 1,
+    maxTier, search = false, radius, strategy, step, bisectDepth, minSpacing,
+    gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits, elevation, lift }) {
+    const memory = siteMemory(agent);
+    agent.bot.output ??= '';
+    memory.invalidate('replacement-discovery');
+    schematicSiteContexts.delete(agent);
+    try {
+        const base = await prepareSchematicBuild(agent, pack, name, format, {
+            placementOptions: { elevation, lift },
+            orientation, coordinates: [x, y, z], prefix,
+        });
+        const effectiveElevation = base.resolvedPlacement.elevation;
+        const schematic = effectiveElevation === 0 ? base.schematic : Object.freeze({ ...base.schematic,
+            origin: Object.freeze({ ...base.schematic.origin, y: base.schematic.origin.y + effectiveElevation }),
+            cells: Object.freeze(base.schematic.cells.map((cell) => Object.freeze({ ...cell,
+                position: Object.freeze({ ...cell.position, y: cell.position.y + effectiveElevation }) }))),
+        });
+        const identity = Object.freeze({
+            pack: base.pack,
+            name: base.name,
+            release: base.entry.version,
+            format: base.entry.format,
+            orientation: base.orientation,
+            worldKey: `${schematicWorldIdentity(agent.bot)}:${agent.bot.game.dimension}`,
+            sourceIdentity: base.sourceFingerprint,
+            attemptIdentity: captureSchematicAttemptIdentity(agent.bot),
+            sessionGeneration: getSessionGeneration(),
+        });
+        const attempt = memory.beginDiscovery(identity);
+        const result = await findSchematicSites(agent.bot, schematic, {
+            options, maxTier, search, horizontalSearch: search,
+            radius, strategy, step, bisectDepth, minSpacing,
+            gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits,
+            config: settings,
+            attemptIdentity: identity.attemptIdentity,
+            isInterrupted: () => agent.bot?.interrupt_code === true ||
+                schematicWorldIdentity(agent.bot) !== identity.worldKey.split(':')[0] ||
+                getSessionGeneration() !== identity.sessionGeneration,
+            Vec3Class: Vec3,
+        });
+        if (result.cancelled || result.invalidated || !isSchematicAttemptIdentityCurrent(agent.bot, identity.attemptIdentity) ||
+            getSessionGeneration() !== identity.sessionGeneration) {
+            memory.invalidateForCancellation();
+            throw new Error('Site discovery was cancelled or its world/session identity changed; find sites again.');
+        }
+        const published = memory.publishDiscovery(attempt, result);
+        if (!published) throw new Error('Site discovery could not be remembered; find sites again.');
+        schematicSiteContexts.set(agent, { identity, pack: base.pack, name: base.name, release: base.entry.version,
+            format: base.entry.format, orientation: base.orientation, elevation: effectiveElevation });
+        const lines = [`Schematic sites for ${base.pack}/${base.name}@${base.entry.version} (${base.orientation}):`];
+        if (!published.candidates.length) lines.push('- No complete safe site was found.');
+        for (const candidate of published.candidates) {
+            lines.push(`- Option ${candidate.index}: ${candidate.origin.x}, ${candidate.origin.y}, ${candidate.origin.z}; ${candidate.recommendedMode}; ${candidate.summary}`);
+            if (candidate.recommendedMode === 'destructive') lines.push('  Demolition requires separate explicit confirmation; this result grants no consent.');
+        }
+        if (result.status === 'fewer_than_requested') lines.push(`Only ${published.candidates.length} of ${result.requested} requested complete sites were found.`);
+        if (result.truncation) lines.push(`Discovery stopped at its ${result.truncation.reason} limit: ${result.truncation.message}`);
+        lines.push('Choose a current site with “build option N”; remembered sites are revalidated before any build.');
+        const message = lines.join('\n');
+        skills.log(agent.bot, message);
+        return message;
+    } catch (error) {
+        memory.invalidate('discovery-failed');
+        schematicSiteContexts.delete(agent);
+        const message = `Schematic site discovery failed: ${error.message}`;
+        skills.log(agent.bot, message);
+        return message;
+    }
+}
+
 async function buildSchematic(agent, { pack, name, prefix, format, mode, orientation, x, y, z,
-    radius, threshold, strategy, step, selection, bisectDepth, search, elevation, lift }) {
+    radius, threshold, strategy, step, selection, bisectDepth, search, option,
+    gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits, elevation, lift }) {
     let build;
     let stopWatchingTemporaryBlocks = null;
     const temporaryOwnership = new Map();
+    agent.bot.output ??= '';
     try {
-        build = await prepareSchematicBuild(agent, pack, name, format, {
-            placementOptions: { mode, radius, threshold, strategy, step, selection, bisectDepth, elevation, lift },
-            orientation, coordinates: [x, y, z], prefix, search: search === true,
-        });
+        const memory = siteMemory(agent);
+        if (option !== undefined) {
+            if (pack !== undefined || name !== undefined || prefix !== undefined || format !== undefined || mode !== undefined ||
+                orientation !== undefined || x !== undefined || y !== undefined || z !== undefined || radius !== undefined ||
+                threshold !== undefined || strategy !== undefined || step !== undefined || selection !== undefined ||
+                bisectDepth !== undefined || search === true || gradingMaxCut !== undefined || gradingMaxFill !== undefined ||
+                gradingMaxReads !== undefined || gradingMaxEdits !== undefined || elevation !== undefined || lift !== undefined) {
+                throw new Error('A remembered option cannot be combined with selector, coordinate, orientation, policy, or search overrides.');
+            }
+            const context = schematicSiteContexts.get(agent);
+            const bot = agent.bot;
+            if (!context || context.identity.sessionGeneration !== getSessionGeneration() ||
+                context.identity.worldKey !== `${schematicWorldIdentity(bot)}:${bot?.game?.dimension}` ||
+                !isSchematicAttemptIdentityCurrent(bot, context.identity.attemptIdentity)) {
+                memory.invalidateForWorldChange();
+                schematicSiteContexts.delete(agent);
+                throw new Error('Remembered site options are stale; find sites again.');
+            }
+            const latest = await loadValidatedSchematic(agent, context.pack, context.name, context.format,
+                bot.version, undefined);
+            if (latest.sourceFingerprint !== context.identity.sourceIdentity || latest.entry.version !== context.release) {
+                memory.invalidateForSourceReload();
+                schematicSiteContexts.delete(agent);
+                throw new Error('Remembered schematic source changed; find sites again.');
+            }
+            const validateSnapshot = (_candidate, snapshot, identity) => {
+                if (!isSchematicAttemptIdentityCurrent(bot, identity.attemptIdentity) ||
+                    identity.sessionGeneration !== getSessionGeneration() ||
+                    identity.worldKey !== `${schematicWorldIdentity(bot)}:${bot?.game?.dimension}` ||
+                    !Array.isArray(snapshot?.snapshots) || snapshot.snapshots.length === 0) return false;
+                try {
+                    return snapshot.snapshots.every((expected) => {
+                        const position = expected.position;
+                        const current = bot.blockAt(new Vec3(position.x, position.y, position.z));
+                        const actual = captureSchematicBlockState(bot, current, position);
+                        return JSON.stringify(actual) === JSON.stringify(expected);
+                    });
+                } catch { return false; }
+            };
+            const selected = memory.consumeOption(option, context.identity, { validateSnapshot });
+            schematicSiteContexts.delete(agent);
+            const candidate = selected.candidate;
+            build = await prepareSchematicBuild(agent, context.pack, context.name, context.format, {
+                orientation: context.orientation, coordinates: [candidate.origin.x, candidate.origin.y, candidate.origin.z],
+                placementOptions: { mode: candidate.recommendedMode, gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits },
+            });
+            build = { ...build, rememberedSite: candidate, rememberedGuard: selected.guard };
+        } else {
+            memory.invalidateForBuild();
+            schematicSiteContexts.delete(agent);
+            build = await prepareSchematicBuild(agent, pack, name, format, {
+                placementOptions: { mode, radius, threshold, strategy, step, selection, bisectDepth,
+                    gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits, elevation, lift },
+                orientation, coordinates: [x, y, z], prefix,
+            });
+        }
         for (const warning of [...build.catalogWarnings, ...build.readerWarnings]) {
             skills.log(agent.bot, `Warning [${warning.code}]: ${warning.message}`);
         }
-        const memory = operationMemory(agent);
+        const operation = operationMemory(agent);
         build = { ...build, requestSource: agent._schematicCommandSource };
         schematicBuilds.set(agent, build);
         const bot = agent.bot;
@@ -1235,7 +1371,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                 bisectDepth: build.resolvedPlacement.bisectDepth, elevation: build.resolvedPlacement.elevation },
             planOptions: { search: search === true, horizontalSearch: search === true,
                 inventoryItems: readInventorySnapshot(agent) },
-            operationMemory: memory,
+            operationMemory: operation,
             operationRecord: { schemaVersion: 1, pack: build.pack, name: build.name, release: build.entry.version,
                 format: build.entry.format, origin: build.origin, orientation: build.orientation, mode: build.resolvedPlacement.mode,
                 owner: typeof requestSource === 'string' && requestSource ? requestSource : 'unavailable',
@@ -1261,6 +1397,17 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                     agent.bot?.version === identity.version && agent.bot?.registry === identity.registry,
             }) ?? false,
             isClearSiteCurrent: () => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true,
+            requestDestructiveConsent: ({ occupied, origin, identity }) => agent.requestSchematicConsent?.({
+                source: build.requestSource,
+                isCurrent: () => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true &&
+                    isSchematicAttemptIdentityCurrent(agent.bot, identity),
+                message: `This build would demolish ${occupied} occupied blocks in the ${build.schematic.size.x}x${build.schematic.size.y}x${build.schematic.size.z} footprint at ${origin.x},${origin.y},${origin.z}. Approve this build only? Reply yes or no within 30 seconds.`,
+            }) ?? false,
+            isDestructiveConsentCurrent: ({ identity }) => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true &&
+                isSchematicAttemptIdentityCurrent(agent.bot, identity),
+            validateDigTool: ({ bot, block }) => typeof bot.dig === 'function' && block?.diggable === true &&
+                (typeof bot.canDigBlock !== 'function' || bot.canDigBlock(block) === true),
+            validateContinuationSupport,
             digObstruction: async ({ bot, block, position, validateLifecycle, reviewedSpatialPolicy }) => {
                 if (bot.interrupt_code || !block?.diggable || typeof bot.dig !== 'function') {
                     throw new Error('validated schematic obstruction is no longer safely diggable');
@@ -1293,49 +1440,6 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         stopWatchingTemporaryBlocks?.();
         temporaryOwnership.clear();
         if (schematicBuilds.get(agent) === build) schematicBuilds.delete(agent);
-    }
-}
-
-async function findSchematicSite(agent, { pack, name, prefix, format, mode, orientation, x, y, z,
-    radius, threshold, strategy, step, selection, bisectDepth, search, elevation, lift }) {
-    try {
-        const build = await prepareSchematicBuild(agent, pack, name, format, {
-            placementOptions: { mode, radius, threshold, strategy, step, selection, bisectDepth, elevation, lift },
-            orientation, coordinates: [x, y, z], prefix, search: search === true,
-        });
-        for (const warning of [...build.catalogWarnings, ...build.readerWarnings]) {
-            skills.log(agent.bot, `Warning [${warning.code}]: ${warning.message}`);
-        }
-        const candidate = await evaluateSchematicSite(agent.bot, build.schematic, {
-            ...build.resolvedPlacement,
-            policy: build.resolvedPlacement.mode,
-            elevation: build.resolvedPlacement.elevation,
-            search: search === true,
-            inventoryItems: readInventorySnapshot(agent),
-            Vec3Class: Vec3,
-        });
-        const { plan, capabilities, pillar } = candidate.site;
-        const origin = plan.origin;
-        const lines = [`Schematic site found for ${build.pack}/${build.name}@${build.version}: effective origin ${origin.x},${origin.y},${origin.z} (${build.orientation}, ${build.resolvedPlacement.mode}; ${capabilities.mode}).`];
-        if (pillar) {
-            lines.push(`Ground anchor required at ${pillar.anchor.x},${pillar.anchor.y},${pillar.anchor.z}; clear pillar shaft to ${pillar.top.y}.`);
-            lines.push(`Disposable pillar resources: ${pillar.allocations.map(({ itemName, count }) => `${itemName} x${count}`).join(', ')}.`);
-        } else if (capabilities.canPlaceMidAir) {
-            lines.push('Runtime capability permits unsupported placement; no ground anchor or temporary pillar is required.');
-        } else {
-            lines.push('Grounded survival support validation passed; no temporary pillar is required.');
-        }
-        for (const warning of capabilities.warnings) lines.push(`Warning [${warning.code}]: ${warning.message}`);
-        lines.push('Read-only preview: no blocks, inventory, or operation journal were changed.');
-        const message = lines.join('\n');
-        skills.log(agent.bot, message);
-        return message;
-    } catch (error) {
-        const message = validatedResourceEvidence(error)
-            ? `Schematic site selection blocked by missing survival resources.${formatSchematicSearchEvidence(error)}`
-            : `Schematic site finding failed: ${error.message}${formatSchematicSearchEvidence(error)}`;
-        skills.log(agent.bot, message);
-        return message;
     }
 }
 
@@ -1958,59 +2062,71 @@ export const actionsList = [
     },
     {
         name: '!buildSchematic',
-        description: 'Build one exact compiled schematic at the bot position or explicit finite coordinates; optional search relocates the selected policy, and elevation/lift offsets the resolved base by 0–128 blocks.',
+        description: 'Build one exact compiled schematic with delicate, clearing, raise, grading, or explicitly authorized destructive policy; select a freshly revalidated remembered site with option. Elevation/lift offsets the resolved base by 0–128 blocks.',
         params: {
-            'pack': { type: 'string', description: 'Exact pack directory name shown by listSchematics.' },
+            'pack': { type: 'string', description: 'Exact pack directory name shown by listSchematics; omitted only for a remembered option.', optional: true },
             'name': { type: 'string', description: 'Exact schematic name; provide name or numeric prefix, but not both.', optional: true },
             'prefix': { type: 'string', description: 'Numeric filename prefix inside the exact pack; provide name or prefix, but not both.', optional: true },
             'format': { type: 'string', description: 'Optional exact format (sponge or mcedit).', optional: true },
-            'mode': { type: 'string', description: 'Optional placement policy: delicate, raise, or clearing.', optional: true },
-            'elevation': { type: 'int', description: 'Optional canonical vertical offset, 0–128 blocks (default 0).', optional: true },
-            'lift': { type: 'int', description: 'Alias for elevation; if both are supplied they must match.', optional: true },
+            'mode': { type: 'string', description: 'Optional placement policy: delicate, clearing, raise, grading, or destructive.', optional: true },
             'orientation': { type: 'string', description: 'Optional cardinal orientation: north, east, south, or west.', optional: true },
             'x': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target X; supply x, y, and z together.', optional: true },
             'y': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target Y; supply x, y, and z together.', optional: true },
             'z': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target Z; supply x, y, and z together.', optional: true },
-            'radius': { type: 'int', description: 'Horizontal candidate search radius, 0–16 (default 12 with search enabled, otherwise 4).', optional: true },
-            'threshold': { type: 'int', description: 'Maximum candidate mismatch threshold.', optional: true },
+            'radius': { type: 'int', domain: [0, 16, '[]'], description: 'Horizontal candidate search radius, 0–16.', optional: true },
+            'threshold': { type: 'int', domain: [1, 4097, '[]'], description: 'Maximum candidate mismatch threshold, 1–4097.', optional: true },
             'strategy': { type: 'string', description: 'Candidate sampling strategy: all, stepped, or bisect.', optional: true },
-            'step': { type: 'int', description: 'Stepped candidate sampling interval, 1–16.', optional: true },
+            'step': { type: 'int', domain: [1, 16, '[]'], description: 'Stepped candidate sampling interval, 1–16.', optional: true },
             'selection': { type: 'string', description: 'Candidate selection policy: first_valid or exhaustive.', optional: true },
-            'bisectDepth': { type: 'int', description: 'Candidate bisection sampling depth, 0–3.', optional: true },
-            'search': { type: 'boolean', description: 'Enable bounded horizontal search plus signed surface snapping at offsets 0 and ±1–3; delicate never digs, and clearing still requires consent.', optional: true, default: false },
+            'bisectDepth': { type: 'int', domain: [0, 3, '[]'], description: 'Candidate bisection sampling depth, 0–3.', optional: true },
+            'search': { type: 'boolean', description: 'Enable bounded horizontal candidate search.', optional: true, default: false },
+            'option': { type: 'int', domain: [1, 5, '[]'], description: 'One-based remembered site option; cannot be combined with other overrides.', optional: true },
+            'gradingMaxCut': { type: 'int', domain: [0, Number.MAX_SAFE_INTEGER, '[]'], description: 'Maximum grading cut depth; zero disables cutting.', optional: true },
+            'gradingMaxFill': { type: 'int', domain: [0, Number.MAX_SAFE_INTEGER, '[]'], description: 'Maximum grading fill depth; zero disables filling.', optional: true },
+            'gradingMaxReads': { type: 'int', domain: [1, Number.MAX_SAFE_INTEGER, '[]'], description: 'Positive grading world-read limit.', optional: true },
+            'gradingMaxEdits': { type: 'int', domain: [1, Number.MAX_SAFE_INTEGER, '[]'], description: 'Positive grading edit limit.', optional: true },
+            'elevation': { type: 'int', description: 'Optional canonical vertical offset, 0–128 blocks (default 0).', optional: true },
+            'lift': { type: 'int', description: 'Alias for elevation; if both are supplied they must match.', optional: true },
         },
-        perform: runAsAction((agent, pack, name, prefix, format, mode, elevation, lift, orientation, x, y, z,
-            radius, threshold, strategy, step, selection, bisectDepth, search = false) =>
+        perform: runAsAction((agent, pack, name, prefix, format, mode, orientation, x, y, z,
+            radius, threshold, strategy, step, selection, bisectDepth, search = false, option,
+            gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits, elevation, lift) =>
             buildSchematic(agent, { pack, name, prefix, format, mode, orientation, x, y, z,
-                radius, threshold, strategy, step, selection, bisectDepth, search, elevation, lift }), false, -1, { returnOnInterrupt: true }),
+                radius, threshold, strategy, step, selection, bisectDepth, search, option,
+                gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits, elevation, lift }), false, -1, { returnOnInterrupt: true }),
     },
     {
         name: '!findSchematicSite',
-        description: 'Read-only preview of a valid schematic placement site using the build planner, including the effective elevated origin and any survival pillar requirements.',
+        description: 'Read-only discovery of one to five complete schematic sites through delicate, clearing, raise, grading, and optionally destructive tiers. Destructive results are advisory and never grant demolition consent.',
         params: {
-            'pack': { type: 'string', description: 'Exact pack directory name shown by listSchematics.' },
+            'pack': { type: 'string', description: 'Exact compiled pack directory.' },
             'name': { type: 'string', description: 'Exact schematic name; provide name or numeric prefix, but not both.', optional: true },
             'prefix': { type: 'string', description: 'Numeric filename prefix inside the exact pack; provide name or prefix, but not both.', optional: true },
             'format': { type: 'string', description: 'Optional exact format (sponge or mcedit).', optional: true },
-            'mode': { type: 'string', description: 'Optional placement policy: delicate, raise, or clearing.', optional: true },
-            'elevation': { type: 'int', description: 'Optional canonical vertical offset, 0–128 blocks (default 0).', optional: true },
-            'lift': { type: 'int', description: 'Alias for elevation; if both are supplied they must match.', optional: true },
             'orientation': { type: 'string', description: 'Optional cardinal orientation: north, east, south, or west.', optional: true },
             'x': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target X; supply x, y, and z together.', optional: true },
             'y': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target Y; supply x, y, and z together.', optional: true },
             'z': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target Z; supply x, y, and z together.', optional: true },
-            'radius': { type: 'int', description: 'Horizontal candidate search radius, 0–16 (default 12 with search enabled, otherwise 4).', optional: true },
-            'threshold': { type: 'int', description: 'Maximum candidate mismatch threshold.', optional: true },
+            'options': { type: 'int', domain: [1, 5, '[]'], description: 'Number of one-based alternatives to find, 1–5.', optional: true, default: 1 },
+            'maxTier': { type: 'string', description: 'Maximum discovery tier: delicate, clearing, raise, grading, or destructive.', optional: true },
+            'search': { type: 'boolean', description: 'Enable bounded horizontal candidate search.', optional: true, default: false },
+            'radius': { type: 'int', domain: [0, 16, '[]'], description: 'Horizontal candidate search radius, 0–16.', optional: true },
             'strategy': { type: 'string', description: 'Candidate sampling strategy: all, stepped, or bisect.', optional: true },
-            'step': { type: 'int', description: 'Stepped candidate sampling interval, 1–16.', optional: true },
-            'selection': { type: 'string', description: 'Candidate selection policy: first_valid or exhaustive.', optional: true },
-            'bisectDepth': { type: 'int', description: 'Candidate bisection sampling depth, 0–3.', optional: true },
-            'search': { type: 'boolean', description: 'Enable bounded horizontal search plus signed surface snapping at offsets 0 and ±1–3.', optional: true, default: false },
+            'step': { type: 'int', domain: [1, 16, '[]'], description: 'Stepped candidate sampling interval, 1–16.', optional: true },
+            'bisectDepth': { type: 'int', domain: [0, 3, '[]'], description: 'Candidate bisection sampling depth, 0–3.', optional: true },
+            'minSpacing': { type: 'int', domain: [2, 32, '[]'], description: 'Minimum horizontal spacing between alternatives, 2–32.', optional: true },
+            'gradingMaxCut': { type: 'int', domain: [0, Number.MAX_SAFE_INTEGER, '[]'], description: 'Maximum grading cut depth; zero disables cutting.', optional: true },
+            'gradingMaxFill': { type: 'int', domain: [0, Number.MAX_SAFE_INTEGER, '[]'], description: 'Maximum grading fill depth; zero disables filling.', optional: true },
+            'gradingMaxReads': { type: 'int', domain: [1, Number.MAX_SAFE_INTEGER, '[]'], description: 'Positive grading world-read limit.', optional: true },
+            'gradingMaxEdits': { type: 'int', domain: [1, Number.MAX_SAFE_INTEGER, '[]'], description: 'Positive grading edit limit.', optional: true },
+            'elevation': { type: 'int', description: 'Optional canonical vertical offset, 0–128 blocks (default 0).', optional: true },
+            'lift': { type: 'int', description: 'Alias for elevation; if both are supplied they must match.', optional: true },
         },
-        perform: runAsAction((agent, pack, name, prefix, format, mode, elevation, lift, orientation, x, y, z,
-            radius, threshold, strategy, step, selection, bisectDepth, search = false) =>
-            findSchematicSite(agent, { pack, name, prefix, format, mode, orientation, x, y, z,
-                radius, threshold, strategy, step, selection, bisectDepth, search, elevation, lift })),
+        perform: runAsAction((agent, pack, name, prefix, format, orientation, x, y, z, options = 1, maxTier,
+            search = false, radius, strategy, step, bisectDepth, minSpacing, gradingMaxCut, gradingMaxFill,
+            gradingMaxReads, gradingMaxEdits, elevation, lift) => findSchematicSite(agent, { pack, name, prefix, format, orientation,
+            x, y, z, options, maxTier, search, radius, strategy, step, bisectDepth, minSpacing,
+            gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits, elevation, lift }), false, -1, { returnOnInterrupt: true }),
     },
     {
         name: '!continueSchematic',

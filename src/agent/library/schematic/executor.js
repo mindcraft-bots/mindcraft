@@ -1,18 +1,25 @@
 import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchematicAttemptIdentityCurrent,
     assertSchematicAttemptCurrent, isClearableSiteObstruction, schematicAirNames, schematicCellMatches,
     schematicCellSatisfied, validateDelicatePlacementSupport, revalidateClearingSchematicSite,
-    revalidateDelicateSchematicSite, verifiedSchematicDimensionBounds, resolveSchematicCapabilities } from './site-validation.js';
+    revalidateDelicateSchematicSite, verifiedSchematicDimensionBounds, resolveSchematicCapabilities,
+    isSafeDestructiveSiteCell, isSafeGradingSiteCell, isSchematicBotSupportPosition,
+    isUnsafeSchematicPreparationHazard } from './site-validation.js';
 import { revalidateRaiseCompletedSite, revalidateRaiseEdit, revalidateRaiseSchematicSite } from './raise-planner.js';
 import { evaluateSchematicSite } from './site-evaluators.js';
 import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS, resolveSchematicPlacementOptions } from './placement-options.js';
 import { assertSchematicOperationRecoverySupported, validateSchematicOperationRecord,
     SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from './operation-memory.js';
+import { addCompletedSchematicWork, completeSchematicEdit, consumeSchematicRecovery,
+    createSchematicRecovery, describeSchematicRecovery as describeSchematicRecoveryRecord,
+    getSchematicRecoveryRecord, invalidateBotSchematicRecoveries, invalidateSchematicRecovery,
+    recordSchematicEdit, schematicRecoveryError, setSchematicRecoveryEligible, updateSchematicRecoveryCandidate,
+    isSchematicRecoveryCandidateCurrent, snapshotSchematicRecoveryOptions } from './recovery.js';
 
 const activeOperations = new WeakMap();
-const executableModes = Object.freeze(['delicate', 'clearing', 'raise']);
+const executableModes = Object.freeze(['delicate', 'clearing', 'raise', 'grading', 'destructive']);
 export function assertSchematicExecutableMode(mode) {
     if (!executableModes.includes(mode)) {
-        throw new RangeError(`Schematic execution policy must be delicate, raise, or clearing (received ${mode})`);
+        throw new RangeError(`Schematic execution policy must be delicate, raise, clearing, grading, or destructive (received ${mode})`);
     }
 }
 const sameProperties = (left = {}, right = {}) => {
@@ -55,9 +62,47 @@ function selectedOrigin(candidate) {
         y: candidate.site.plan.origin.y, z: candidate.site.plan.origin.z + candidate.dz });
 }
 
-function operationRecordFor(input, candidate, mode) {
+function operationRecordFor(input, candidate, mode, placementOptions = {}) {
     if (!input) return null;
-    return Object.freeze({ ...input, origin: selectedOrigin(candidate), mode });
+    const gradingOption = (key) => placementOptions?.[key] ?? DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS[key];
+    return Object.freeze({ ...input, origin: selectedOrigin(candidate), mode,
+        ...(['grading', 'destructive'].includes(mode) ? { gradingOptions: Object.freeze({
+            gradingMaxCut: gradingOption('gradingMaxCut'), gradingMaxFill: gradingOption('gradingMaxFill'),
+            gradingMaxReads: gradingOption('gradingMaxReads'), gradingMaxEdits: gradingOption('gradingMaxEdits'),
+        }) } : {}) });
+}
+
+function recoveryOptions(options, mode) {
+    const entries = Object.entries(options ?? {}).filter(([, value]) => value !== undefined);
+    return Object.fromEntries(entries.length ? entries : [['mode', mode]]);
+}
+
+function isInsidePlan(position, plan) {
+    return position.x >= plan.origin.x && position.x < plan.origin.x + plan.size.x &&
+        position.y >= plan.origin.y && position.y < plan.origin.y + plan.size.y &&
+        position.z >= plan.origin.z && position.z < plan.origin.z + plan.size.z;
+}
+
+function validateRecovery(handle, { bot, sourceIdentity, options }) {
+    const record = getSchematicRecoveryRecord(handle);
+    if (!record || record.bot !== bot || record.invalidated || !record.eligible || !isSchematicRecoveryCandidateCurrent(handle)) {
+        throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery is missing, cancelled, or no longer eligible');
+    }
+    let supplied;
+    try { supplied = snapshotSchematicRecoveryOptions(options); }
+    catch {
+        invalidateSchematicRecovery(handle, 'replacement');
+        throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery options are invalid');
+    }
+    if (record.sourceIdentity !== sourceIdentity || JSON.stringify(record.options) !== JSON.stringify(supplied)) {
+        invalidateSchematicRecovery(handle, 'replacement');
+        throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic source or placement options changed; recovery was invalidated');
+    }
+    if (record.world !== record.identity.world || !isSchematicAttemptIdentityCurrent(bot, record.identity)) {
+        invalidateSchematicRecovery(handle, 'world-transition');
+        throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery cannot cross a world, dimension, connection, or entity transition');
+    }
+    return record;
 }
 
 const positionKey = ({ x, y, z }) => `${x},${y},${z}`;
@@ -387,7 +432,10 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         stop = () => {}, isInterrupted = () => Boolean(bot?.interrupt_code), requestClearConsent = () => false,
         isClearSiteCurrent = () => true, validateContinuationSupport, operationMemory, operationRecord, operationMemoryIdentity,
         sourceIdentity = schematic, planOptions = {}, now, yieldControl, maxWorldReads, maxDurationMs,
-        removeTemporaryBlock, ensureAccess, verifyTemporaryOwnership = () => false } = options;
+        removeTemporaryBlock, ensureAccess, verifyTemporaryOwnership = () => false,
+        recovery = null, isTemporaryInterruption = () => false, destructiveIntent = false,
+        requestDestructiveConsent = () => false, isDestructiveConsentCurrent = () => true,
+        validateDigTool = null, clearSite = false, onSiteSelected = null } = options;
     assertSchematicOperationRecoverySupported(operationRecord);
     if (!bot || (typeof bot !== 'object' && typeof bot !== 'function')) throw new TypeError('connected bot required');
     if (typeof Vec3Class !== 'function' || typeof placeCell !== 'function') {
@@ -396,6 +444,10 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     if (typeof cleanup !== 'function' || typeof stop !== 'function' || typeof settle !== 'function' ||
         typeof isInterrupted !== 'function' || typeof requestClearConsent !== 'function' ||
         typeof isClearSiteCurrent !== 'function' ||
+        typeof isTemporaryInterruption !== 'function' || typeof requestDestructiveConsent !== 'function' ||
+        typeof isDestructiveConsentCurrent !== 'function' || typeof destructiveIntent !== 'boolean' ||
+        typeof clearSite !== 'boolean' || (onSiteSelected !== null && typeof onSiteSelected !== 'function') ||
+        (validateDigTool !== null && typeof validateDigTool !== 'function') ||
         (removeTemporaryBlock !== undefined && typeof removeTemporaryBlock !== 'function') ||
         typeof verifyTemporaryOwnership !== 'function' ||
         (ensureAccess !== undefined && typeof ensureAccess !== 'function') ||
@@ -414,11 +466,16 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         throw executionError('SCHEMATIC_OPERATION_BUSY', 'A schematic operation is already active for this bot');
     }
 
-    const identity = continuationCandidate?.site?.attemptIdentity ?? captureSchematicAttemptIdentity(bot);
-    const operation = { identity, cancelled: false, reason: null, stop, accessController: null };
+    let recoveryRecord = recovery ? validateRecovery(recovery, { bot, sourceIdentity,
+        options: recoveryOptions(options.placementOptions, mode) }) : null;
+    if (!recovery) invalidateBotSchematicRecoveries(bot, 'replacement');
+    const identity = recoveryRecord?.identity ?? continuationCandidate?.site?.attemptIdentity ?? captureSchematicAttemptIdentity(bot);
+    const operation = { identity, cancelled: false, reason: null, stop, accessController: null, uncertainEdit: false };
     activeOperations.set(bot, operation);
     let memoryIdentity = null;
-    let candidate = continuationCandidate;
+    let candidate = recoveryRecord?.candidate ?? continuationCandidate;
+    let recoveryHandle = recovery;
+    const completed = recoveryRecord?.completed ?? new Set();
     let temporaryBlocks = [];
     const invalidatedTemporaryOwnership = new Set();
     const onTemporaryBlockUpdate = (oldBlock, newBlock) => {
@@ -444,6 +501,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     const check = () => {
         if (operation.cancelled) throw executionError('SCHEMATIC_CLEAR_CANCELLED', `Schematic operation cancelled: ${operation.reason ?? 'cancelled'}`);
         assertSchematicAttemptCurrent(bot, identity, lifecycleOptions.isInterrupted);
+        if (recoveryRecord?.invalidated) throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery was invalidated');
     };
     const hasTemporaryOwnership = async (context) => !invalidatedTemporaryOwnership.has(positionKey(context.entry.position)) &&
         await verifyTemporaryOwnership(context);
@@ -613,7 +671,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 }
             }
         } catch (error) { cleanupFailure = error; }
-        try { await cleanup({ bot, reason: operation.reason ?? 'finished' }); }
+        try { await cleanup({ bot, recovery: recoveryHandle, reason: operation.reason ?? 'finished' }); }
         catch (error) { cleanupFailure ??= error; }
         if (cleanupFailure) throw cleanupFailure;
     };
@@ -733,7 +791,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             if (!operationMemory.isCurrent(memoryIdentity)) {
                 throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Schematic operation memory identity is no longer current');
             }
-            if (!operationRecord && !await operationMemory.delete(memoryIdentity)) {
+            if (mode !== 'destructive' && !operationRecord && !await operationMemory.delete(memoryIdentity)) {
                 throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Previous continuation memory could not be invalidated');
             }
         }
@@ -747,22 +805,59 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             candidate.site.snapshots.length !== candidate.site.plan.cells.length) {
             throw executionError('SCHEMATIC_SITE_UNSAFE', 'Only a complete, owned schematic candidate can be executed');
         }
-        if (operationMemory && operationRecord) {
-            const summary = operationRecordFor(operationRecord, candidate, mode);
+        if ((mode === 'grading' || mode === 'destructive') && (candidate.dx !== 0 || candidate.dz !== 0)) {
+            throw executionError('SCHEMATIC_SITE_UNSAFE', `${mode} requires the fixed selected origin`);
+        }
+        const plan = candidate.site.plan;
+        await onSiteSelected?.(Object.freeze({ bot, candidate, identity }));
+        check();
+        if (recoveryRecord && (mode === 'grading' || mode === 'destructive')) {
+            invalidateSchematicRecovery(recoveryHandle, 'fresh-preflight-required');
+            throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID',
+                `${mode} continuation requires a new full preflight; repeat the build without a recovery handle`);
+        }
+        if (!recoveryHandle) {
+            recoveryHandle = createSchematicRecovery({ bot, sourceIdentity, candidate, identity,
+                options: recoveryOptions(options.placementOptions, mode) });
+            recoveryRecord = getSchematicRecoveryRecord(recoveryHandle);
+        }
+        operation.recoveryHandle = recoveryHandle;
+        if (mode !== 'destructive' && operationMemory && operationRecord) {
+            const summary = operationRecordFor(operationRecord, candidate, mode, options.placementOptions);
             if (!await operationMemory.update(memoryIdentity, summary)) {
                 throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Schematic operation could not claim continuation memory');
             }
             check();
         }
 
+        if (recoveryRecord) {
+            const resumedSnapshots = [...candidate.site.snapshots];
+            for (let index = 0; index < plan.cells.length; index++) {
+                const cell = plan.cells[index];
+                const position = { x: cell.position.x + candidate.dx, y: cell.position.y, z: cell.position.z + candidate.dz };
+                const current = readExact(bot, Vec3Class, position);
+                if (completed.has(index)) {
+                    if (!schematicCellSatisfied(current, cell)) {
+                        throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID',
+                            `Completed schematic work changed before recovery at ${positionKey(position)}`);
+                    }
+                    resumedSnapshots[index] = current;
+                } else if (!sameSnapshot(current, resumedSnapshots[index])) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Selected site changed at ${positionKey(position)}`);
+                }
+            }
+            candidate = Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site,
+                snapshots: Object.freeze(resumedSnapshots) }) });
+            updateSchematicRecoveryCandidate(recoveryHandle, candidate);
+        }
         const revalidate = mode === 'raise' ? revalidateRaiseSchematicSite :
             mode === 'clearing' ? revalidateClearingSchematicSite : revalidateDelicateSchematicSite;
-        const fresh = mode === 'raise' ? await revalidateRaiseSchematicSite(bot, candidate, lifecycleOptions) :
-            await revalidate(bot, candidate, lifecycleOptions);
+        const fresh = mode === 'grading' || mode === 'destructive' ? candidate.site :
+            mode === 'raise' ? await revalidateRaiseSchematicSite(bot, candidate, lifecycleOptions) :
+                await revalidate(bot, candidate, lifecycleOptions);
         check();
         const snapshots = [...fresh.snapshots];
         executionSnapshots = snapshots;
-        const plan = candidate.site.plan;
         const capabilityOptions = Object.hasOwn(planOptions, 'allowMidAir') ? { allowMidAir: planOptions.allowMidAir } : {};
         const capabilities = resolveSchematicCapabilities(bot, capabilityOptions);
         const activePillar = candidate.site.pillar && !capabilities.canPlaceMidAir ? candidate.site.pillar : null;
@@ -842,17 +937,303 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 throw executionError('SCHEMATIC_SITE_UNSAFE', 'Clearing requires the safe one-cell dig adapter');
             }
             if (clearable.length) {
-                const accepted = await requestClearConsent(Object.freeze({ bot, obstructions: Object.freeze(clearable),
-                    sourceIdentity, identity }));
-                check();
-                if (accepted !== true || !isClearSiteCurrent()) {
-                    throw executionError('SCHEMATIC_CLEAR_CANCELLED', 'Fresh clearing consent was declined or invalidated');
+                if (clearSite) {
+                    const afterAuthorization = await revalidateClearingSchematicSite(bot, candidate, lifecycleOptions);
+                    check();
+                    if (!isClearSiteCurrent()) {
+                        throw executionError('SCHEMATIC_CLEAR_CANCELLED', 'Clearing authorization was invalidated');
+                    }
+                    if (afterAuthorization.snapshots.some((snapshot, index) => !sameSnapshot(snapshot, snapshots[index]))) {
+                        throw executionError('SCHEMATIC_SITE_CHANGED', 'The selected site changed after clearing authorization');
+                    }
+                } else {
+                    const accepted = await requestClearConsent(Object.freeze({ bot, obstructions: Object.freeze(clearable),
+                        sourceIdentity, identity }));
+                    check();
+                    if (accepted !== true || !isClearSiteCurrent()) {
+                        throw executionError('SCHEMATIC_CLEAR_CANCELLED', 'Fresh clearing consent was declined or invalidated');
+                    }
+                    const afterConsent = await revalidateClearingSchematicSite(bot, candidate, lifecycleOptions);
+                    check();
+                    if (afterConsent.snapshots.some((snapshot, index) => !sameSnapshot(snapshot, snapshots[index]))) {
+                        throw executionError('SCHEMATIC_SITE_CHANGED', 'The selected site changed after clearing consent');
+                    }
                 }
-                const afterConsent = await revalidateClearingSchematicSite(bot, candidate, lifecycleOptions);
-                check();
-                if (afterConsent.snapshots.some((snapshot, index) => !sameSnapshot(snapshot, snapshots[index]))) {
-                    throw executionError('SCHEMATIC_SITE_CHANGED', 'The selected site changed after clearing consent');
+            }
+        }
+
+        if (mode === 'destructive') {
+            const occupied = [];
+            for (let index = 0; index < plan.cells.length; index++) {
+                const cell = plan.cells[index];
+                const observed = snapshots[index];
+                if (!isInsidePlan(cell.position, plan) || isSchematicBotSupportPosition(bot, cell.position) !== false ||
+                    (!schematicAirNames.has(observed.name) && (isUnsafeSchematicPreparationHazard(observed) ||
+                        !isSafeDestructiveSiteCell(observed, { bot, position: cell.position })))) {
+                    throw executionError('SCHEMATIC_SITE_UNSAFE', `Destructive preflight rejected a protected or unsafe cell at ${cell.position.x},${cell.position.y},${cell.position.z}`);
                 }
+                if (!schematicAirNames.has(observed.name)) occupied.push(Object.freeze({ index, position: cell.position, name: observed.name }));
+            }
+            if (typeof placeCell !== 'function' || typeof digObstruction !== 'function' || typeof validateDigTool !== 'function') {
+                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Destructive rebuilding requires safe one-cell dig, placement, and tool-validation adapters');
+            }
+            for (const { index, position } of occupied) {
+                const cell = plan.cells[index];
+                const observed = snapshots[index];
+                {
+                    const current = readExactBlock(bot, Vec3Class, cell.position);
+                    if (!sameSnapshot(current.snapshot, observed) || !isSafeDestructiveSiteCell(current.snapshot, { bot, position: cell.position })) {
+                        throw executionError('SCHEMATIC_SITE_CHANGED', `Destructive target changed during preflight at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    }
+                    if (await validateDigTool({ bot, cell, position: cell.position, block: current.block, sourceIdentity,
+                        options: recoveryRecord.options }) !== true) {
+                        throw executionError('SCHEMATIC_SITE_UNSAFE', `Required destructive digging tool is unavailable at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    }
+                }
+            }
+            if (!destructiveIntent) {
+                const consentContext = Object.freeze({ bot, occupied: occupied.length,
+                    obstructions: Object.freeze(occupied), origin: selectedOrigin(candidate), sourceIdentity, identity });
+                const accepted = await requestDestructiveConsent(consentContext);
+                check();
+                if (accepted !== true || !isDestructiveConsentCurrent(consentContext)) {
+                    throw executionError('SCHEMATIC_CLEAR_CANCELLED', 'Destructive approval was declined, expired, or invalidated');
+                }
+            }
+            // Consent and preflight are not a freshness grant: recheck the entire authorized volume,
+            // the non-footprint top boundary, and live footing before the first destructive edit.
+            const freshSnapshots = [];
+            for (let index = 0; index < plan.cells.length; index++) {
+                check();
+                const cell = plan.cells[index];
+                const current = readExact(bot, Vec3Class, cell.position);
+                if (!sameSnapshot(current, snapshots[index]) || (!schematicAirNames.has(current.name) &&
+                    (isUnsafeSchematicPreparationHazard(current) || !isSafeDestructiveSiteCell(current, { bot, position: cell.position })))) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Destructive footprint changed after preflight at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                freshSnapshots.push(current);
+            }
+            for (let z = 0; z < plan.size.z; z++) for (let x = 0; x < plan.size.x; x++) {
+                const position = { x: plan.origin.x + x, y: plan.origin.y + plan.size.y, z: plan.origin.z + z };
+                const current = readExact(bot, Vec3Class, position);
+                if (!schematicAirNames.has(current.name)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Destructive top boundary changed after preflight at ${position.x},${position.y},${position.z}`);
+                }
+            }
+            const footingPosition = candidate.site.footingPosition;
+            if (footingPosition) {
+                const footing = readExact(bot, Vec3Class, footingPosition);
+                if (!sameSnapshot(footing, candidate.site.footing) || footing.boundingBox !== 'block' ||
+                    isUnsafeSchematicPreparationHazard(footing)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Live footing changed after destructive preflight');
+                }
+            }
+            snapshots.splice(0, snapshots.length, ...freshSnapshots);
+            // Keep the in-memory ownership claim, but do not publish or delete durable
+            // operation memory until destructive approval and fresh validation succeed.
+            if (operationMemory) {
+                if (operationRecord) {
+                    const summary = operationRecordFor(operationRecord, candidate, mode, options.placementOptions);
+                    if (!await operationMemory.update(memoryIdentity, summary)) {
+                        throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Schematic operation could not claim continuation memory');
+                    }
+                } else if (!await operationMemory.delete(memoryIdentity)) {
+                    throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Previous continuation memory could not be invalidated');
+                }
+                check();
+            }
+        }
+
+        const gradingExpected = mode === 'grading' ? new Map(candidate.site.inspection.map((snapshot) =>
+            [`${snapshot.position.x},${snapshot.position.y},${snapshot.position.z}`, snapshot])) : null;
+        const gradingKey = (position) => `${position.x},${position.y},${position.z}`;
+        const checkGradingFooting = () => {
+            const position = candidate.site.footingPosition;
+            const currentFeet = bot.entity?.position;
+            if (!position || !currentFeet || Math.floor(currentFeet.x) !== position.x ||
+                Math.floor(currentFeet.y) - 1 !== position.y || Math.floor(currentFeet.z) !== position.z) {
+                throw executionError('SCHEMATIC_SITE_CHANGED', 'Bot moved from its validated grading footing');
+            }
+            const observed = readExact(bot, Vec3Class, position);
+            if (!sameSnapshot(observed, candidate.site.footing) || observed.boundingBox !== 'block' ||
+                isUnsafeSchematicPreparationHazard(observed)) {
+                throw executionError('SCHEMATIC_SITE_CHANGED', 'Live footing changed after grading preflight');
+            }
+        };
+        const readGradingExact = (position, phase) => {
+            check();
+            checkGradingFooting();
+            const expected = gradingExpected.get(gradingKey(position));
+            if (!expected) throw executionError('SCHEMATIC_SITE_CHANGED', `Grading ${phase} is outside the preflight snapshot set`);
+            const observed = readExact(bot, Vec3Class, position);
+            if (!sameSnapshot(observed, expected)) {
+                throw executionError('SCHEMATIC_SITE_CHANGED', `Grading ${phase} target or support changed at ${gradingKey(position)}`);
+            }
+            return observed;
+        };
+        if (mode === 'grading') {
+            const grading = candidate.site.grading;
+            if (!grading || !Array.isArray(candidate.site.inspection) || typeof placeCell !== 'function' || typeof digObstruction !== 'function' ||
+                typeof validateDigTool !== 'function') {
+                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Terrain grading requires its bounded plan and safe dig/tool adapters');
+            }
+            const allowedPreparation = new Set(grading.preparationPositions.map(gradingKey));
+            for (const edit of grading.cuts) {
+                const { position } = edit;
+                if (!allowedPreparation.has(gradingKey(position)) || isSchematicBotSupportPosition(bot, position) !== false) {
+                    throw executionError('SCHEMATIC_SITE_UNSAFE', `Grading cut is outside its reviewed bounds at ${gradingKey(position)}`);
+                }
+                let before = readGradingExact(position, 'cut');
+                if (!isSafeGradingSiteCell(before, { bot, position, naturalContext: true, continuousSupport: true })) {
+                    throw executionError('SCHEMATIC_SITE_UNSAFE', `Grading cut is no longer a verified natural cell at ${gradingKey(position)}`);
+                }
+                for (const dependency of edit.dependencies ?? []) readGradingExact(dependency, 'gravity dependency');
+                let block = readExactBlock(bot, Vec3Class, position).block;
+                if (await validateDigTool({ bot, cell: { position }, position, block, sourceIdentity,
+                    options: recoveryRecord.options }) !== true) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Grading dig tool became unavailable at ${gradingKey(position)}`);
+                }
+                before = readGradingExact(position, 'cut');
+                for (const dependency of edit.dependencies ?? []) readGradingExact(dependency, 'gravity dependency');
+                const immediate = readExactBlock(bot, Vec3Class, position);
+                if (!sameSnapshot(immediate.snapshot, before)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Grading cut changed immediately before digging at ${gradingKey(position)}`);
+                }
+                block = immediate.block;
+                const journalIndex = recordSchematicEdit(recoveryHandle, { position, kind: 'dig', expectedBefore: before,
+                    expectedAfter: Object.freeze({ kind: 'air' }) });
+                operation.uncertainEdit = true;
+                await digObstruction(Object.freeze({ bot, cell: { position }, position, block, sourceIdentity,
+                    options: recoveryRecord.options, recovery: recoveryHandle, grading: true }));
+                if (operation.cancelled || recoveryRecord.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Terrain grading cut was interrupted or the world identity changed');
+                }
+                const after = readExact(bot, Vec3Class, position);
+                if (!schematicAirNames.has(after.name)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Grading cut postcondition was not air at ${gradingKey(position)}`);
+                }
+                completeSchematicEdit(recoveryHandle, journalIndex, after);
+                gradingExpected.set(gradingKey(position), after);
+                const targetIndex = plan.cells.findIndex((cell) => gradingKey(cell.position) === gradingKey(position));
+                if (targetIndex >= 0) snapshots[targetIndex] = after;
+                operation.uncertainEdit = false;
+            }
+            for (const fill of grading.fills) {
+                const { position, cell, support } = fill;
+                if (!allowedPreparation.has(gradingKey(position)) || isSchematicBotSupportPosition(bot, position) !== false) {
+                    throw executionError('SCHEMATIC_SITE_UNSAFE', `Grading fill is outside its reviewed bounds at ${gradingKey(position)}`);
+                }
+                const before = readGradingExact(position, 'fill');
+                if (!schematicAirNames.has(before.name)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Grading fill target is no longer air at ${gradingKey(position)}`);
+                }
+                const currentSupport = readGradingExact(support.position, 'fill support');
+                if (currentSupport.boundingBox !== 'block' || isUnsafeSchematicPreparationHazard(currentSupport)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Grading fill support is unsafe at ${gradingKey(support.position)}`);
+                }
+                const journalIndex = recordSchematicEdit(recoveryHandle, { position, kind: 'place', expectedBefore: before,
+                    expectedAfter: Object.freeze({ kind: 'cell', name: cell.name, stateId: cell.stateId, properties: cell.properties }) });
+                operation.uncertainEdit = true;
+                await placeCell(Object.freeze({ bot, cell, position, Vec3Class, sourceIdentity,
+                    options: recoveryRecord.options, recovery: recoveryHandle, grading: true, validateLifecycle: check }));
+                if (operation.cancelled || recoveryRecord.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Terrain grading fill was interrupted or the world identity changed');
+                }
+                await settle({ bot, cell, position, recovery: recoveryHandle });
+                if (operation.cancelled || recoveryRecord.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Terrain grading fill could not be confirmed after settling');
+                }
+                const after = readExact(bot, Vec3Class, position);
+                if (!schematicCellMatches(after, cell) || after.attached !== '[null,null,null,null]') {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Grading fill postcondition failed at ${gradingKey(position)}`);
+                }
+                completeSchematicEdit(recoveryHandle, journalIndex, after);
+                gradingExpected.set(gradingKey(position), after);
+                const targetIndex = plan.cells.findIndex((planned) => gradingKey(planned.position) === gradingKey(position));
+                if (targetIndex >= 0) snapshots[targetIndex] = after;
+                operation.uncertainEdit = false;
+            }
+        }
+
+        if (mode === 'destructive') {
+            const expected = [...snapshots];
+            const demolition = [...plan.cells].sort((left, right) => right.position.y - left.position.y ||
+                right.position.z - left.position.z || right.position.x - left.position.x);
+            const readDestructive = (cell, phase) => {
+                check();
+                if (!isInsidePlan(cell.position, plan)) {
+                    throw executionError('SCHEMATIC_SITE_UNSAFE', `Destructive ${phase} escaped the validated footprint`);
+                }
+                const observed = readExact(bot, Vec3Class, cell.position);
+                if (!sameSnapshot(observed, expected[cell.index]) || (!schematicAirNames.has(observed.name) &&
+                    (isUnsafeSchematicPreparationHazard(observed) || !isSafeDestructiveSiteCell(observed, { bot, position: cell.position })))) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Destructive ${phase} target changed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                return observed;
+            };
+            for (const cell of demolition) {
+                const before = readDestructive(cell, 'dig');
+                if (schematicAirNames.has(before.name)) continue;
+                if (typeof validateDigTool !== 'function' ||
+                    await validateDigTool({ bot, cell, position: cell.position,
+                        block: readExactBlock(bot, Vec3Class, cell.position).block, sourceIdentity,
+                        options: recoveryRecord.options }) !== true) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Destructive dig tool became unavailable at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                const finalBefore = readDestructive(cell, 'dig');
+                const immediate = readExactBlock(bot, Vec3Class, cell.position);
+                if (!sameSnapshot(immediate.snapshot, finalBefore)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Destructive dig target changed immediately before digging at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                const journalIndex = recordSchematicEdit(recoveryHandle, { position: cell.position, kind: 'dig',
+                    expectedBefore: finalBefore, expectedAfter: Object.freeze({ kind: 'air' }) });
+                operation.uncertainEdit = true;
+                await digObstruction(Object.freeze({ bot, cell, position: cell.position,
+                    block: immediate.block, sourceIdentity,
+                    options: recoveryRecord.options, recovery: recoveryHandle, destructive: true }));
+                if (operation.cancelled || recoveryRecord.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Destructive dig was interrupted or the world identity changed');
+                }
+                const after = readExact(bot, Vec3Class, cell.position);
+                if (!schematicAirNames.has(after.name)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Destructive dig postcondition was not air at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                completeSchematicEdit(recoveryHandle, journalIndex, after);
+                expected[cell.index] = after;
+                snapshots[cell.index] = after;
+                operation.uncertainEdit = false;
+                if (schematicAirNames.has(cell.name)) addCompletedSchematicWork(recoveryHandle, cell.index);
+            }
+            const placementOrder = [...plan.cells].sort((left, right) => left.position.y - right.position.y ||
+                left.position.z - right.position.z || left.position.x - right.position.x);
+            for (const cell of placementOrder) {
+                if (schematicAirNames.has(cell.name)) continue;
+                const before = readDestructive(cell, 'placement');
+                if (!schematicAirNames.has(before.name)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Destructive rebuild expected verified air at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                const journalIndex = recordSchematicEdit(recoveryHandle, { position: cell.position, kind: 'place',
+                    expectedBefore: before,
+                    expectedAfter: Object.freeze({ kind: 'cell', name: cell.name, stateId: cell.stateId, properties: cell.properties }) });
+                operation.uncertainEdit = true;
+                await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class, sourceIdentity,
+                    options: recoveryRecord.options, recovery: recoveryHandle, destructive: true, validateLifecycle: check }));
+                if (operation.cancelled || recoveryRecord.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Destructive placement was interrupted or the world identity changed');
+                }
+                await settle({ bot, cell, position: cell.position, recovery: recoveryHandle });
+                if (operation.cancelled || recoveryRecord.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', 'Destructive placement could not be confirmed after settling');
+                }
+                const after = readExact(bot, Vec3Class, cell.position);
+                if (!schematicCellMatches(after, cell) || after.attached !== '[null,null,null,null]') {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Destructive placement postcondition failed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                completeSchematicEdit(recoveryHandle, journalIndex, after);
+                expected[cell.index] = after;
+                snapshots[cell.index] = after;
+                addCompletedSchematicWork(recoveryHandle, cell.index);
+                operation.uncertainEdit = false;
             }
         }
 
@@ -876,7 +1257,6 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             }
         }
 
-        const completed = new Set();
         const orderedCells = placementOrder
             ? placementOrder.map((index) => plan.cells[index])
             : plan.cells;
@@ -887,6 +1267,14 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     z: plannedCell.position.z + candidate.dz }) });
             check();
             let expected = snapshots[cell.index];
+            if (recoveryRecord?.completed.has(cell.index)) {
+                expected = readExact(bot, Vec3Class, cell.position);
+                if (!schematicCellSatisfied(expected, cell)) {
+                    throw executionError('SCHEMATIC_RECOVERY_INVALID', `Previously completed work changed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                completed.add(cell.index);
+                continue;
+            }
             if (continuationCandidate) {
                 if (schematicCellSatisfied(expected, cell)) { completed.add(cell.index); continue; }
                 if (schematicAirNames.has(cell.name) || !schematicAirNames.has(expected.name)) {
@@ -903,6 +1291,16 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 expected = await revalidateRaiseEdit(bot, candidate, { kind: 'schematic', cell, position: cell.position }, lifecycleOptions);
                 check();
                 if (schematicCellSatisfied(expected, cell)) { completed.add(cell.index); continue; }
+            } else if (mode === 'grading') {
+                expected = readGradingExact(cell.position, 'schematic placement');
+                if (schematicCellSatisfied(expected, cell)) {
+                    completed.add(cell.index);
+                    addCompletedSchematicWork(recoveryHandle, cell.index);
+                    continue;
+                }
+                if (!schematicAirNames.has(expected.name)) {
+                    throw executionError('SCHEMATIC_SITE_UNSAFE', `Grading cannot place into an unplanned obstruction at ${gradingKey(cell.position)}`);
+                }
             } else {
                 expected = readExact(bot, Vec3Class, cell.position);
                 check();
@@ -999,11 +1397,24 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             if (mode === 'raise' ? !schematicAirNames.has(beforePlace.name) : !sameSnapshot(beforePlace, expected)) {
                 throw executionError('SCHEMATIC_SITE_CHANGED', `Schematic target changed immediately before placement at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
+            const editJournalIndex = mode === 'grading' ? recordSchematicEdit(recoveryHandle, { position: cell.position,
+                kind: 'place', expectedBefore: beforePlace,
+                expectedAfter: Object.freeze({ kind: 'cell', name: cell.name, stateId: cell.stateId, properties: cell.properties }) }) : null;
+            if (editJournalIndex !== null) operation.uncertainEdit = true;
             await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class, sourceIdentity,
                 validateLifecycle: check,
                 ...(typeof ensureAccess === 'function' ? { placeTemporaryBlock: placeAccessTemporaryBlock,
                     temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
+                    ...(mode === 'grading' ? { options: recoveryRecord.options, recovery: recoveryHandle, grading: true } : {}),
                     reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar, temporaryBlocks) } : {}) }));
+            if ((operation.cancelled || isInterrupted() || recoveryRecord?.invalidated) && !operation.uncertainEdit) {
+                const observed = readExact(bot, Vec3Class, cell.position);
+                if (schematicCellMatches(observed, cell) && observed.attached === '[null,null,null,null]') {
+                    snapshots[cell.index] = observed;
+                    completed.add(cell.index);
+                    addCompletedSchematicWork(recoveryHandle, cell.index);
+                }
+            }
             check();
             await settle({ bot, cell, position: cell.position });
             check();
@@ -1011,9 +1422,17 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             if (!schematicCellMatches(placed, cell)) {
                 throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Placement was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
+            if (editJournalIndex !== null) {
+                completeSchematicEdit(recoveryHandle, editJournalIndex, placed);
+                operation.uncertainEdit = false;
+            }
             snapshots[cell.index] = placed;
             executionSnapshots[cell.index] = placed;
             completed.add(cell.index);
+            addCompletedSchematicWork(recoveryHandle, cell.index);
+            candidate = Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site,
+                snapshots: Object.freeze([...snapshots]) }) });
+            updateSchematicRecoveryCandidate(recoveryHandle, candidate);
         }
 
         const finalValidation = mode === 'raise' ? revalidateRaiseCompletedSite(bot, candidate, lifecycleOptions) :
@@ -1023,19 +1442,71 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         if (finalValidation.snapshots.some((snapshot, index) => !schematicCellSatisfied(snapshot, plan.cells[index]))) {
             throw executionError('SCHEMATIC_SITE_CHANGED', 'Final build-volume validation found an unexpected state');
         }
+        operation.reason = 'completed';
         await cleanupOnce();
         check();
+        const editJournal = describeSchematicRecoveryRecord(recoveryHandle)?.journal ?? [];
+        const editSummary = Object.freeze({ completed: editJournal.filter((entry) => entry.outcome === 'completed').length,
+            uncertain: editJournal.filter((entry) => entry.outcome === 'uncertain').length });
+        consumeSchematicRecovery(recoveryHandle);
         const firstMissingIndex = continuationCandidate ? continuationCandidate.site.plan.cells.find((cell) =>
             !schematicCellSatisfied(continuationCandidate.site.snapshots[cell.index], cell))?.index ?? null : null;
         return Object.freeze({ status: continuationCandidate && firstMissingIndex === null ? 'already-complete' : 'completed',
             mode, origin: selectedOrigin(candidate), recovery: null,
             ...(continuationCandidate ? { firstMissingIndex } : {}),
-            completedWork: Object.freeze([...completed].sort((a, b) => a - b)) });
+            completedWork: Object.freeze([...completed].sort((a, b) => a - b)),
+            ...(mode === 'grading' || mode === 'destructive' ? { editSummary } : {}) });
     } catch (error) {
-        try { await cleanupOnce(); } catch (cleanupError) {
-            throw new AggregateError([error, cleanupError], 'Schematic operation and cleanup both failed');
+        let primary = error;
+        operation.reason ??= error?.code ?? 'failed';
+        const journal = describeSchematicRecoveryRecord(recoveryHandle)?.journal ?? [];
+        const editSummary = Object.freeze({ completed: journal.filter((entry) => entry.outcome === 'completed').length,
+            uncertain: journal.filter((entry) => entry.outcome === 'uncertain').length });
+        if ((mode === 'grading' || mode === 'destructive') && journal.length && error instanceof Error) {
+            error.editSummary = editSummary;
+            if (!String(error.message).includes('edit journal')) {
+                error.message = `${error.message} (${mode} edit journal: ${editSummary.completed} verified, ${editSummary.uncertain} uncertain)`;
+            }
         }
-        throw error;
+        const interrupted = mode !== 'raise' && !operation.cancelled && !operation.uncertainEdit &&
+            !recoveryRecord?.invalidated && error?.code === 'SCHEMATIC_CLEAR_CANCELLED' &&
+            isSchematicAttemptIdentityCurrent(bot, identity);
+        if (interrupted) {
+            let temporary = false;
+            try {
+                temporary = isTemporaryInterruption({ bot, error, recovery: recoveryHandle,
+                    completedWork: recoveryRecord?.completed.size ?? 0 }) === true;
+            } catch (classificationError) {
+                primary = new AggregateError([error, classificationError], 'Interruption classification failed');
+            }
+            if (temporary && primary === error) {
+                try {
+                    await cleanupOnce();
+                    if (operation.cancelled || recoveryRecord.invalidated || !isSchematicAttemptIdentityCurrent(bot, identity)) {
+                        throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery was invalidated during cleanup');
+                    }
+                    if (mode === 'grading' || mode === 'destructive') {
+                        invalidateSchematicRecovery(recoveryHandle, 'fresh-preflight-required');
+                        return Object.freeze({ status: 'interrupted', mode, origin: selectedOrigin(candidate), recovery: null,
+                            completedWork: Object.freeze([...recoveryRecord.completed].sort((a, b) => a - b)), editSummary });
+                    }
+                    if (!setSchematicRecoveryEligible(recoveryHandle, true)) {
+                        throw new Error('World lifecycle events are not sufficiently observable for safe recovery');
+                    }
+                    return Object.freeze({ status: 'interrupted', mode, origin: selectedOrigin(candidate),
+                        recovery: recoveryHandle,
+                        completedWork: Object.freeze([...recoveryRecord.completed].sort((a, b) => a - b)) });
+                } catch (cleanupError) {
+                    primary = new AggregateError([error, cleanupError], 'Schematic operation and cleanup both failed');
+                }
+            }
+        }
+        if (recoveryHandle) invalidateSchematicRecovery(recoveryHandle,
+            operation.cancelled ? operation.reason ?? 'cancelled' : 'failed');
+        try { await cleanupOnce(); } catch (cleanupError) {
+            primary = new AggregateError([primary, cleanupError], 'Schematic operation and cleanup both failed');
+        }
+        throw primary;
     } finally {
         if (typeof bot.removeListener === 'function') bot.removeListener('blockUpdate', onTemporaryBlockUpdate);
         if (activeOperations.get(bot) === operation) activeOperations.delete(bot);
@@ -1078,7 +1549,7 @@ export function executeSchematic(bot, schematic, { placementOptions = {}, config
         planOptions.search = search;
         planOptions.horizontalSearch = search;
     }
-    return executeMode(bot, schematic, { ...executionOptions, planOptions }, resolved.mode);
+    return executeMode(bot, schematic, { ...executionOptions, planOptions, placementOptions }, resolved.mode);
 }
 
 /** Continue only a fresh, fixed-site analysis produced by continuation.js. */
@@ -1090,13 +1561,26 @@ export async function executeSchematicContinuation(bot, candidate, options = {})
     return await executeMode(bot, candidate.site.plan, options, 'delicate', candidate);
 }
 
-/** Stop active work without making it resumable. */
-export function cancelSchematicExecution(bot, reason = 'explicit-stop') {
+/** Expose detached recovery diagnostics, never a mutable execution record. */
+export function describeSchematicRecovery(handle) {
+    return describeSchematicRecoveryRecord(handle);
+}
+
+/** Stop active work or invalidate a paused recovery; explicit cancellation is terminal. */
+export function cancelSchematicExecution(bot, recoveryOrReason = 'explicit-stop', reason = 'explicit-stop') {
+    const handle = recoveryOrReason && typeof recoveryOrReason === 'object' ? recoveryOrReason : null;
+    const cancellationReason = handle ? reason : recoveryOrReason;
+    if (handle) {
+        const record = getSchematicRecoveryRecord(handle);
+        if (!record || record.bot !== bot) return false;
+        invalidateSchematicRecovery(handle, cancellationReason);
+    }
     const operation = activeOperations.get(bot);
-    if (!operation) return false;
+    if (!operation) return Boolean(handle);
+    if (handle && operation.recoveryHandle !== handle) return true;
     operation.cancelled = true;
-    operation.reason = reason;
-    const cancellation = executionError('SCHEMATIC_CLEAR_CANCELLED', `Schematic operation cancelled: ${reason}`);
+    operation.reason = cancellationReason;
+    const cancellation = executionError('SCHEMATIC_CLEAR_CANCELLED', `Schematic operation cancelled: ${cancellationReason}`);
     try { operation.accessController?.abort(cancellation); } catch { /* Cleanup remains authoritative if cancellation fails. */ }
     if (!operation.accessController) {
         try { operation.stop(); } catch { /* Cancellation remains effective even when adapters fail. */ }
