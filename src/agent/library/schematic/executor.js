@@ -435,7 +435,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         removeTemporaryBlock, ensureAccess, verifyTemporaryOwnership = () => false,
         recovery = null, isTemporaryInterruption = () => false, destructiveIntent = false,
         requestDestructiveConsent = () => false, isDestructiveConsentCurrent = () => true,
-        validateDigTool = null, clearSite = false, onSiteSelected = null, onOperationStarted = null } = options;
+        validateDigTool = null, clearSite = false, onSiteSelected = null, onOperationStarted = null,
+        rememberedGuard = null, isRememberedGuardCurrent = () => true } = options;
     assertSchematicOperationRecoverySupported(operationRecord);
     if (!bot || (typeof bot !== 'object' && typeof bot !== 'function')) throw new TypeError('connected bot required');
     if (typeof Vec3Class !== 'function' || typeof placeCell !== 'function') {
@@ -445,7 +446,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         typeof isInterrupted !== 'function' || typeof requestClearConsent !== 'function' ||
         typeof isClearSiteCurrent !== 'function' ||
         typeof isTemporaryInterruption !== 'function' || typeof requestDestructiveConsent !== 'function' ||
-        typeof isDestructiveConsentCurrent !== 'function' || typeof destructiveIntent !== 'boolean' ||
+        typeof isDestructiveConsentCurrent !== 'function' || typeof isRememberedGuardCurrent !== 'function' ||
+        typeof destructiveIntent !== 'boolean' ||
         typeof clearSite !== 'boolean' || (onSiteSelected !== null && typeof onSiteSelected !== 'function') ||
         (onOperationStarted !== null && typeof onOperationStarted !== 'function') ||
         (validateDigTool !== null && typeof validateDigTool !== 'function') ||
@@ -454,6 +456,10 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         (ensureAccess !== undefined && typeof ensureAccess !== 'function') ||
         (validateContinuationSupport !== undefined && typeof validateContinuationSupport !== 'function')) {
         throw new TypeError('execution lifecycle callbacks must be functions');
+    }
+    if (rememberedGuard !== null && (!rememberedGuard.attemptIdentity || !rememberedGuard.snapshots ||
+        !Number.isSafeInteger(rememberedGuard.sessionGeneration) || typeof rememberedGuard.worldKey !== 'string')) {
+        throw new TypeError('remembered schematic execution guard is invalid');
     }
     if (activeOperations.has(bot)) {
         const active = activeOperations.get(bot);
@@ -470,7 +476,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     let recoveryRecord = recovery ? validateRecovery(recovery, { bot, sourceIdentity,
         options: recoveryOptions(options.placementOptions, mode) }) : null;
     if (!recovery) invalidateBotSchematicRecoveries(bot, 'replacement');
-    const identity = recoveryRecord?.identity ?? continuationCandidate?.site?.attemptIdentity ?? captureSchematicAttemptIdentity(bot);
+    const identity = recoveryRecord?.identity ?? continuationCandidate?.site?.attemptIdentity ??
+        rememberedGuard?.attemptIdentity ?? captureSchematicAttemptIdentity(bot);
     const operation = { identity, cancelled: false, reason: null, stop, accessController: null, uncertainEdit: false };
     activeOperations.set(bot, operation);
     let memoryIdentity = null;
@@ -503,6 +510,9 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         if (operation.cancelled) throw executionError('SCHEMATIC_CLEAR_CANCELLED', `Schematic operation cancelled: ${operation.reason ?? 'cancelled'}`);
         assertSchematicAttemptCurrent(bot, identity, lifecycleOptions.isInterrupted);
         if (recoveryRecord?.invalidated) throw schematicRecoveryError('SCHEMATIC_RECOVERY_INVALID', 'Schematic recovery was invalidated');
+        if (rememberedGuard && !isRememberedGuardCurrent(rememberedGuard)) {
+            throw executionError('SCHEMATIC_CLEAR_CANCELLED', 'Remembered schematic selection was cancelled or replaced');
+        }
     };
     const hasTemporaryOwnership = async (context) => !invalidatedTemporaryOwnership.has(positionKey(context.entry.position)) &&
         await verifyTemporaryOwnership(context);
@@ -1268,6 +1278,12 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 position: Object.freeze({ x: plannedCell.position.x + candidate.dx, y: plannedCell.position.y,
                     z: plannedCell.position.z + candidate.dz }) });
             check();
+            if (mode === 'grading') {
+                for (const [dx, dy, dz] of [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]]) {
+                    const support = { x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz };
+                    if (gradingExpected.has(gradingKey(support))) readGradingExact(support, 'placement support');
+                }
+            }
             let expected = snapshots[cell.index];
             if (recoveryRecord?.completed.has(cell.index)) {
                 expected = readExact(bot, Vec3Class, cell.position);

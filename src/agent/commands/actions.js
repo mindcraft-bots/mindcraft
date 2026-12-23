@@ -1340,7 +1340,9 @@ async function findSchematicSite(agent, { pack, name, prefix, format, orientatio
 async function buildSchematic(agent, { pack, name, prefix, format, mode, orientation, x, y, z,
     radius, threshold, strategy, step, selection, bisectDepth, search, option,
     gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits, elevation, lift }) {
-    let build;
+    const build = { cancelled: false };
+    schematicBuilds.set(agent, build);
+    let rememberedSelection = null;
     let stopWatchingTemporaryBlocks = null;
     const temporaryOwnership = new Map();
     agent.bot.output ??= '';
@@ -1385,31 +1387,43 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                     });
                 } catch { return false; }
             };
-            const selected = memory.consumeOption(option, context.identity, { validateSnapshot });
-            schematicSiteContexts.delete(agent);
+            const selected = memory.selectOption(option, context.identity, { validateSnapshot });
+            rememberedSelection = selected;
             const candidate = selected.candidate;
-            build = await prepareSchematicBuild(agent, context.pack, context.name, context.format, {
+            const prepared = await prepareSchematicBuild(agent, context.pack, context.name, context.format, {
                 orientation: context.orientation, coordinates: [candidate.origin.x, candidate.origin.y, candidate.origin.z],
                 placementOptions: { mode: candidate.recommendedMode, gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits },
             });
-            build = { ...build, rememberedSite: candidate, rememberedGuard: selected.guard };
+            if (build.cancelled || schematicBuilds.get(agent) !== build || !memory.isSelectionCurrent(selected) ||
+                !isSchematicAttemptIdentityCurrent(bot, selected.guard.attemptIdentity) ||
+                selected.guard.sessionGeneration !== getSessionGeneration() ||
+                selected.guard.worldKey !== `${schematicWorldIdentity(bot)}:${bot?.game?.dimension}`) {
+                throw new Error('Remembered site selection was cancelled or its world/session identity changed; find sites again.');
+            }
+            const consumed = memory.consumeSelection(selected);
+            schematicSiteContexts.delete(agent);
+            Object.assign(build, prepared, { rememberedSite: consumed.candidate, rememberedGuard: consumed.guard });
         } else {
             memory.invalidateForBuild();
             schematicSiteContexts.delete(agent);
             const recovery = schematicRecoveries.get(agent);
             const coordinates = recovery && x === undefined && y === undefined && z === undefined
                 ? [recovery.requestOrigin.x, recovery.requestOrigin.y, recovery.requestOrigin.z] : [x, y, z];
-            build = await prepareSchematicBuild(agent, pack, name, format, {
+            const prepared = await prepareSchematicBuild(agent, pack, name, format, {
                 placementOptions: { mode, radius, threshold, strategy, step, selection, bisectDepth,
                     gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits, elevation, lift },
                 orientation, coordinates, prefix,
             });
+            if (build.cancelled || schematicBuilds.get(agent) !== build) {
+                throw new Error('Schematic build was cancelled or replaced during preparation.');
+            }
+            Object.assign(build, prepared);
         }
         for (const warning of [...build.catalogWarnings, ...build.readerWarnings]) {
             skills.log(agent.bot, `Warning [${warning.code}]: ${warning.message}`);
         }
         const operation = operationMemory(agent);
-        build = { ...build, requestSource: agent._schematicCommandSource };
+        build.requestSource = agent._schematicCommandSource;
         const sourceIdentity = Object.freeze({ path: build.entry.path, format: build.entry.format,
             version: build.entry.version, fingerprint: build.sourceFingerprint });
         const retained = schematicRecoveries.get(agent);
@@ -1473,6 +1487,14 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                 contentFingerprint: build.sourceFingerprint },
             sourceIdentity: build.sourceIdentity,
             recovery: build.recovery,
+            ...(build.rememberedGuard ? {
+                rememberedGuard: build.rememberedGuard,
+                isRememberedGuardCurrent: () => !build.cancelled && schematicBuilds.get(agent) === build &&
+                    memory.isSelectionCurrent(rememberedSelection) &&
+                    isSchematicAttemptIdentityCurrent(agent.bot, build.rememberedGuard.attemptIdentity) &&
+                    build.rememberedGuard.sessionGeneration === getSessionGeneration() &&
+                    build.rememberedGuard.worldKey === `${schematicWorldIdentity(agent.bot)}:${agent.bot?.game?.dimension}`,
+            } : {}),
             isTemporaryInterruption: ({ bot: interruptedBot }) => eligibleSchematicInterruption(interruptedBot),
             onOperationStarted: ({ identity }) => schematicOperationIdentities.set(agent, identity),
             Vec3Class: Vec3,
@@ -1544,6 +1566,10 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
             skills.log(agent.bot, `Schematic ${build.pack}/${build.name}@${build.version} completed (${result.completedWork.length} confirmed cells) at ${result.origin.x},${result.origin.y},${result.origin.z} (${build.orientation}, ${result.mode}).`);
         }
     } catch (error) {
+        if (rememberedSelection && !build.rememberedGuard) {
+            siteMemory(agent).invalidate('selection-preparation-failed');
+            schematicSiteContexts.delete(agent);
+        }
         if (schematicRecoveries.has(agent)) discardSchematicRecovery(agent, 'failed');
         const message = validatedResourceEvidence(error)
             ? `Schematic build blocked by missing survival resources.${formatSchematicSearchEvidence(error)}`
