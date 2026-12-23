@@ -16,6 +16,7 @@ import { buildCommand, executeCommand, getCommand, getCommandSpec } from '../../
 import { parseCommandBlock } from '../../src/agent/commands/index.js';
 import { assertExactSchematicInterpretation, createSchematicReachAccessAdapter, discoverCommandSchematics,
     readSchematicFile } from '../../src/agent/commands/actions.js';
+import { cancelSchematicBuild } from '../../src/agent/commands/actions.js';
 import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 import { resolveSchematicPlacementOptions } from '../../src/agent/library/schematic/placement-options.js';
@@ -735,6 +736,46 @@ test('named build command hands resolved placement metadata to the executor exac
         assert.ok(preparationCalls > 0, `${race} must exercise equip/look preparation`);
         assert.equal(placements, 1, `${race} changed after equip must be rejected before placement`);
     }
+
+    bot.world = originalWorld;
+    bot.interrupt_code = false;
+    world.set('0,64,0', runtimeBlock(definitions.air));
+    const finder = buildCommand('!findSchematicSite', { pack: 'pack', name: 'house', radius: 0, x: 0, y: 64, z: 0 });
+    const rememberedBuild = buildCommand('!buildSchematic', { option: 1 });
+    assert.equal(finder.error, undefined);
+    assert.equal(rememberedBuild.error, undefined);
+
+    const discoverOption = async () => {
+        assert.match(await executeCommand(agent, finder), /Schematic sites/);
+    };
+    const startPreparation = async (duringPreparation) => {
+        let selected;
+        const selectedForBuild = new Promise((resolve) => { selected = resolve; });
+        const versionDescriptor = Object.getOwnPropertyDescriptor(bot, 'version');
+        let versionReads = 0;
+        Object.defineProperty(bot, 'version', { configurable: true, get() {
+            versionReads++;
+            if (versionReads === 2) selected();
+            return versionDescriptor.value;
+        } });
+        const pending = executeCommand(agent, rememberedBuild);
+        await selectedForBuild;
+        await duringPreparation(pending);
+        Object.defineProperty(bot, 'version', versionDescriptor);
+        return pending;
+    };
+
+    await discoverOption();
+    const originalBuildWorld = bot.world;
+    const replacementResult = await startPreparation(() => { bot.world = {}; });
+    assert.match(replacementResult, /remembered site (?:selection.*cancelled|changed)|No remembered site options are available; find sites again\./i);
+    assert.equal(placements, 1, 'world replacement during remembered-option preparation causes zero placements');
+    bot.world = originalBuildWorld;
+
+    await discoverOption();
+    const cancellationResult = await startPreparation(() => { cancelSchematicBuild(agent, 'explicit-stop'); });
+    assert.match(cancellationResult, /remembered site (?:selection.*cancelled|changed)|No remembered site options are available; find sites again\./i);
+    assert.equal(placements, 1, 'explicit cancellation during remembered-option preparation causes zero placements');
 });
 
 test('preview and build action handlers resolve minecraft-data block metadata without schematicStates', async (t) => {
@@ -1354,15 +1395,15 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
             '!listSchematics', '!previewSchematicMaterials', '!buildSchematic', '!findSchematicSite', '!continueSchematic',
             '<pack>/<name>', '[#]<digits> <of|from> <pack>', 'prefix=<digits>', 'facing|rotated',
             'at <x> <y> <z>', 'nearby|search', 'elevation=<0..128>|lift=<0..128>', 'delicate', 'clearing', 'raise',
-            'continue building', 'list schematics', 'preview materials', 'mode=<delicate|raise|clearing>',
+            'continue building', 'list schematics', 'preview materials', 'mode=<delicate|clearing|raise|grading|destructive>',
             'Unknown or trailing words',
         ]) assert.ok(section.includes(token), `usage reference includes ${token}`);
 
         assert.doesNotMatch(guide, /Verification limitation|task 3\.3/i);
         assert.match(guide, /\| Policy \| Accepted token or phrase \|/);
         assert.match(guide, /\| Setting \| Built-in default \| Accepted values \|/);
-        assert.ok(guide.includes('Supported placement policies in this runtime are `delicate`, `raise`, and `clearing`.'));
-        assert.ok(guide.includes('Each placement policy has a distinct safety boundary:'));
+        assert.ok(guide.includes('The five policies are distinct.'));
+        assert.ok(guide.includes('grading` permits only bounded cut/fill'));
         assert.ok(guide.includes('The offline runtime checks are `npm test`, `npm run test:schematic`, and `npm run test:ownership`.'));
     });
 
