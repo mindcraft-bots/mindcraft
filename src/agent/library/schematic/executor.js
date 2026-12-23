@@ -2141,6 +2141,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                         serverDefaultedProperties.set(cell.index, defaultedProperties);
                     }
                 }
+                if (mode === 'grading') gradingExpected.set(gradingKey(cell.position), placed);
                 snapshots[cell.index] = placed;
                 executionSnapshots[cell.index] = placed;
                 completed.add(cell.index);
@@ -2160,6 +2161,9 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const finalPlan = reconcileServerDefaultedCells(plan, snapshots, serverDefaultedCells);
         const finalCandidate = { ...candidate,
             site: { ...candidate.site, plan: finalPlan, snapshots: Object.freeze(snapshots) } };
+        if (mode === 'grading') {
+            for (const snapshot of gradingExpected.values()) readGradingExact(snapshot.position, 'completion validation');
+        }
         const finalValidation = mode === 'raise' ? revalidateRaiseCompletedSite(bot, finalCandidate, lifecycleOptions) :
             await (mode === 'clearing' ? revalidateClearingSchematicSite : revalidateDelicateSchematicSite)(bot,
                 finalCandidate, lifecycleOptions);
