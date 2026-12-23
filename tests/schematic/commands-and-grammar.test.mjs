@@ -1917,6 +1917,163 @@ test('migrated ingress: model command blocks remain on the existing named-parame
     assert.match(buildCommand(parsed.commandName, { ...parsed.params, maxTier: 'destructive' }).error, /no param/);
 });
 
+test('direct destructive commands require fresh owner-scoped confirmation before world edits', async (t) => {
+    const previousDirectory = process.env.SCHEMATICS_DIR;
+    const root = await fs.mkdtemp(path.resolve('tmp/schematic-destructive-command-'));
+    process.env.SCHEMATICS_DIR = root;
+    t.after(async () => {
+        if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+        else process.env.SCHEMATICS_DIR = previousDirectory;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const asset = path.join(root, 'pack', 'house');
+    await fs.mkdir(asset, { recursive: true });
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge('dirt'));
+
+    const definitions = Object.fromEntries(['air', 'stone', 'dirt'].map((name, stateId) => [name, {
+        name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
+        diggable: true, boundingBox: name === 'air' ? 'empty' : 'block', hardness: 1, tags: [],
+    }]));
+    const runtimeBlock = (name) => ({ ...definitions[name], properties: {}, getProperties: () => ({}),
+        entity: null, blockEntity: null, nbt: null });
+    const world = new Map([['0,64,0', runtimeBlock('dirt')], ['0,63,0', runtimeBlock('stone')],
+        ['20,79,20', runtimeBlock('stone')]]);
+    const edits = [];
+    const bot = Object.assign(new EventEmitter(), {
+        version: '1.21.6', registry: { version: { dataVersion: 1234 }, blocksByName: definitions,
+            blocksByStateId: Object.fromEntries(Object.values(definitions).map((block) => [block.stateId, block])) },
+        world: {}, game: { dimension: 'overworld', gameMode: 'survival' },
+        _client: Object.assign(new EventEmitter(), { host: 'test.local', port: 25565 }),
+        entity: { position: { x: 20.5, y: 80, z: 20.5 } }, health: 20, interrupt_code: false,
+        inventory: { findInventoryItem: (name) => ({ name }) },
+        blockAt(position) { return world.get(`${position.x},${position.y},${position.z}`) ?? runtimeBlock('air'); },
+        dig() { edits.push('dig'); world.set('0,64,0', runtimeBlock('air')); },
+        equip() { return Promise.resolve(); }, lookAt() { return Promise.resolve(); },
+        placeBlock() { edits.push('place'); world.set('0,64,0', runtimeBlock('dirt')); },
+        stopDigging() {}, chat() {},
+    });
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    let journalWrites = 0;
+    const trackedMemory = { ...memory, update(...args) { journalWrites++; return memory.update(...args); },
+        delete(...args) { journalWrites++; return memory.delete(...args); } };
+    const agent = { name: 'Andy', bot, _schematicCommandSource: 'Builder',
+        schematicOperationMemory: trackedMemory,
+        actions: { async runAction(_name, callback) {
+            await callback();
+            const message = bot.output;
+            bot.output = '';
+            return { message, interrupted: false, timedout: false };
+        } } };
+    const parsed = parseSchematicRequest('Andy, build pack/house destructive at 0 64 0', { botName: 'Andy' });
+    assert.equal(parsed.kind, 'request');
+    const command = buildCommand(parsed.commandName, parsed.params);
+    assert.equal(command.error, undefined);
+
+    assert.match(await executeCommand(agent, command), /approval was declined/);
+    assert.deepEqual(edits, []);
+    assert.equal(journalWrites, 0);
+    let prompts = 0;
+    agent.requestSchematicConsent = ({ source, isCurrent, message }) => {
+        prompts++;
+        assert.equal(source, 'Builder');
+        assert.equal(isCurrent(), true);
+        assert.match(message, /demolish 1 occupied blocks.*0,64,0.*Approve this build only/);
+        assert.deepEqual(edits, []);
+        assert.equal(journalWrites, 0);
+        return false;
+    };
+    assert.match(await executeCommand(agent, command), /approval was declined/);
+    assert.equal(prompts, 1);
+    assert.deepEqual(edits, []);
+    assert.equal(journalWrites, 0);
+
+    agent.requestSchematicConsent = ({ source, isCurrent }) => {
+        prompts++;
+        assert.equal(source, 'Builder');
+        assert.equal(isCurrent(), true);
+        assert.equal(edits.length, (prompts - 2) * 2);
+        assert.equal(journalWrites, prompts - 2);
+        return true;
+    };
+    for (let i = 0; i < 2; i++) assert.match(await executeCommand(agent, command), /completed/);
+    assert.equal(prompts, 3, 'approval is not reused for a later build');
+    assert.deepEqual(edits, ['dig', 'place', 'dig', 'place']);
+    assert.equal(journalWrites, 2);
+
+    agent.requestSchematicConsent = ({ isCurrent }) => {
+        prompts++;
+        assert.equal(isCurrent(), true);
+        bot.world = {};
+        assert.equal(isCurrent(), false);
+        return true;
+    };
+    assert.match(await executeCommand(agent, command), /Schematic build failed:/);
+    assert.equal(prompts, 4);
+    assert.deepEqual(edits, ['dig', 'place', 'dig', 'place'], 'stale confirmation cannot authorize edits');
+    assert.equal(journalWrites, 2);
+
+    agent.requestSchematicConsent = ({ isCurrent }) => {
+        prompts++;
+        assert.equal(isCurrent(), true);
+        memory.beginOperation();
+        return true;
+    };
+    assert.match(await executeCommand(agent, command), /Schematic build failed:/);
+    assert.equal(prompts, 5);
+    assert.equal(journalWrites, 2, 'a replaced owner cannot publish or edit after approval');
+    assert.deepEqual(edits, ['dig', 'place', 'dig', 'place']);
+
+    agent.requestSchematicConsent = () => {
+        prompts++;
+        world.set('0,64,0', runtimeBlock('air'));
+        return true;
+    };
+    assert.match(await executeCommand(agent, command), /Destructive footprint changed after preflight/);
+    assert.equal(prompts, 6);
+    assert.equal(journalWrites, 2, 'a changed site cannot publish or edit after approval');
+    assert.deepEqual(edits, ['dig', 'place', 'dig', 'place']);
+    world.set('0,64,0', runtimeBlock('dirt'));
+
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge('stone'));
+    bot.registry.dimensionsByName = { overworld: { name: 'overworld', minY: -64, height: 384 } };
+    Object.assign(bot.game, { minY: -64, height: 384 });
+    bot.entities = { obstruction: { position: { x: 0.5, y: 65, z: 0.5 }, width: 0.6, height: 50 } };
+    const finder = buildCommand('!findSchematicSite', { pack: 'pack', name: 'house', maxTier: 'destructive',
+        radius: 0, x: 0, y: 64, z: 0 });
+    assert.equal(finder.error, undefined);
+    const found = await executeCommand(agent, finder);
+    assert.match(found, /Option 1: 0, 64, 0; destructive/);
+    assert.equal(prompts, 6, 'discovery must not request consent');
+    assert.deepEqual(edits, ['dig', 'place', 'dig', 'place'], 'discovery must not edit');
+    agent.requestSchematicConsent = ({ source, isCurrent }) => {
+        prompts++;
+        assert.equal(source, 'Builder');
+        assert.equal(isCurrent(), true);
+        return false;
+    };
+    const remembered = buildCommand('!buildSchematic', { option: 1 });
+    assert.equal(remembered.error, undefined);
+    assert.match(await executeCommand(agent, remembered), /approval was declined/);
+    assert.equal(prompts, 7, 'remembered selection does not grant demolition approval');
+    assert.deepEqual(edits, ['dig', 'place', 'dig', 'place']);
+    assert.equal(journalWrites, 2);
+});
+
+test('!listSchematics queries the compiled catalogue directly', async (t) => {
+    const previousDirectory = process.env.SCHEMATICS_DIR;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-list-query-'));
+    process.env.SCHEMATICS_DIR = root;
+    t.after(async () => {
+        if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+        else process.env.SCHEMATICS_DIR = previousDirectory;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    await fs.mkdir(path.join(root, 'pack', 'house'), { recursive: true });
+    await fs.writeFile(path.join(root, 'pack', 'house', '1.21.6.schem'), minimalSponge());
+    const listed = await getCommand('!listSchematics').perform(undefined);
+    assert.match(listed, /pack\/house@1\.21\.6 \(sponge; 1x1x1;/);
+});
+
 test('production destructive command requires fresh owner-scoped consent before editing', async (t) => {
     const f = await productionBuildFixture(t, new Map([['0,64,0', 'dirt'], ['0,63,0', 'stone'], ['5,63,5', 'stone']]), {
         allowTemporaryRemoval: true, botPosition: { x: 5.5, y: 64, z: 5.5 },
