@@ -39,6 +39,7 @@ import './site-memory.spec.mjs';
 import './symmetry.spec.mjs';
 import './terrain-grading.spec.mjs';
 import './transforms.spec.mjs';
+import settings, { setSettings } from '../../src/agent/settings.js';
 
 const concat = (...parts) => Buffer.concat(parts);
 const byte = (value) => Buffer.from([value & 0xff]);
@@ -572,6 +573,62 @@ test('named validation rejects unknown options and invalid parser policies', () 
         const request = parseSchematicRequest(`Andy, build pack1/hall mode=${mode}`, { botName: 'Andy' });
         assert.equal(request.kind, 'error', mode);
     }
+});
+
+test('finder command preserves an omitted count for shared settings and explicit precedence', async (t) => {
+    const previousDirectory = process.env.SCHEMATICS_DIR;
+    const previousSettings = { ...settings };
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-finder-count-'));
+    process.env.SCHEMATICS_DIR = root;
+    setSettings({ ...previousSettings, schematic_search_options: 3 });
+    t.after(async () => {
+        if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+        else process.env.SCHEMATICS_DIR = previousDirectory;
+        setSettings(previousSettings);
+        await fs.rm(root, { recursive: true, force: true });
+    });
+
+    const asset = path.join(root, 'pack', 'house');
+    await fs.mkdir(asset, { recursive: true });
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge());
+    const definitions = Object.fromEntries(['air', 'stone'].map((name, stateId) => [name, {
+        name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
+        diggable: name !== 'air', boundingBox: name === 'air' ? 'empty' : 'block', hardness: 1, tags: [],
+    }]));
+    const runtimeBlock = (definition) => ({ ...definition, properties: {}, getProperties: () => ({}),
+        entity: null, blockEntity: null, nbt: null });
+    const world = new Map([['0,63,0', runtimeBlock(definitions.stone)]]);
+    const bot = new EventEmitter();
+    Object.assign(bot, {
+        version: '1.21.6',
+        registry: { version: { dataVersion: 1234 }, blocksByName: definitions,
+            blocksByStateId: Object.fromEntries(Object.values(definitions).map((block) => [block.stateId, block])) },
+        world: {}, game: { dimension: 'overworld', gameMode: 'survival' },
+        _client: Object.assign(new EventEmitter(), { host: 'test.local', port: 25565 }),
+        entity: { position: { x: 0.5, y: 64, z: 0.5 } }, interrupt_code: false,
+        blockAt(position) { return world.get(`${position.x},${position.y},${position.z}`) ?? runtimeBlock(definitions.air); },
+        chat() {},
+    });
+    const agent = { name: 'Andy', bot, actions: { async runAction(_name, callback) {
+        await callback();
+        const message = agent.bot.output;
+        agent.bot.output = '';
+        return { message, interrupted: false, timedout: false };
+    } } };
+
+    const omittedCount = buildCommand('!findSchematicSite', {
+        pack: 'pack', name: 'house', radius: 0, x: 0, y: 64, z: 0,
+    });
+    assert.equal(omittedCount.error, undefined);
+    assert.equal(Object.hasOwn(omittedCount.params, 'options'), false);
+    assert.equal(omittedCount.args[8], undefined);
+    assert.match(await executeCommand(agent, omittedCount), /Only 1 of 3 requested complete sites were found\./);
+
+    const explicitCount = buildCommand('!findSchematicSite', {
+        pack: 'pack', name: 'house', options: 2, radius: 0, x: 0, y: 64, z: 0,
+    });
+    assert.equal(explicitCount.error, undefined);
+    assert.match(await executeCommand(agent, explicitCount), /Only 1 of 2 requested complete sites were found\./);
 });
 
 test('command ingress rejects duplicate policy, selector, and finder ceiling specifications', () => {

@@ -1266,7 +1266,7 @@ function validateContinuationSupport({ bot, cell }) {
     });
 }
 
-async function findSchematicSite(agent, { pack, name, prefix, format, orientation, x, y, z, options = 1,
+async function findSchematicSite(agent, { pack, name, prefix, format, orientation, x, y, z, options,
     maxTier, search = false, radius, strategy, step, bisectDepth, minSpacing,
     gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits, elevation, lift }) {
     const memory = siteMemory(agent);
@@ -2258,7 +2258,7 @@ export const actionsList = [
             'x': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target X; supply x, y, and z together.', optional: true },
             'y': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target Y; supply x, y, and z together.', optional: true },
             'z': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target Z; supply x, y, and z together.', optional: true },
-            'options': { type: 'int', domain: [1, 5, '[]'], description: 'Number of one-based alternatives to find, 1–5.', optional: true, default: 1 },
+            'options': { type: 'int', domain: [1, 5, '[]'], description: 'Number of one-based alternatives to find, 1–5.', optional: true },
             'maxTier': { type: 'string', description: 'Maximum discovery tier: delicate, clearing, raise, grading, or destructive.', optional: true },
             'search': { type: 'boolean', description: 'Enable bounded horizontal candidate search.', optional: true, default: false },
             'radius': { type: 'int', domain: [0, 16, '[]'], description: 'Horizontal candidate search radius, 0–16.', optional: true },
@@ -2273,7 +2273,7 @@ export const actionsList = [
             'elevation': { type: 'int', description: 'Optional canonical vertical offset, 0–128 blocks (default 0).', optional: true },
             'lift': { type: 'int', description: 'Alias for elevation; if both are supplied they must match.', optional: true },
         },
-        perform: runAsAction((agent, pack, name, prefix, format, orientation, x, y, z, options = 1, maxTier,
+        perform: runAsAction((agent, pack, name, prefix, format, orientation, x, y, z, options, maxTier,
             search = false, radius, strategy, step, bisectDepth, minSpacing, gradingMaxCut, gradingMaxFill,
             gradingMaxReads, gradingMaxEdits, elevation, lift) => findSchematicSite(agent, { pack, name, prefix, format, orientation,
             x, y, z, options, maxTier, search, radius, strategy, step, bisectDepth, minSpacing,
