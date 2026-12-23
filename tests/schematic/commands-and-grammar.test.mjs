@@ -7,6 +7,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import test from 'node:test';
+import './site-feature-integration.spec.mjs';
 import minecraftData from 'minecraft-data';
 import pathfinderPlugin from 'mineflayer-pathfinder';
 import { Agent } from '../../src/agent/agent.js';
@@ -660,6 +661,12 @@ test('named build command hands resolved placement metadata to the executor exac
     assert.equal(continuation.error, undefined);
     assert.match(await executeCommand(agent, continuation), /already complete/);
     assert.equal(placements, 1, 'valid continuation revalidates the completed build without another placement');
+
+    agent._schematicCommandSource = 'DifferentBuilder';
+    const wrongOwner = await executeCommand(agent, continuation);
+    assert.match(wrongOwner, /owner, world, or dimension no longer matches/);
+    assert.equal(placements, 1, 'a different player cannot continue another request owner\'s operation');
+    agent._schematicCommandSource = 'Builder';
 
     const originalWorld = bot.world;
     const originalClient = bot._client;

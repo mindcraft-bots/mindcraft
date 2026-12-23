@@ -1289,4 +1289,26 @@ test('explicit continuation refuses legacy records without persisted owner, worl
     assert.match(result, /Schematic continuation failed: remembered operation owner, world, or dimension no longer matches/);
     assert.equal(worldReads, 0, 'unproven persisted identity refuses before world inspection');
 });
+
+test('executor reports its operation owner before work so cancellation can invalidate only that journal generation', async () => {
+    const fixture = executionFixture();
+    let ownedIdentity;
+    const deleted = [];
+    const memory = {
+        beginOperation({ invalidate } = {}) {
+            assert.equal(invalidate, undefined);
+            return ownedIdentity = Object.freeze({ generation: 1 });
+        },
+        isCurrent(identity) { return identity === ownedIdentity; },
+        delete(identity) { deleted.push(identity); return identity === ownedIdentity; },
+        update(identity) { return identity === ownedIdentity; },
+    };
+
+    await executeSchematic(fixture.bot, fixture.schematic, {
+        Vec3Class: fixture.Vec3Class, config: {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+        operationMemory: memory, onOperationStarted: ({ identity }) => { assert.strictEqual(identity, ownedIdentity); },
+        placeCell: ({ cell, position }) => fixture.world.set(pointKey(position), fixture.block(cell.name)),
+    });
+    assert.strictEqual(deleted[0], ownedIdentity, 'execution invalidates its own prior continuation record');
+});
 }
