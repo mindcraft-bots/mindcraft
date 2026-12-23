@@ -12,12 +12,13 @@ export const SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS = 128;
 
 const RECORD_KEYS = ['schemaVersion', 'pack', 'name', 'release', 'format', 'origin', 'orientation', 'mode'];
 const CONTEXT_KEYS = ['owner', 'worldIdentity', 'dimension', 'contentFingerprint'];
-const ALL_RECORD_KEYS = [...RECORD_KEYS, ...CONTEXT_KEYS];
-const VERSION_2_KEYS = [...ALL_RECORD_KEYS, 'baseOrigin', 'elevation', 'operationId', 'phase', 'temporaryBlocks'];
+const GRADING_OPTION_KEYS = ['gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits'];
+const ALL_RECORD_KEYS = [...RECORD_KEYS, ...CONTEXT_KEYS, 'gradingOptions'];
+const VERSION_2_BASE_KEYS = [...RECORD_KEYS, ...CONTEXT_KEYS, 'baseOrigin', 'elevation', 'operationId', 'phase', 'temporaryBlocks'];
 const ORIGIN_KEYS = ['x', 'y', 'z'];
 const TEMPORARY_BLOCK_KEYS = ['position', 'priorState', 'expectedState', 'status'];
 const ORIENTATIONS = new Set(['north', 'east', 'south', 'west']);
-const MODES = new Set(['delicate', 'clearing', 'raise']);
+const MODES = new Set(['delicate', 'clearing', 'raise', 'grading', 'destructive']);
 const TEMPORARY_BLOCK_STATUSES = new Set(['planned', 'placement_pending', 'confirmed_placed', 'removal_pending', 'removed']);
 const OPERATION_PHASES = new Set(['execution', 'cleanup']);
 const runtimeStates = new Map();
@@ -98,6 +99,18 @@ function validateOrigin(value) {
     return Object.freeze(origin);
 }
 
+function validateGradingOptions(value) {
+    const descriptors = ownPlainData(value, GRADING_OPTION_KEYS);
+    const options = {};
+    for (const key of GRADING_OPTION_KEYS) {
+        const number = descriptors[key].value;
+        const minimum = key === 'gradingMaxCut' || key === 'gradingMaxFill' ? 0 : 1;
+        if (!Number.isSafeInteger(number) || number < minimum) throw memoryError('corrupt');
+        options[key] = number;
+    }
+    return Object.freeze(options);
+}
+
 function validateLegacyRecord(value, { requireContinuationContext = false } = {}) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw memoryError('corrupt');
     const prototype = Object.getPrototypeOf(value);
@@ -105,8 +118,10 @@ function validateLegacyRecord(value, { requireContinuationContext = false } = {}
     const allDescriptors = Object.getOwnPropertyDescriptors(value);
     const allKeys = Reflect.ownKeys(allDescriptors);
     const hasContext = CONTEXT_KEYS.some((key) => Object.hasOwn(allDescriptors, key));
+    const hasGradingOptions = Object.hasOwn(allDescriptors, 'gradingOptions');
     if (requireContinuationContext && !hasContext) throw memoryError('corrupt');
-    const expectedKeys = hasContext ? ALL_RECORD_KEYS : RECORD_KEYS;
+    if (['grading', 'destructive'].includes(allDescriptors.mode?.value) && !hasGradingOptions) throw memoryError('corrupt');
+    const expectedKeys = [...RECORD_KEYS, ...(hasContext ? CONTEXT_KEYS : []), ...(hasGradingOptions ? ['gradingOptions'] : [])];
     if (allKeys.length !== expectedKeys.length || allKeys.some((key) => typeof key !== 'string' || !ALL_RECORD_KEYS.includes(key)) ||
         expectedKeys.some((key) => !allDescriptors[key]?.enumerable || !Object.hasOwn(allDescriptors[key], 'value'))) {
         throw memoryError('corrupt');
@@ -116,16 +131,22 @@ function validateLegacyRecord(value, { requireContinuationContext = false } = {}
     if (field('schemaVersion') !== 1) throw memoryError('corrupt');
     const record = validateIdentityFields(descriptors, expectedKeys);
     record.origin = validateOrigin(field('origin'));
+    if (hasGradingOptions) record.gradingOptions = validateGradingOptions(field('gradingOptions'));
     const encoded = JSON.stringify(record);
     if (Buffer.byteLength(encoded, 'utf8') > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
     return Object.freeze(record);
 }
 
 function validateVersion2Record(value) {
-    const descriptors = ownPlainData(value, VERSION_2_KEYS);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw memoryError('corrupt');
+    const hasGradingOptions = Object.hasOwn(value, 'gradingOptions');
+    const expectedKeys = [...VERSION_2_BASE_KEYS, ...(hasGradingOptions ? ['gradingOptions'] : [])];
+    const descriptors = ownPlainData(value, expectedKeys);
     const field = (key) => descriptors[key].value;
     if (field('schemaVersion') !== 2) throw memoryError('corrupt');
-    const record = validateIdentityFields(descriptors, VERSION_2_KEYS);
+    const record = validateIdentityFields(descriptors, expectedKeys);
+    if (['grading', 'destructive'].includes(field('mode')) && !hasGradingOptions) throw memoryError('corrupt');
+    if (hasGradingOptions) record.gradingOptions = validateGradingOptions(field('gradingOptions'));
     const effectiveOrigin = validateOrigin(field('origin'));
     const baseOrigin = validateOrigin(field('baseOrigin'));
     const elevation = field('elevation');
