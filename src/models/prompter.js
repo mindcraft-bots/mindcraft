@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync} from 'fs';
 import { Examples } from '../utils/examples.js';
 import { getCommandDocs, parseCommandBlock, parseLegacyCommand, containsLegacyCommand } from '../agent/commands/index.js';
 import { SkillLibrary } from "../agent/library/skill_library.js";
+import { STRIPPED_COMMAND_DOCS } from '../agent/semantic_router.js';
 import { stringifyTurns } from '../utils/text.js';
 import { getCommand } from '../agent/commands/index.js';
 import settings from '../agent/settings.js';
@@ -135,8 +136,13 @@ export class Prompter {
         if (prompt.includes('$ACTION')) {
             prompt = prompt.replaceAll('$ACTION', this.agent.actions.currentActionLabel);
         }
-        if (prompt.includes('$COMMAND_DOCS'))
-            prompt = prompt.replaceAll('$COMMAND_DOCS', getCommandDocs(this.agent));
+        if (prompt.includes('$COMMAND_DOCS')) {
+            // 语义路由的激进模式：命令文档不再注入系统提示词，直连请求由路由系统执行（见 semantic_router.js）
+            const docs = settings.semantic_routing && settings.semantic_routing_strip_docs
+                ? STRIPPED_COMMAND_DOCS
+                : getCommandDocs(this.agent);
+            prompt = prompt.replaceAll('$COMMAND_DOCS', docs);
+        }
         if (prompt.includes('$CODE_DOCS')) {
             // the task is the prompt of the newAction that started the coding, from the bot or typed by a player
             const newActionPrompt = (msg) => {

@@ -8,6 +8,7 @@ import { watchAggro, isHostile } from './library/mobs.js';
 import { installReflexes } from './reflexes.js';
 import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
+import { SemanticRouter } from './semantic_router.js';
 import { SelfPrompter } from './self_prompter.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
 import { serverProxy, sendOutputToServer } from './mindserver_proxy.js';
@@ -66,6 +67,19 @@ export class Agent {
         }
         this.blocked_actions = settings.blocked_actions;
         blacklistCommands(this.blocked_actions);
+
+        // 语义路由：意图分类 + 本地Embedding技能匹配，直连执行玩家请求（见 semantic_router.js）。
+        // 初始化失败不致命，只是禁用路由，回落到原有对话循环。
+        this.semantic_router = null;
+        if (settings.semantic_routing) {
+            try {
+                this.semantic_router = new SemanticRouter(this);
+                await this.semantic_router.init();
+            } catch (err) {
+                console.warn('Semantic routing disabled, initialization failed:', String(err && err.message ? err.message : err));
+                this.semantic_router = null;
+            }
+        }
 
         console.log(this.name, 'logging into minecraft...');
         this.bot = initBot(this.name);
@@ -289,6 +303,22 @@ export class Agent {
         // Handle other user messages
         await this.history.add(source, message);
         this.history.save();
+
+        // 语义路由：玩家的直连请求先走「意图分类 → Embedding匹配 → 参数提取 → 执行」，
+        // 命中则不进入对话大模型；任何一步未命中都回落到下面的对话循环。
+        if (this.semantic_router && !self_prompt && !from_other_bot) {
+            const routed = await this.semantic_router.route(source, message);
+            if (routed) {
+                // 玩家发起的路由动作与对话路径一致：动作会停掉自我提示循环
+                this.self_prompter.handleUserPromptedCmd(false, isAction(routed.command.commandName));
+                this.routeResponse(source, routed.result);
+                await this.history.add('system',
+                    `Semantic Routing executed ${formatCommand(routed.command)} directly from your last message.` +
+                    (routed.result ? ` Result: ${routed.result}` : ''));
+                this.history.save();
+                return true;
+            }
+        }
 
         if (!self_prompt && this.self_prompter.isActive()) // message is from user during self-prompting
             max_responses = 1; // force only respond to this message, then let self-prompting take over
