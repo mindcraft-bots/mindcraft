@@ -20,6 +20,22 @@ import { resolveSchematicPlacementOptions } from '../../src/agent/library/schema
 import { serverProxy } from '../../src/agent/mindserver_proxy.js';
 import settings, { setSettings } from '../../src/agent/settings.js';
 import { useVersion } from '../../src/utils/mcdata.js';
+import './destructive.spec.mjs';
+import './modes.spec.mjs';
+import './operation-memory.spec.mjs';
+import './placement-options.spec.mjs';
+import './planner.spec.mjs';
+import './recovery.spec.mjs';
+import './shopping-list.spec.mjs';
+import './site-clear-consent.spec.mjs';
+import './site-evaluators.spec.mjs';
+import './site-feature-grammar.spec.mjs';
+import './site-feature-options.spec.mjs';
+import './site-finder.spec.mjs';
+import './site-memory.spec.mjs';
+import './symmetry.spec.mjs';
+import './terrain-grading.spec.mjs';
+import './transforms.spec.mjs';
 
 const concat = (...parts) => Buffer.concat(parts);
 const byte = (value) => Buffer.from([value & 0xff]);
@@ -66,7 +82,7 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
         name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
         diggable: name !== 'air' && name !== 'water',
-        boundingBox: name === 'air' || name === 'water' ? 'empty' : 'block', tags: [],
+        boundingBox: name === 'air' || name === 'water' ? 'empty' : 'block', hardness: name === 'air' ? 0 : 1, tags: [],
         ...(name === 'stone' ? { material: 'mineable/pickaxe' } : {}),
     }]));
     const runtimeBlock = (name, position) => ({ ...definitions[name], stateId: definitions[name].stateId,
@@ -234,16 +250,16 @@ test('shared registry exposes the read-only finder alongside the schematic core 
     assert.equal(metadata.action, true);
 });
 
-test('build and finder metadata share canonical elevation aliases, selection, coordinates, and orientation', () => {
+test('build and finder metadata register elevation and incoming finder/builder parameters', () => {
     const build = getCommand('buildSchematic');
     const finder = getCommand('findSchematicSite');
     assert.ok(['pack', 'name', 'prefix', 'search', 'x', 'y', 'z', 'orientation', 'elevation', 'lift']
         .every((key) => Object.hasOwn(build.params, key)));
-    assert.deepEqual(Object.keys(build.params), Object.keys(finder.params));
-    assert.ok(['option', 'options', 'maxTier', 'gradingMaxCut', 'clearSite']
-        .every((key) => !Object.hasOwn(build.params, key)));
-    assert.match(build.params.radius.description, /default 12 with search enabled, otherwise 4/);
-    assert.match(build.params.search.description, /signed surface snapping/);
+    assert.ok(['mode', 'option', 'gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits']
+        .every((key) => Object.hasOwn(build.params, key)));
+    assert.ok(['options', 'maxTier', 'minSpacing', 'gradingMaxCut', 'elevation', 'lift']
+        .every((key) => Object.hasOwn(finder.params, key)));
+    assert.match(build.params.radius.description, /candidate search radius/);
     const parsed = parseSchematicRequest('Andy, build #04 from pack1 clearing facing west search=true at -2 64 8', { botName: 'Andy' });
     assert.deepEqual(parsed, {
         kind: 'request', commandName: '!buildSchematic',
@@ -266,15 +282,13 @@ test('parser-dispatched build and finder share effective elevation while finder 
     const findCommand = buildCommand(findRequest.commandName, findRequest.params);
     assert.equal(findCommand.error, undefined);
     const preview = await executeCommand(f.agent, findCommand);
-    assert.match(preview, /effective origin 0,66,0/);
-    assert.match(preview, /ground anchor required at 0,63,0/i);
-    assert.match(preview, /stone x2/);
-    assert.match(preview, /read-only preview/i);
+    assert.match(preview, /Option 1: 0, 66, 0/);
+    assert.match(preview, /Choose a current site/);
     assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
     assert.deepEqual([...f.world], [...initialWorld], 'finder does not edit world blocks');
     assert.deepEqual(inventoryItems, [{ type: 1, count: 4 }], 'finder only observes, never reserves or consumes inventory');
     assert.ok(f.observations().blockReads > 0);
-    assert.ok(f.observations().inventoryReads > 0, 'survival feasibility reads a fresh inventory snapshot');
+    assert.equal(f.observations().inventoryReads, 0, 'read-only discovery does not inspect or reserve build inventory');
     await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' },
         'finder does not create an operation journal');
 
@@ -332,32 +346,30 @@ test('build freshly revalidates world and inventory after a resource-only finder
     await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
 });
 
-test('finder trusts live bot capability observations, not request-supplied capability options', async (t) => {
-    const f = await productionBuildFixture(t);
-    f.bot.entity.isFlying = true;
-    const request = parseSchematicRequest('Andy, where can you build pack/house at height 2 at 0 64 0', { botName: 'Andy' });
+test('finder without elevation returns a read-only selectable site', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]));
+    const request = parseSchematicRequest('Andy, where can you build pack/house at 0 64 0', { botName: 'Andy' });
     const result = await executeCommand(f.agent, buildCommand(request.commandName, request.params));
-    assert.match(result, /effective origin 0,66,0/);
-    assert.match(result, /mid_air/i);
-    assert.match(result, /no ground anchor or temporary pillar is required/i);
+    assert.match(result, /Option 1: 0, 64, 0/);
+    assert.match(result, /Choose a current site/);
     assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
-    assert.ok(f.observations().blockReads > 0, 'the finder still validates the actual schematic footprint');
     await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
 });
 
-test('finder normalizes capability metadata for every advertised placement policy', async (t) => {
-    for (const mode of ['delicate', 'clearing', 'raise']) {
-        await t.test(mode, async (subtest) => {
-            const f = await productionBuildFixture(subtest, new Map([['0,63,0', 'stone']]));
-            const result = await executeCommand(f.agent, buildCommand('!findSchematicSite', {
-                pack: 'pack', name: 'house', mode, x: 0, y: 64, z: 0,
-            }));
-            assert.match(result, /Schematic site found/);
-            assert.match(result, /grounded_survival/);
-            assert.match(result, /read-only preview/i);
+test('finder accepts bounded policy tiers without granting runtime capabilities or editing', async (t) => {
+    for (const maxTier of ['delicate', 'clearing', 'raise', 'grading', 'destructive']) {
+        await t.test(maxTier, async (subtest) => {
+            const f = await productionBuildFixture(subtest);
+            const request = buildCommand('!findSchematicSite', { pack: 'pack', name: 'house', maxTier,
+                radius: 0, x: 0, y: 64, z: 0 });
+            assert.equal(request.error, undefined);
+            const result = await executeCommand(f.agent, request);
+            assert.match(result, /Schematic sites for pack\/house/);
             assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+            await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
         });
     }
+    assert.match(buildCommand('findSchematicSite', { pack: 'pack', name: 'house', allowMidAir: true }).error, /no param 'allowMidAir'/);
 });
 
 test('production clearing and raise builds apply vertical elevation exactly once', async (t) => {
@@ -403,8 +415,8 @@ test('production dispatch relocates delicate builds without digging and preserve
     assert.equal(f.counts().placements, 1, 'search-disabled request does not relocate to the successful nearby site');
 });
 
-test('production commands reject all-air schematics before candidate acceptance for every policy', async (t) => {
-    for (const mode of ['delicate', 'clearing', 'raise']) {
+test('production placement policies reject all-air schematics before candidate acceptance', async (t) => {
+    for (const mode of ['delicate', 'raise']) {
         const f = await productionBuildFixture(t, new Map(), { schematicState: 'air' });
         const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
             mode, x: 0, y: 64, z: 0, search: true, radius: 1, strategy: 'all' }));
@@ -546,31 +558,27 @@ test('schematic search radius resolves explicit, configured, and conditional fal
         (error) => error.code === 'SCHEMATIC_INVALID_CONFIG' && error.field === 'radius');
 });
 
-test('named validation rejects unknown options and unsupported grading/destructive policies', () => {
+test('named validation rejects unknown options and invalid parser policies', () => {
     for (const params of [
-        { pack: 'p', name: 'n', option: 1 },
         { pack: 'p', name: 'n', options: 2 },
         { pack: 'p', name: 'n', maxTier: 'clearing' },
-        { pack: 'p', name: 'n', gradingMaxCut: 1 },
         { pack: 'p', name: 'n', destructive: true },
     ]) assert.match(buildCommand('buildSchematic', params).error, /no param/);
-    for (const mode of ['grading', 'destructive', 'finder']) {
+    for (const mode of ['invalid', 'finder']) {
         const request = parseSchematicRequest(`Andy, build pack1/hall mode=${mode}`, { botName: 'Andy' });
         assert.equal(request.kind, 'error', mode);
     }
 });
 
-test('unsupported direct build policy is rejected before catalog or block access', async () => {
+test('invalid direct build policy is rejected before catalog or block access', async () => {
     let reads = 0;
     const bot = { get version() { reads++; throw new Error('world access occurred'); },
         get entity() { reads++; throw new Error('world access occurred'); },
         output: '',
     };
     const agent = { bot, actions: { async runAction(_label, fn) { await fn(); return { message: bot.output }; } } };
-    for (const mode of ['grading', 'destructive']) {
-        const result = await getCommand('buildSchematic').perform(agent, 'p', 'n', undefined, undefined, mode);
-        assert.match(result, /Schematic build failed:.*delicate, raise, or clearing/);
-    }
+    const result = await getCommand('buildSchematic').perform(agent, 'p', 'n', undefined, undefined, 'invalid');
+    assert.match(result, /Schematic build failed:.*delicate, clearing, raise, grading, or destructive/);
     assert.equal(reads, 0);
 });
 
@@ -918,10 +926,16 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         for (const message of [
             'Andy, build pack1/hall option 2',
             'Andy, build pack1/hall tier=raise',
-            'Andy, build pack1/hall grading',
-            '!buildSchematic pack1 hall mode=destructive',
-            'Andy, build pack1/hall demolish and rebuild',
         ]) assert.equal(parse(message).kind, 'error', message);
+        assert.deepEqual(parse('Andy, build pack1/hall grading'), {
+            kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall', mode: 'grading' },
+        });
+        assert.deepEqual(parse('!buildSchematic pack1 hall mode=destructive'), {
+            kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall', mode: 'destructive' },
+        });
+        assert.deepEqual(parse('Andy, build pack1/hall demolish and rebuild'), {
+            kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall', mode: 'destructive' },
+        });
     });
 
     test('local addressed build ingress dispatches normalized requests and rejects before world work', async (t) => {
@@ -941,16 +955,15 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         assert.equal(dispatches.length, 1);
         assert.deepEqual(dispatches[0][1].params, { pack: 'pack1', name: 'hall', orientation: 'east' });
 
-        for (const message of [
-            'Andy, build pack1/hall option=2',
-            'Andy, build pack1/hall grading',
-        ]) assert.equal(await agent.handleMessage('player', message), false, message);
-        assert.equal(dispatches.length, 1);
-        assert.equal(responses.length, 2);
+        assert.equal(await agent.handleMessage('player', 'Andy, build pack1/hall option=2'), false);
+        assert.equal(await agent.handleMessage('player', 'Andy, build pack1/hall grading'), true);
+        assert.equal(dispatches.length, 2);
+        assert.deepEqual(dispatches[1][1].params, { pack: 'pack1', name: 'hall', mode: 'grading' });
+        assert.equal(responses.length, 1);
         assert.ok(responses.every(([, text]) => /Schematic request refused/.test(text)));
 
         assert.equal(await agent.handleMessage('player', 'Alex, build pack1/hall'), false);
-        assert.equal(dispatches.length, 1, 'another bot address is not handled locally');
+        assert.equal(dispatches.length, 2, 'another bot address is not handled locally');
     });
 
     test('shared chat ingress preserves public and whisper context for the same speaker', async (t) => {
@@ -1561,4 +1574,145 @@ test('schematic suite inventory and npm runners contain only current destination
                 `${scriptName} must not reference removed tests/schematic/${suite}`);
         }
     }
+});
+
+
+const parseFeatureIngress = (message, options = { botName: 'Andy', knownBotNames: ['Alex'] }) => parseSchematicRequest(message, options);
+
+test('migrated ingress: addressed and bang build ingress normalize to the shared named command', () => {
+    const addressed = parseFeatureIngress('Andy, build pack1/hall clearing facing east search=true at 1 64 -2');
+    const bang = parseFeatureIngress('!buildSchematic pack1 hall mode=clearing orientation=east search=true x=1 y=64 z=-2');
+    const expected = {
+        kind: 'request', commandName: '!buildSchematic',
+        params: { pack: 'pack1', name: 'hall', mode: 'clearing', orientation: 'east', search: true, x: 1, y: 64, z: -2 },
+    };
+    assert.deepEqual(addressed, expected);
+    assert.deepEqual(bang, expected);
+    assert.deepEqual(buildCommand(addressed.commandName, addressed.params).params, expected.params);
+});
+
+test('migrated ingress: documented continuation bang command is recognized case-insensitively', () => {
+    for (const message of ['!continueSchematic', '!continueschematic', '!CONTINUESCHEMATIC']) {
+        assert.deepEqual(parseFeatureIngress(message), { kind: 'request', commandName: '!continueSchematic', params: {} }, message);
+    }
+});
+
+test('migrated ingress: prefix selection, coordinates, and cardinal orientation are supported without option selection', () => {
+    assert.deepEqual(parseFeatureIngress('Andy, build #02 from pack1 rotated south at x=-4 y=70 z=9'), {
+        kind: 'request', commandName: '!buildSchematic',
+        params: { pack: 'pack1', prefix: '02', orientation: 'south', x: -4, y: 70, z: 9 },
+    });
+    assert.equal(parseFeatureIngress('Andy, build pack1/hall option=1').kind, 'error');
+    assert.equal(parseFeatureIngress('!buildSchematic pack1 hall maxTier=raise').kind, 'error');
+    for (const coordinates of [
+        'at x=1 y=2', 'at x=1 y=2 z=NaN', 'at x=1 y=2 z=3=4',
+        'at y=2 x=1 z=3', 'at x=1 2 z=3', 'x=1 at x=1 y=2 z=3',
+    ]) assert.equal(parseFeatureIngress(`Andy, build pack1/hall ${coordinates}`).kind, 'error', coordinates);
+});
+
+test('migrated ingress: finder, grading, destructive intent, and remembered options normalize to registered actions', () => {
+    assert.deepEqual(parseFeatureIngress('Andy, find 3 spots for 04 of pack1'), {
+        kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', prefix: '04', options: 3 },
+    });
+    assert.deepEqual(parseFeatureIngress('!findSchematicSite pack1 hall east options=3 maxTier=destructive'), {
+        kind: 'request', commandName: '!findSchematicSite',
+        params: { pack: 'pack1', name: 'hall', orientation: 'east', options: 3, maxTier: 'destructive' },
+    });
+    assert.deepEqual(parseFeatureIngress('Andy, build pack1/hall grade the slope gradingMaxCut=1'), {
+        kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall', mode: 'grading', gradingMaxCut: 1 },
+    });
+    assert.deepEqual(parseFeatureIngress('Andy, build pack1/hall demolish and rebuild'), {
+        kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall', mode: 'destructive' },
+    });
+    for (const text of ['Andy, build option 2', 'Andy, use spot 2', 'Andy, go with #2', '!buildSchematic option=2']) {
+        assert.deepEqual(parseFeatureIngress(text), { kind: 'request', commandName: '!buildSchematic', params: { option: 2 } }, text);
+    }
+});
+
+test('migrated ingress: unknown, conflicting, trailing, malformed and casually mentioned requests fail closed or are ignored', () => {
+    for (const message of [
+        'Andy, where can you build pack1/hall and remove anything dangerous',
+        '!findSchematicSite pack1 hall options=2 options=3',
+        'Andy, build pack1/hall grading raise',
+        'Andy, build option 2 at 1 2 3',
+        'Andy, find 6 spots for 04 of pack1',
+        'Andy, build a small house',
+    ]) assert.equal(parseFeatureIngress(message).kind, 'error', message);
+    assert.equal(parseFeatureIngress('find a place for pack1/hall').kind, 'no-match');
+});
+
+test('migrated ingress: local addressed ingress dispatches normalized requests and rejects malformed requests before world work', async (t) => {
+    const previousAgents = serverProxy.agents;
+    serverProxy.agents = [{ name: 'Alex', in_game: true }];
+    t.after(() => { serverProxy.agents = previousAgents; });
+    const dispatches = [];
+    const responses = [];
+    const agent = Object.create(Agent.prototype, Object.getOwnPropertyDescriptors({
+        name: 'Andy', shut_up: false,
+        routeResponse: (...args) => responses.push(args),
+        runUserCommand: (...args) => dispatches.push(args),
+        get bot() { assert.fail('rejected requests must not access world state'); return undefined; },
+    }));
+
+    assert.equal(await agent.handleMessage('player', 'Andy, build pack1/hall east'), true);
+    assert.equal(dispatches.length, 1);
+    assert.deepEqual(dispatches[0][1].params, { pack: 'pack1', name: 'hall', orientation: 'east' });
+
+    for (const message of [
+        'Andy, find a spot for pack1/hall',
+        'Andy, build option 2',
+        'Andy, build pack1/hall grading',
+        '!findSchematicSite pack1 hall',
+    ]) assert.equal(await agent.handleMessage('player', message), true, message);
+    assert.equal(dispatches.length, 5);
+    for (const message of ['Andy, find pack1/hall and remove anything dangerous', '!findSchematicSite pack1 hall options=2 options=3']) {
+        assert.equal(await agent.handleMessage('player', message), false, message);
+    }
+    assert.equal(responses.length, 2);
+    assert.ok(responses.every(([, text]) => /Schematic request refused/.test(text)));
+
+    assert.equal(await agent.handleMessage('player', 'Alex, build pack1/hall'), false);
+    assert.equal(dispatches.length, 5, 'another bot address is not handled locally');
+});
+
+test('migrated ingress: model command blocks remain on the existing named-parameter validation path', () => {
+    const parsed = parseCommandBlock('```command\n{"name":"buildSchematic","params":{"pack":"pack1","name":"hall","orientation":"west","search":true}}\n```');
+    assert.equal(parsed.commandName, '!buildSchematic');
+    assert.equal(parsed.error, undefined);
+    assert.deepEqual(parsed.params, { pack: 'pack1', name: 'hall', orientation: 'west', search: true });
+    assert.match(buildCommand(parsed.commandName, { ...parsed.params, maxTier: 'destructive' }).error, /no param/);
+});
+
+test('production destructive command requires fresh owner-scoped consent before editing', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,64,0', 'dirt'], ['0,63,0', 'stone'], ['5,63,5', 'stone']]), {
+        allowTemporaryRemoval: true, botPosition: { x: 5.5, y: 64, z: 5.5 },
+    });
+    const request = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'destructive', x: 0, y: 64, z: 0 });
+    assert.equal(request.error, undefined);
+    const denied = await executeCommand(f.agent, request);
+    assert.match(denied, /approval was declined/);
+    assert.equal(f.world.get('0,64,0'), 'dirt');
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+
+    let approvals = 0;
+    f.agent.requestSchematicConsent = ({ isCurrent, message }) => {
+        approvals++;
+        assert.equal(isCurrent(), true);
+        assert.match(message, /demolish 1 occupied blocks.*Approve this build only/);
+        return true;
+    };
+    const approved = await executeCommand(f.agent, request);
+    assert.match(approved, /completed/);
+    assert.equal(approvals, 1);
+    assert.equal(f.world.get('0,64,0'), 'stone');
+    assert.deepEqual(f.counts(), { placements: 1, digs: 1 });
+});
+
+test('registry validates incoming finder bounds and grading/destructive build policies', () => {
+    assert.equal(buildCommand('findSchematicSite', { pack: 'p', name: 'n', options: 5,
+        maxTier: 'destructive', minSpacing: 32, elevation: 128 }).error, undefined);
+    assert.match(buildCommand('findSchematicSite', { pack: 'p', name: 'n', options: 6 }).error, /must be in/);
+    assert.match(buildCommand('findSchematicSite', { pack: 'p', name: 'n', minSpacing: 1 }).error, /must be in/);
+    assert.equal(buildCommand('buildSchematic', { pack: 'p', name: 'n', mode: 'grading', gradingMaxCut: 1 }).error, undefined);
+    assert.equal(buildCommand('buildSchematic', { pack: 'p', name: 'n', mode: 'destructive' }).error, undefined);
 });

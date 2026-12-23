@@ -893,22 +893,22 @@ const SEARCH_SETTING_KEYS = [
     'schematic_search_bisect_depth',
 ];
 
-const CORE_SETTING_KEYS = ['schematics_dir', 'schematic_placement_mode', ...SEARCH_SETTING_KEYS];
+const FEATURE_SETTING_KEYS = ['schematic_continuation_policy', 'schematic_search_options', 'schematic_search_max_tier',
+    'schematic_search_min_spacing', 'schematic_grading_max_cut', 'schematic_grading_max_fill',
+    'schematic_grading_max_reads', 'schematic_grading_max_edits'];
+const CORE_SETTING_KEYS = ['schematics_dir', 'schematic_placement_mode', ...SEARCH_SETTING_KEYS, ...FEATURE_SETTING_KEYS];
 
-test('core settings remain inert and the resolver uses the three-policy defaults', () => {
+test('schematic settings remain inert and the resolver uses the complete feature defaults', () => {
     assert.ok(CORE_SETTING_KEYS.every((key) => !Object.hasOwn(settings, key)));
     assert.deepEqual(resolveSchematicPlacementOptions(), {
         ...DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS,
         modeSource: 'default',
-        sources: {
-            mode: 'default', radius: 'default', threshold: 'default', strategy: 'default',
-            step: 'default', selection: 'default', bisectDepth: 'default',
-        },
+        sources: Object.fromEntries(Object.keys(DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS).map((key) => [key, 'default'])),
         allowsReviewedVegetationClearing: false,
     });
 });
 
-test('settings.js documents only the core content root, policy, and six search settings', async () => {
+test('settings.js documents the content root and complete schematic feature settings', async () => {
     const source = await readFile(new URL('../../settings.js', import.meta.url), 'utf8');
     const options = {
         schematic_placement_mode: 'mode',
@@ -918,6 +918,14 @@ test('settings.js documents only the core content root, policy, and six search s
         schematic_search_step: 'step',
         schematic_search_policy: 'selection',
         schematic_search_bisect_depth: 'bisectDepth',
+        schematic_continuation_policy: 'continuationPolicy',
+        schematic_search_options: 'options',
+        schematic_search_max_tier: 'maxTier',
+        schematic_search_min_spacing: 'minSpacing',
+        schematic_grading_max_cut: 'gradingMaxCut',
+        schematic_grading_max_fill: 'gradingMaxFill',
+        schematic_grading_max_reads: 'gradingMaxReads',
+        schematic_grading_max_edits: 'gradingMaxEdits',
     };
     assert.match(source, /^\s*\/\/ "schematics_dir": "schematics\/packs", \/\//m);
     for (const [setting, option] of Object.entries(options)) {
@@ -944,11 +952,13 @@ test('the six search settings resolve independently and record their source', ()
     const result = resolveSchematicPlacementOptions({}, configured);
     assert.deepEqual(Object.fromEntries(Object.keys(DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS)
         .map((key) => [key, result[key]])), {
-        mode: 'clearing', radius: 6, threshold: 21, strategy: 'bisect',
-        step: 5, selection: 'exhaustive', bisectDepth: 3,
+        ...DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS,
+        mode: 'clearing', radius: 6, threshold: 21, strategy: 'bisect', step: 5,
+        selection: 'exhaustive', bisectDepth: 3,
     });
     assert.equal(result.modeSource, 'settings');
-    assert.ok(Object.values(result.sources).every((source) => source === 'settings'));
+    assert.ok(['mode', 'radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth']
+        .every((key) => result.sources[key] === 'settings'));
     assert.equal(result.allowsReviewedVegetationClearing, true);
 });
 
@@ -964,11 +974,13 @@ test('named arguments override settings and defaults without losing zero radius'
     });
     assert.deepEqual(Object.fromEntries(Object.keys(DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS)
         .map((key) => [key, result[key]])), {
-        mode: 'raise', radius: 0, threshold: 2, strategy: 'all',
-        step: 1, selection: 'first_valid', bisectDepth: 0,
+        ...DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS,
+        mode: 'raise', radius: 0, threshold: 2, strategy: 'all', step: 1,
+        selection: 'first_valid', bisectDepth: 0,
     });
     assert.equal(result.modeSource, 'argument');
-    assert.ok(Object.values(result.sources).every((source) => source === 'argument'));
+    assert.ok(['mode', 'radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth']
+        .every((key) => result.sources[key] === 'argument'));
     assert.equal(result.allowsReviewedVegetationClearing, false);
     assert.equal(resolveSchematicPlacementOptions({ radius: null }, { schematic_search_radius: 8 }).radius, 8);
 });
@@ -992,12 +1004,12 @@ test('elevation and lift resolve to one bounded canonical integer', () => {
 });
 
 test('every policy is distinct and only clearing enables reviewed vegetation clearing', () => {
-    for (const mode of ['delicate', 'raise', 'clearing']) {
+    for (const mode of ['delicate', 'raise', 'clearing', 'grading', 'destructive']) {
         const result = resolveSchematicPlacementOptions({ mode }, {});
         assert.equal(result.mode, mode);
         assert.equal(result.allowsReviewedVegetationClearing, mode === 'clearing');
     }
-    for (const mode of ['unknown', 'balanced', 'grading', 'destructive']) {
+    for (const mode of ['unknown', 'balanced']) {
         assert.throws(() => resolveSchematicPlacementOptions({ mode }, {}),
             { code: 'SCHEMATIC_INVALID_OPTION', field: 'mode' });
         assert.throws(() => resolveSchematicPlacementOptions({}, { schematic_placement_mode: mode }),
@@ -1033,17 +1045,14 @@ test('all search bounds and enum values are validated for settings and arguments
 
 test('excluded and unknown command parameters are rejected rather than ignored', () => {
     for (const key of [
-        'options', 'maxTier', 'minSpacing', 'gradingMaxCut', 'gradingMaxFill',
-        'gradingMaxReads', 'gradingMaxEdits', 'continuationPolicy', 'siteFinder',
+        'siteFinder', 'unknownOption',
     ]) assert.throws(() => resolveSchematicPlacementOptions({ [key]: 1 }, {}),
         (error) => error.code === 'SCHEMATIC_INVALID_OPTION' && error.field === key);
 });
 
 test('excluded and unknown schematic settings are rejected rather than ignored', () => {
     for (const key of [
-        'schematic_search_options', 'schematic_search_max_tier', 'schematic_search_min_spacing',
-        'schematic_grading_max_cut', 'schematic_grading_max_fill', 'schematic_grading_max_reads',
-        'schematic_grading_max_edits', 'schematic_continuation_policy', 'schematic_balanced_radius',
+        'schematic_balanced_radius', 'schematic_unknown_setting',
     ]) assert.throws(() => resolveSchematicPlacementOptions({}, { [key]: 1 }),
         (error) => error.code === 'SCHEMATIC_INVALID_CONFIG' && error.field === key);
 });
