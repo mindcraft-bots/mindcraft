@@ -1169,6 +1169,10 @@ async function prepareSchematicBuild(agent, pack, name, format, { placementOptio
     if (!pack || Boolean(name) === Boolean(prefix)) throw new Error('A schematic build requires an exact pack and exactly one of name or numeric prefix.');
     const resolvedPlacement = resolveSchematicPlacementOptions(placementOptions, settings, { search: search === true });
     assertSchematicExecutableMode(resolvedPlacement.mode);
+    // Terrain execution needs tool validation and destructive consent wiring not yet supplied by this action.
+    if (!['delicate', 'raise', 'clearing'].includes(resolvedPlacement.mode)) {
+        throw new RangeError('Schematic build policy must be delicate, raise, or clearing until terrain command integration is available');
+    }
     const bot = agent.bot;
     const version = bot.version;
     const origin = resolveTargetOrigin(bot, coordinates);
