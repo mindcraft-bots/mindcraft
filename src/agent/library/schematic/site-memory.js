@@ -172,11 +172,13 @@ export function createSchematicSiteMemory({ now = Date.now } = {}) {
     let generation = 0;
     let pending = null;
     let current = null;
+    let activeSelection = null;
 
     const clear = (reason = 'invalidated') => {
         generation++;
         pending = null;
         current = null;
+        activeSelection = null;
         return reason;
     };
 
@@ -254,19 +256,52 @@ export function createSchematicSiteMemory({ now = Date.now } = {}) {
             return selectionState(index, identity, options).publicCandidate;
         },
 
-        /** Validate and consume an option, returning its private revalidation guard once. */
-        consumeOption(index, identity, options) {
+        /** Reserve a validated option without consuming it while asynchronous preparation runs. */
+        selectOption(index, identity, options = {}) {
             const selected = selectionState(index, identity, options, true);
-            const recordIdentity = current.identity;
+            const record = current;
             const guard = Object.freeze({
-                sourceIdentity: recordIdentity.sourceIdentity,
-                attemptIdentity: recordIdentity.attemptIdentity ?? selected.attemptIdentity,
-                sessionGeneration: recordIdentity.sessionGeneration,
-                worldKey: recordIdentity.worldKey,
+                sourceIdentity: record.identity.sourceIdentity,
+                attemptIdentity: record.identity.attemptIdentity ?? selected.attemptIdentity,
+                sessionGeneration: record.identity.sessionGeneration,
+                worldKey: record.identity.worldKey,
                 snapshots: selected.snapshot,
             });
-            clear('option-consumed');
-            return Object.freeze({ candidate: selected.publicCandidate, guard });
+            const token = Object.freeze({});
+            activeSelection = { token, generation, record, index, identity, options, selected, guard, consumed: false };
+            return Object.freeze({ candidate: selected.publicCandidate, guard, token });
+        },
+
+        /** Consume only the exact still-current reservation after preparation completes. */
+        consumeSelection(selection) {
+            const active = activeSelection;
+            if (!active || selection?.token !== active.token || active.generation !== generation ||
+                active.consumed || current !== active.record) {
+                throw memoryError('SCHEMATIC_SITE_MEMORY_STALE', 'Remembered site selection was cancelled or replaced; find sites again.');
+            }
+            const selected = selectionState(active.index, active.identity, active.options, true);
+            if (selected !== active.selected) {
+                clear('selection-replaced');
+                throw memoryError('SCHEMATIC_SITE_MEMORY_STALE', 'Remembered site selection was replaced; find sites again.');
+            }
+            active.consumed = true;
+            current = null;
+            return Object.freeze({ candidate: selected.publicCandidate, guard: active.guard });
+        },
+
+        /** Keep the consumed selection's private cancellation token live through execution. */
+        isSelectionCurrent(selection) {
+            const active = activeSelection;
+            return Boolean(active && selection?.token === active.token && active.generation === generation &&
+                (active.consumed || current === active.record));
+        },
+
+        /** Validate and consume an option, returning its private revalidation guard once. */
+        consumeOption(index, identity, options) {
+            const selection = this.selectOption(index, identity, options);
+            const consumed = this.consumeSelection(selection);
+            activeSelection = null;
+            return consumed;
         },
 
         /** Invalidate on explicit stop, cancellation, replacement build, source/world changes, or session loss. */
@@ -281,7 +316,7 @@ export function createSchematicSiteMemory({ now = Date.now } = {}) {
 
         /** Invalidate an active list or scan when any bound identity component changes. */
         invalidateIfIdentityChanged(identity) {
-            const active = current ?? pending;
+            const active = current ?? pending ?? activeSelection?.record;
             if (!active || sameIdentity(active.identity, identity)) return false;
             clear('identity-changed');
             return true;
