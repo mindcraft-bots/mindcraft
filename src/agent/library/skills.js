@@ -2167,6 +2167,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
     reserveBlocks(bot, [...drop_names, ...blocktypes]);
     const gained = () => isLiquid ? collected : have() - have_before;
     let lost = 0; // mined, but the drop never reached the inventory
+    let blocked_by_protection = false; // server reverted break (likely spawn protection or permissions)
 
     const movements = new pf.Movements(bot);
     movements.dontMineUnderFallingBlock = false;
@@ -2562,6 +2563,14 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             cmark('collect');
             if (success && isLiquid)
                 collected++;
+            else if (success && !isLiquid && !bot.interrupt_code &&
+                bot.blockAt(block.position)?.name === block.name &&
+                have() === had && pending.length === lay) {
+                log(bot, `Could not break ${block.name} at (${block.position.x}, ${block.position.y}, ${block.position.z}) — the server reverted or blocked the break (likely spawn protection or permissions).`);
+                noteFailure(block.position);
+                blocked_by_protection = true;
+                break;
+            }
             else if (!(success && settle())) { // a block that settled is counted by gained()
                 failures++;
                 if (!bot.interrupt_code) noteFailure(block.position); // (main agent) cut short by a mode or a stop is not the block failing: two such and the block was left standing for three minutes, the bot beside it saying there was none
@@ -2605,7 +2614,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         if (bot.interrupt_code)
             break;  
     }
-    if (!bot.interrupt_code && lying() > 0) await fetchLying(); // (y2c) the loop ended on its failures
+    if (!bot.interrupt_code && !blocked_by_protection && lying() > 0) await fetchLying(); // (y2c) the loop ended on its failures
     // getting to a block can mean mining others on the way. pick up what those dropped,
     // and say what actually ended up in the inventory
     if (!bot.interrupt_code && bot.nearestEntity(entity => entity.name === 'item' && bot.entity.position.distanceTo(entity.position) < 8)) {
@@ -2627,6 +2636,8 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         console.log(`[cprof] ${bot.username} ${blockType} got=${collected} total=${Date.now() - cprof_start}ms ${JSON.stringify(cprof)}`);
         bot._cprof = null;
     }
+    if (blocked_by_protection && collected === 0)
+        return false;
     log(bot, `Collected ${collected} ${blockType}.` + (lost > 0 ? ` Mined ${lost} more but lost what they dropped.` : '') +
         (gained_items.length > 0 ? ` Gained ${gained_items.join(', ')}.` : ''));
     return collected > 0;
@@ -2755,9 +2766,16 @@ export async function breakBlockAt(bot, x, y, z) {
                 return false;
             }
         }
+        const blockName = block.name;
+        const blockPos = block.position;
         await bot.collectBlock.landFirst();
         await bot.dig(block, true);
-        log(bot, `Broke ${block.name} at x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)}.`);
+        const afterBlock = bot.blockAt(blockPos);
+        if (afterBlock && afterBlock.name === blockName) {
+            log(bot, `Could not break ${blockName} at (${Math.floor(x)}, ${Math.floor(y)}, ${Math.floor(z)}) — the server reverted or blocked the break (likely spawn protection or permissions).`);
+            return false;
+        }
+        log(bot, `Broke ${blockName} at x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)}.`);
     }
     else {
         log(bot, `Skipping block at x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)} because it is ${block.name}.`);
