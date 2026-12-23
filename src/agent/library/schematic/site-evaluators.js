@@ -66,7 +66,7 @@ export async function planDestructiveSchematicSite(bot, schematic, { Vec3Class, 
 export async function evaluateSchematicSite(bot, schematic, options = {}) {
     const policy = options.policy ?? options.mode;
     if (!EVALUATORS.includes(policy)) throw new RangeError(`unsupported schematic evaluation policy: ${policy}`);
-    assertSchematicHasOccupiedCells(schematic);
+    if (policy !== 'clearing') assertSchematicHasOccupiedCells(schematic);
     const maxWorldReads = Math.min(options.maxWorldReads ?? 250_000, policy === 'raise' ? 100_000 : 250_000);
     const scanContext = options.scanContext ?? createSchematicScanContext(bot, {
         attemptIdentity: options.attemptIdentity ?? null,
