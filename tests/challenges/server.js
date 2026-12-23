@@ -88,8 +88,10 @@ try {
         console.log(await stopServer(server) ? `Stopped "${server.name}".` : `"${server.name}" was not running.`);
     }
     else if (command === 'forget') {
-        named(argv.name);
-        changeLocalConfig(local => { delete local.servers[argv.name]; });
+        if (!serverNames().includes(argv.name)) {
+            throw new Error(`This machine has no server named "${argv.name}". It has: ${serverNames().join(', ') || 'none'}. ${SETUP_HINT}`);
+        }
+        changeLocalConfig(local => { if (local.servers) delete local.servers[argv.name]; });
         console.log(`"${argv.name}" is no longer a server of this machine. Its folder is untouched.`);
     }
     else if (command === 'list') {
