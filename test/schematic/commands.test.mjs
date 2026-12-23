@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
+import minecraftData from 'minecraft-data';
 import { buildCommand, executeCommand, getCommand, getCommandSpec } from '../../src/agent/commands/index.js';
 import { assertExactSchematicInterpretation, discoverCommandSchematics, readSchematicFile } from '../../src/agent/commands/actions.js';
 import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
@@ -22,6 +23,13 @@ const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buff
 
 function minimalSponge(state = 'stone') {
     return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
+        tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
+        tag(3, 'PaletteMax', int(1)), compound('Palette', [tag(3, `minecraft:${state}`, int(0))]),
+        byteArray('BlockData', [0])]);
+}
+
+function activeRegistrySponge(registry, state) {
+    return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(registry.version.dataVersion)),
         tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
         tag(3, 'PaletteMax', int(1)), compound('Palette', [tag(3, `minecraft:${state}`, int(0))]),
         byteArray('BlockData', [0])]);
@@ -183,6 +191,68 @@ test('named build command hands resolved placement metadata to the executor exac
         assert.ok(preparationCalls > 0, `${race} must exercise equip/look preparation`);
         assert.equal(placements, 1, `${race} changed after equip must be rejected before placement`);
     }
+});
+
+test('preview and build action handlers resolve minecraft-data block metadata without schematicStates', async (t) => {
+    const previousDirectory = process.env.SCHEMATICS_DIR;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-action-active-registry-'));
+    process.env.SCHEMATICS_DIR = root;
+    t.after(async () => {
+        if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+        else process.env.SCHEMATICS_DIR = previousDirectory;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const registry = minecraftData('1.21.6');
+    const stoneBricks = registry.blocksByName.stone_bricks;
+    assert.equal(stoneBricks.schematicStates, undefined);
+    assert.deepEqual(stoneBricks.states, []);
+    const asset = path.join(root, 'registry-pack', 'stone-bricks');
+    await fs.mkdir(asset, { recursive: true });
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), activeRegistrySponge(registry, 'stone_bricks'));
+
+    const world = new Map([['0,63,0', 'stone']]);
+    const runtimeBlock = (name) => {
+        const definition = registry.blocksByName[name];
+        return { ...definition, stateId: definition.defaultState, boundingBox: name === 'air' ? 'empty' : 'block', diggable: true,
+            properties: {}, getProperties: () => ({}) };
+    };
+    const bot = new EventEmitter();
+    let placements = 0;
+    Object.assign(bot, {
+        version: '1.21.6', registry, output: '', world: {},
+        game: { dimension: 'overworld', gameMode: 'survival' },
+        _client: Object.assign(new EventEmitter(), { host: 'registry.test', port: 25565 }),
+        entity: { position: { x: 0.5, y: 64, z: 0.5 } }, interrupt_code: false, health: 20,
+        inventory: { items: () => [], findInventoryItem: (name) => ({ name }) },
+        blockAt(position) {
+            const name = world.get(`${Math.floor(position.x)},${Math.floor(position.y)},${Math.floor(position.z)}`) ?? 'air';
+            return runtimeBlock(name);
+        },
+        equip: () => Promise.resolve(), lookAt: () => Promise.resolve(), stopDigging() {}, chat() {},
+        placeBlock() { placements++; world.set('0,64,0', 'stone_bricks'); },
+    });
+    bot.pathfinder = { setGoal() {} };
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const agent = { name: 'Registry test', bot, _schematicCommandSource: 'Registry test', schematicOperationMemory: memory,
+        actions: { async runAction(_name, callback) {
+            await callback();
+            const message = bot.output;
+            bot.output = '';
+            return { message, interrupted: false, timedout: false };
+        } } };
+
+    const preview = await executeCommand(agent, buildCommand('!previewSchematicMaterials', {
+        pack: 'registry-pack', name: 'stone-bricks',
+    }));
+    assert.match(preview, /stone_bricks .* required 1/);
+    assert.doesNotMatch(preview, /Active canonical state table is unavailable/);
+
+    const build = await executeCommand(agent, buildCommand('!buildSchematic', {
+        pack: 'registry-pack', name: 'stone-bricks', mode: 'delicate', x: 0, y: 64, z: 0,
+    }));
+    assert.match(build, /completed/);
+    assert.equal(placements, 1);
+    assert.equal(world.get('0,64,0'), 'stone_bricks');
 });
 
 test('schematic file consumption refuses ancestor replacement at the safe-open boundary', async (t) => {

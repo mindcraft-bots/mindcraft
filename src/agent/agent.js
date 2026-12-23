@@ -17,6 +17,8 @@ import settings from './settings.js';
 import { speak } from './speak.js';
 import { log, validateNameFormat, handleDisconnection } from './connection_handler.js';
 
+const SCHEMATIC_ACTION_COMMANDS = new Set(['!buildSchematic', '!continueSchematic']);
+
 // Run synchronous work immediately while retaining promise rejection and return semantics.
 const promiseFromSync = fn => new Promise(resolve => resolve(fn()));
 
@@ -409,7 +411,7 @@ export class Agent {
                 if (checkInterrupt()) break;
                 this.self_prompter.handleUserPromptedCmd(self_prompt, isAction(command.commandName));
 
-                if (isAction(command.commandName) && !['!buildSchematic', '!continueSchematic'].includes(command.commandName)) {
+                if (isAction(command.commandName) && !SCHEMATIC_ACTION_COMMANDS.has(command.commandName)) {
                     cancelSchematicBuild(this, command.commandName === '!stop' ? 'explicit-stop' : 'replacement');
                 }
 
@@ -463,7 +465,7 @@ export class Agent {
             // the model only sees this one of the commands a player gives, since it writes the code from it
             await this.history.add(source, message ?? command.params.prompt);
         }
-        if (isAction(command.commandName) && !['!buildSchematic', '!continueSchematic'].includes(command.commandName)) {
+        if (isAction(command.commandName) && !SCHEMATIC_ACTION_COMMANDS.has(command.commandName)) {
             cancelSchematicBuild(this, command.commandName === '!stop' ? 'explicit-stop' : 'replacement');
         }
         const previousSource = this._schematicCommandSource;

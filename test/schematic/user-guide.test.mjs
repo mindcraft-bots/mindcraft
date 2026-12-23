@@ -14,9 +14,16 @@ test('user guide has a concise exact-token usage grammar reference', async () =>
     assert.ok(section, 'usage reference section exists');
     for (const token of [
         '!listSchematics', '!previewSchematicMaterials', '!buildSchematic', '!continueSchematic',
-        '<pack>/<name>', '[#]<prefix> <of|from> <pack>', 'facing|rotated', 'at [x=]<x> [y=]<y> [z=]<z>',
-        'nearby|search', 'find a flat spot', 'delicate', 'exact', 'clearing', 'clear grass', 'raise',
-        'with a foundation', 'continue building', 'list schematics', 'preview materials', 'could you please',
-        'please', 'a cozy cottage', 'a small house', 'around here', 'Any other unknown or trailing word fails closed.',
+        '<pack>/<name>', '[#]<digits> <of|from> <pack>', 'prefix=<digits>', 'facing|rotated',
+        'at <x> <y> <z>', 'nearby|search', 'delicate', 'clearing', 'raise',
+        'continue building', 'list schematics', 'preview materials', 'mode=<delicate|raise|clearing>',
+        'Unknown or trailing words',
     ]) assert.ok(section.includes(token), `usage reference includes ${token}`);
+
+    assert.doesNotMatch(guide, /Verification limitation|task 3\.3/i);
+    assert.match(guide, /\| Policy \| Accepted token or phrase \|/);
+    assert.match(guide, /\| Setting \| Built-in default \| Accepted values \|/);
+    assert.ok(guide.includes('Supported placement policies in this runtime are `delicate`, `raise`, and `clearing`.'));
+    assert.ok(guide.includes('Each placement policy has a distinct safety boundary:'));
+    assert.ok(guide.includes('The offline runtime checks are `npm test`, `npm run test:schematic`, and `npm run test:ownership`.'));
 });

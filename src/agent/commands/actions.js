@@ -14,7 +14,8 @@ import { parseBoundedNbt, SCHEMATIC_NBT_LIMIT } from '../library/schematic/nbt.j
 import { readValidatedSchematicTree } from '../library/schematic/readers.js';
 import { resolveSchematicsDirectory } from '../library/schematic/config.js';
 import { validateMcEditStructure, validateSpongeStructure } from '../library/schematic/formats.js';
-import { createActiveRegistryAdapter, previewSchematicMaterials, previewSchematicShoppingList, requireExactJavaRelease } from '../library/schematic/registry.js';
+import { createActiveRegistryAdapter, previewSchematicMaterials, previewSchematicShoppingList,
+    requireExactJavaRelease, resolveCanonicalBlockStates } from '../library/schematic/registry.js';
 import { transformSchematic } from '../library/schematic/transforms.js';
 import { cancelSchematicExecution, executeSchematic } from '../library/schematic/executor.js';
 import { resolveSchematicPlacementOptions } from '../library/schematic/placement-options.js';
@@ -75,7 +76,7 @@ function validatedToSchematic(validated, registry, origin, operations = []) {
     const [x, y, z] = validated.dims;
     const states = validated.states.map((state) => {
         const definition = registry.getBlockByName(state.name);
-        const variant = definition?.schematicStates?.find((candidate) => candidate &&
+        const variant = resolveCanonicalBlockStates(definition)?.find((candidate) => candidate &&
             JSON.stringify(Object.entries(candidate.properties ?? {}).sort()) === JSON.stringify(Object.entries(state.properties ?? {}).sort()));
         if (!variant || !Number.isSafeInteger(variant.stateId)) {
             throw new Error(`Active canonical state table is unavailable for ${state.name}${JSON.stringify(state.properties)}`);
@@ -294,7 +295,7 @@ async function loadContinuationSchematic(record, { bot } = {}) {
     assertExactSchematicInterpretation(validated);
     const states = validated.states.map((state) => {
         const definition = registry.getBlockByName(state.name);
-        const variant = definition?.schematicStates?.find((candidate) => candidate &&
+        const variant = resolveCanonicalBlockStates(definition)?.find((candidate) => candidate &&
             JSON.stringify(Object.entries(candidate.properties ?? {}).sort()) === JSON.stringify(Object.entries(state.properties ?? {}).sort()));
         if (!variant || !Number.isSafeInteger(variant.stateId)) {
             throw new Error(`Active canonical state table is unavailable for ${state.name}${JSON.stringify(state.properties)}`);
@@ -487,7 +488,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
             isClearSiteCurrent: () => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true,
             digObstruction: async ({ bot, block }) => {
                 if (bot.interrupt_code || !block?.diggable || typeof bot.dig !== 'function') {
-                    throw new Error('reviewed vegetation is no longer safely diggable');
+                    throw new Error('validated schematic obstruction is no longer safely diggable');
                 }
                 await bot.dig(block, true);
             },

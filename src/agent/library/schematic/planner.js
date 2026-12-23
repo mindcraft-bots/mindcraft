@@ -166,7 +166,7 @@ export async function planSchematicSite(bot, schematic, {
         try {
             const candidate = await evaluate(translateSchematicToOrigin(schematic, origin), context);
             if (!candidate?.complete || candidate.site?.complete !== true || !candidate.site.plan) continue;
-            const score = candidate.obstructions ?? 0;
+            const score = candidate.obstructions ?? candidate.site.grading?.editCount ?? 0;
             const planned = Object.freeze({ ...candidate, dx: 0, dz: 0,
                 search: Object.freeze({ ...candidate.search, reads: context.stats.reads, candidatesVisited,
                     candidatesTotal: origins.length, strategy, step, bisectDepth, selection }) });
@@ -182,7 +182,8 @@ export async function planSchematicSite(bot, schematic, {
         }
     }
     if (incumbent) return Object.freeze({ ...incumbent.candidate,
-        search: Object.freeze({ ...incumbent.candidate.search, truncation }) });
+        search: Object.freeze({ ...incumbent.candidate.search, reads: context.stats.reads,
+            candidatesVisited, candidatesTotal: origins.length, truncation }) });
     if (truncation) throw planningError('SCHEMATIC_SITE_BUDGET', truncation.message);
     throw planningError('SCHEMATIC_NO_SITE', `No valid ${policy ?? 'schematic'} site was found in the requested search scope`);
 }

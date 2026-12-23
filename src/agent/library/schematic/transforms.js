@@ -1,4 +1,4 @@
-import { isActiveRegistryAdapter, requireExactJavaRelease } from './registry.js';
+import { isActiveRegistryAdapter, requireExactJavaRelease, resolveCanonicalBlockStates } from './registry.js';
 
 const MAX_VOLUME = 1_000_000;
 const MAX_INDEXED_STATES = 65_536;
@@ -6,6 +6,17 @@ const MAX_SCHEMATIC_BLOCKS = 1_024;
 const MAX_OPERATIONS = 8;
 const CARDINAL = Object.freeze(['north', 'east', 'south', 'west']);
 const OPERATION_SET = new Set(['rotate90', 'rotate180', 'rotate270', 'reflectX', 'reflectZ']);
+const STANDARD_INVARIANT_PROPERTIES = new Set([
+    'waterlogged', 'lit', 'open', 'powered', 'occupied', 'part', 'half', 'hinge', 'type', 'shape',
+    'layers', 'level', 'age', 'stage', 'moisture', 'distance', 'persistent', 'snowy', 'attached',
+    'disarmed', 'triggered', 'inverted', 'enabled', 'extended', 'short', 'conditional', 'drag',
+    'candles', 'face', 'leaves', 'mode', 'power', 'up', 'delay', 'eggs', 'pickles', 'honey_level',
+    'charges', 'hydration', 'notes', 'instrument', 'tilt', 'thickness', 'vertical_direction',
+    'bottom', 'hanging', 'has_bottle_0', 'has_bottle_1', 'has_bottle_2', 'has_record', 'locked',
+    'eye', 'in_wall', 'unstable', 'signal_fire', 'berries', 'bloom', 'can_summon', 'shrieking',
+    'cracked', 'dusted', 'ominous', 'trial_spawner_state', 'vault_state', 'creaking_heart_state',
+    'attachment',
+]);
 
 function plainDataObject(value, label) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -86,7 +97,7 @@ function invariantProperties(definition) {
         new Set(values).size !== values.length) {
         throw new TypeError(`invalid invariant-property classifications for ${definition.name}`);
     }
-    return new Set(values);
+    return new Set([...STANDARD_INVARIANT_PROPERTIES, ...values]);
 }
 
 function transformProperties(name, definition, source, operations) {
@@ -98,8 +109,8 @@ function transformProperties(name, definition, source, operations) {
         count + (operation === 'reflectX' || operation === 'reflectZ' ? 1 : 0), 0) % 2 === 1;
 
     if (Object.hasOwn(source, 'hinge')) {
-        if (coupled.hinge !== 'door' || !Object.hasOwn(source, 'facing') ||
-            !Object.hasOwn(source, 'half') || !['top', 'bottom'].includes(source.half) ||
+        if ((coupled.hinge ?? (invariant.has('hinge') ? 'door' : undefined)) !== 'door' || !Object.hasOwn(source, 'facing') ||
+            !Object.hasOwn(source, 'half') || !['upper', 'lower'].includes(source.half) ||
             !['left', 'right'].includes(source.hinge) || !CARDINAL.includes(source.facing)) {
             throw new Error(`unclassified coupled hinge state on ${name}`);
         }
@@ -136,7 +147,7 @@ function createStateIndex(adapter, session, name) {
     if (!definition || definition.name !== name || adapter.registry.blocksByName?.[name] !== definition) {
         throw new Error(`unknown canonical registry block ${String(name)}`);
     }
-    const states = definition.schematicStates;
+    const states = resolveCanonicalBlockStates(definition);
     if (!Array.isArray(states) || states.length < 1 || states.length > MAX_INDEXED_STATES) {
         throw new Error(`canonical state table unavailable or excessive for ${name}`);
     }
@@ -170,7 +181,7 @@ function stateIndex(adapter, session, name) {
     if (existing) {
         if (adapter.getBlockByName(name) !== existing.definition ||
             adapter.registry.blocksByName?.[name] !== existing.definition ||
-            existing.definition.schematicStates !== existing.states) {
+            resolveCanonicalBlockStates(existing.definition) !== existing.states) {
             throw new Error(`canonical registry changed for ${name}`);
         }
         return existing;
@@ -248,7 +259,7 @@ export function transformBlockState(state, { operations, version, registry } = {
 /**
  * Transform every cell, including air, in x-fastest order. Coordinates are minimum-corner
  * relative; origin identifies the destination minimum. The injected adapter must originate
- * from the active bot and each block definition must expose its canonical schematicStates.
+ * from the active bot and each block definition must provide canonical states or state metadata.
  */
 export function transformSchematic(schematic, { operations, origin, registry } = {}) {
     const normalized = validateOperations(operations);

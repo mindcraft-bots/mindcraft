@@ -1,5 +1,6 @@
 const EXACT_JAVA_RELEASE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?(?![\s\S])/;
 const ACTIVE_REGISTRY_ADAPTERS = new WeakSet();
+const DERIVED_SCHEMATIC_STATES = new WeakMap();
 
 /** Accept canonical numeric Java release numbers, not aliases, snapshots, or protocol versions. */
 export function requireExactJavaRelease(version) {
@@ -45,6 +46,83 @@ export function isActiveRegistryAdapter(adapter) {
 
 const SCHEMATIC_AIR = new Set(['air', 'cave_air', 'void_air']);
 
+export function resolveCanonicalBlockStates(definition) {
+    if (!definition || typeof definition !== 'object') return undefined;
+    if (definition.schematicStates !== undefined) return definition.schematicStates;
+    if (DERIVED_SCHEMATIC_STATES.has(definition)) return DERIVED_SCHEMATIC_STATES.get(definition);
+    if (!Number.isSafeInteger(definition.minStateId) || !Number.isSafeInteger(definition.maxStateId) ||
+        definition.maxStateId < definition.minStateId || !Array.isArray(definition.states)) return undefined;
+
+    const stateCount = definition.maxStateId - definition.minStateId + 1;
+    let productCount = 1;
+    const descriptors = [];
+    const propertyNames = new Set();
+    let valid = Number.isSafeInteger(stateCount) && stateCount > 0 && stateCount <= 0xffffffff;
+
+    for (const descriptor of definition.states) {
+        if (!valid) break;
+        if (!descriptor || typeof descriptor !== 'object' || typeof descriptor.name !== 'string' ||
+            descriptor.name.length === 0 || propertyNames.has(descriptor.name)) {
+            valid = false;
+            break;
+        }
+        propertyNames.add(descriptor.name);
+
+        let valueCount;
+        if (descriptor.type === 'bool') {
+            valueCount = 2;
+        } else if (descriptor.type === 'enum' && Array.isArray(descriptor.values)) {
+            valueCount = descriptor.values.length;
+        } else if (descriptor.type === 'int') {
+            if (descriptor.values) {
+                if (!Array.isArray(descriptor.values)) {
+                    valid = false;
+                    break;
+                }
+                valueCount = descriptor.values.length;
+            } else {
+                valueCount = descriptor.num_values;
+            }
+        } else {
+            valid = false;
+            break;
+        }
+
+        if (!Number.isSafeInteger(valueCount) || valueCount < 1 || productCount > stateCount / valueCount) {
+            valid = false;
+            break;
+        }
+        productCount *= valueCount;
+        descriptors.push({ name: descriptor.name, type: descriptor.type, values: descriptor.values,
+            valueCount });
+    }
+
+    if (!valid || productCount !== stateCount) {
+        DERIVED_SCHEMATIC_STATES.set(definition, undefined);
+        return undefined;
+    }
+
+    const schematicStates = Array.from({ length: stateCount }, (_, offset) => {
+        let remainder = offset;
+        const properties = {};
+        for (let index = descriptors.length - 1; index >= 0; index -= 1) {
+            const descriptor = descriptors[index];
+            const values = descriptor.type === 'bool' ? ['true', 'false'] : descriptor.type === 'enum'
+                ? descriptor.values.map(String) : descriptor.values
+                    ? descriptor.values.map(String)
+                    : Array.from({ length: descriptor.valueCount }, (_, valueIndex) => String(valueIndex));
+            const valueIndex = remainder % descriptor.valueCount;
+            Object.defineProperty(properties, descriptor.name, {
+                value: values[valueIndex], enumerable: true, configurable: true, writable: true,
+            });
+            remainder = Math.floor(remainder / descriptor.valueCount);
+        }
+        return { stateId: definition.minStateId + offset, properties };
+    });
+    DERIVED_SCHEMATIC_STATES.set(definition, schematicStates);
+    return schematicStates;
+}
+
 function sameProperties(left, right) {
     const leftKeys = Object.keys(left ?? {}).sort();
     const rightKeys = Object.keys(right ?? {}).sort();
@@ -61,7 +139,7 @@ function resolveCellMaterial(cell, adapter) {
     if (!cell || typeof cell.name !== 'string' || SCHEMATIC_AIR.has(cell.name)) return { air: true };
     const unresolved = (reason) => ({ unresolved: { state: describeState(cell), reason } });
     const definition = adapter.getBlockByName(cell.name);
-    const states = definition?.schematicStates;
+    const states = resolveCanonicalBlockStates(definition);
     const canonical = Array.isArray(states) ? states.find((candidate) => candidate?.stateId === cell.stateId &&
         sameProperties(candidate.properties, cell.properties)) : undefined;
     if (!definition || definition.name !== cell.name || !canonical || adapter.getBlockByStateId(cell.stateId) !== definition) {
@@ -96,7 +174,7 @@ function parseSummaryState(rawState, adapter) {
     }
     const name = match[1];
     const definition = adapter.getBlockByName(name);
-    const canonical = definition?.schematicStates?.find((candidate) => sameProperties(candidate?.properties, properties));
+    const canonical = resolveCanonicalBlockStates(definition)?.find((candidate) => sameProperties(candidate?.properties, properties));
     if (!canonical) return null;
     return { name, stateId: canonical.stateId, properties };
 }

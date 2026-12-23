@@ -1,11 +1,16 @@
-# Schematic content
+# Schematic runtime architecture
 
-Mindcraft's schematic runtime reads compiled schematic files from an external content directory. This repository includes no packs or compiler. The default directory is `schematics/packs`; set `SCHEMATICS_DIR` or `schematics_dir` in [`settings.js`](../settings.js) to use another location. The environment variable takes precedence over the setting, which takes precedence over the default. Relative paths are resolved from the Mindcraft runtime directory.
+The runtime loads compiled schematic files from an external content directory; this repository includes neither compiled packs nor the compiler. The default directory is `schematics/packs`. `SCHEMATICS_DIR` overrides `schematics_dir` in [`settings.js`](../settings.js), which overrides that default; relative paths are rooted at the Mindcraft runtime directory. Content uses `<root>/<pack>/<schematic>/<java-release>.schem` (Sponge) or `.schematic` (MCEdit). Catalogue and format validation reject unsafe paths, ambiguous selectors, unknown release provenance, unmapped block states, and unsupported properties rather than guessing.
 
-Organize content as `<content-root>/<pack>/<schematic>/<java-release>.schem` for Sponge files or `<content-root>/<pack>/<schematic>/<java-release>.schematic` for MCEdit files. The catalogue rejects unsafe paths and links and reports missing or ambiguous selections rather than guessing.
+The schematic runtime is organized around clear boundaries:
 
-Only files that can be mapped exactly to the connected bot's active Java release and canonical block states can be previewed or built. Unknown release provenance, block states, or state properties are rejected; a format revision or generated identifier does not establish compatibility. See the [user guide](USER_GUIDE.md) for commands, placement policies, consent, continuation, and verification scope.
+- The catalogue and NBT/format readers resolve exact content and validate it against the active Java registry before planning.
+- The planner uses bounded observations to evaluate the `delicate`, `raise`, and `clearing` placement policies.
+- The executor rechecks the world immediately before edits; clearing uses operation-scoped consent, and interrupted work is revalidated before explicit continuation.
+- The request parser and registered command metadata expose the same supported commands and normalized action fields. Explicit parameters take precedence over settings, which take precedence over built-in defaults; invalid values are rejected.
 
-The runtime provides four commands: `!listSchematics`, `!previewSchematicMaterials`, `!buildSchematic`, and `!continueSchematic`. Builds use one of the three policies—`delicate`, `raise`, or `clearing`—with optional bounded search as a modifier.
+For player syntax, placement policies, configuration, and safety, see the [user guide](USER_GUIDE.md). Core commands include `!listSchematics`, `!previewSchematicMaterials`, `!buildSchematic`, and `!continueSchematic`.
 
-**Verification limitation:** Prior `npm test` diagnostics failed in out-of-inventory unit/session checks: the default-DNS attempt timed out, and a separate session diagnostic reported localhost connection failures; an IPv4-first run reached 88/89 tests and failed an [`actions.test.js`](../tests/unit/actions.test.js) assertion (`6 !== 2`). These previously observed failures are not re-run for this task; the `npm test` script remains unchanged. The schematic and ownership suites plus scoped lint form the task gate; details are in the [user guide](USER_GUIDE.md#verification-scope).
+## Runtime verification
+
+Run `npm test` for the main offline test suite, `npm run test:schematic` for schematic runtime coverage, and `npm run test:ownership` for command/build ownership regressions. These deterministic suites do not replace validation in a controlled live Minecraft world; server physics, plugins, and registry-specific behavior require separate environment testing.

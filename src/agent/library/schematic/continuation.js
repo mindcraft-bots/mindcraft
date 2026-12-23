@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import { discoverSchematics, selectSchematic } from './catalog.js';
 import { parseBoundedNbt, SCHEMATIC_NBT_LIMIT } from './nbt.js';
 import { readValidatedSchematicTree } from './readers.js';
-import { createActiveRegistryAdapter, requireExactJavaRelease } from './registry.js';
+import { createActiveRegistryAdapter, requireExactJavaRelease, resolveCanonicalBlockStates } from './registry.js';
 import { captureSchematicAttemptIdentity, captureSchematicBlockState, schematicCellSatisfied,
     assertSchematicAttemptCurrent } from './site-validation.js';
 import { validateSchematicOperationRecord } from './operation-memory.js';
@@ -36,7 +36,7 @@ function sameStateProperties(left, right) {
 
 function canonicalState(registry, state) {
     const definition = registry.getBlockByName(state.name);
-    const variant = definition?.schematicStates?.find((candidate) =>
+    const variant = resolveCanonicalBlockStates(definition)?.find((candidate) =>
         candidate && sameStateProperties(candidate.properties, state.properties));
     if (!variant || !Number.isSafeInteger(variant.stateId)) {
         throw continuationError('SCHEMATIC_CONTINUATION_INVALID',

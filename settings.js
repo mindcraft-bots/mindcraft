@@ -61,10 +61,8 @@ const settings = {
   
     "log_all_prompts": false, // log ALL prompts to file
 
-    // External compiled content: SCHEMATICS_DIR takes precedence over schematics_dir, then schematics/packs.
-    // "schematics_dir": "schematics/packs", // compiled schematic content directory
-    // The placement policy defaults to delicate when unset.
-    // "schematic_placement_mode": "delicate", // delicate, raise, or clearing
+    // "schematics_dir": "schematics/packs", // compiled schematic content directory; note: SCHEMATICS_DIR takes precedence over schematics_dir, then 'schematics/packs'.
+    // "schematic_placement_mode": "delicate", // delicate (default), raise, or clearing
     // "schematic_search_radius": 4, // integer from 0 to 16 blocks
     // "schematic_search_threshold": 9, // strict full-grid mismatch threshold, integer from 1 to 4097
     // "schematic_search_strategy": "stepped", // all, stepped, or bisect

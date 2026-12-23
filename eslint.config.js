@@ -5,6 +5,10 @@ import noFloatingPromise from "eslint-plugin-no-floating-promise";
 
 /** @type {import('eslint').Linter.Config[]} */
 export default [
+  {
+    ignores: ["test/schematic/compiler-shopping-list.test.mjs"],
+  },
+
   // First, import the recommended configuration
   pluginJs.configs.recommended,
 
@@ -15,7 +19,7 @@ export default [
     },
     languageOptions: {
       globals: globals.browser,
-      ecmaVersion: 2021,
+      ecmaVersion: 2022,
       sourceType: "module",
     },
     rules: {
@@ -29,11 +33,11 @@ export default [
     },
   },
   {
-    files: ["src/**/*.js", "test/**/*.mjs"],
+    files: ["src/**/*.js", "test/**/*.mjs", "tests/unit/**/*.js"],
     languageOptions: {
       globals: {
         ...Object.fromEntries(Object.keys(globals.browser).map(name => [name, "off"])),
-        ...globals.nodeBuiltin,
+        ...globals.node,
       },
     },
   },
