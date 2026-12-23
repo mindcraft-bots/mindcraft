@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Agent } from '../src/agent/agent.js';
+import { cancelSchematicBuild } from '../src/agent/commands/actions.js';
 import { serverProxy } from '../src/agent/mindserver_proxy.js';
 import settings, { setSettings } from '../src/agent/settings.js';
 
@@ -84,4 +85,18 @@ test('a consent callback invalidated before approval fails closed', async (t) =>
     current = false;
     agent._schematicClearPrompt.finish(true);
     assert.equal(await decision, false);
+});
+
+test('explicit schematic cancellation invalidates only the requesting agent consent', async (t) => {
+    isolateConsentGlobals(t);
+    const first = consentAgent('Alpha');
+    const second = consentAgent('Beta');
+    const firstDecision = first.agent.requestSchematicClearConsent({ source: 'alice', isCurrent: () => true });
+    const secondDecision = second.agent.requestSchematicClearConsent({ source: 'bob', isCurrent: () => true });
+
+    cancelSchematicBuild(first.agent, 'explicit-stop');
+    assert.equal(await firstDecision, false);
+    assert.ok(second.agent._schematicClearPrompt, 'stopping Alpha must not cancel Beta consent');
+    second.agent._schematicClearPrompt.finish(true);
+    assert.equal(await secondDecision, true);
 });
