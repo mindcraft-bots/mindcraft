@@ -572,6 +572,25 @@ test('named validation rejects unknown options and invalid parser policies', () 
     }
 });
 
+test('command ingress rejects duplicate policy, selector, and finder ceiling specifications', () => {
+    const rejected = [
+        'Andy, build pack1/house delicate mode=destructive',
+        'Andy, build pack1/house mode=destructive delicate',
+        'Andy, find pack1/house destructive maxTier=grading',
+        'Andy, find pack1/house maxTier=grading destructive',
+        'Andy, find pack1/house including demolition maxTier=grading',
+        'Andy, find pack1/house maxTier=grading including demolition',
+        'Andy, find #04 from pack1 prefix=05',
+        '!findSchematicSite pack1 prefix=04 prefix=05',
+        '!buildSchematic pack1 house mode=grading mode=destructive',
+    ];
+    for (const input of rejected) {
+        const parsed = parseSchematicRequest(input, { botName: 'Andy' });
+        assert.equal(parsed.kind, 'error', input);
+        assert.equal(parsed.commandName, undefined, input);
+    }
+});
+
 test('invalid direct build policy is rejected before catalog or block access', async () => {
     let reads = 0;
     const bot = { get version() { reads++; throw new Error('world access occurred'); },
