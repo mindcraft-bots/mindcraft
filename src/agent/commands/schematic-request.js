@@ -295,8 +295,6 @@ function parseNaturalAction(body) {
 
 function applyNaturalModifiers(selector, action, params, seen) {
     const tokens = selector.remaining;
-    let requestedMode = params.mode;
-    let requestedTier = params.maxTier;
     let requestedSearch = false;
     for (let index = 0; index < tokens.length; index++) {
         const token = tokens[index];
@@ -327,18 +325,18 @@ function applyNaturalModifiers(selector, action, params, seen) {
         const policy = POLICY_PHRASES.find(({ phrase }) => samePhrase(tokens, index, phrase));
         if (policy) {
             const key = action === 'find' ? 'maxTier' : 'mode';
-            const current = key === 'maxTier' ? requestedTier : requestedMode;
-            if (current !== undefined) return 'preparation policy was supplied more than once.';
-            if (key === 'maxTier') requestedTier = policy.value;
-            else requestedMode = policy.value;
+            if (seen.has(key)) {
+                return key === 'maxTier' ? 'maximum finder tier was supplied more than once.' : 'preparation policy was supplied more than once.';
+            }
+            seen.add(key);
             params[key] = policy.value;
             index += policy.phrase.length - 1;
             continue;
         }
         if (samePhrase(tokens, index, ['including', 'demolition'])) {
             if (action !== 'find') return 'including demolition is finder-only and cannot authorize a build.';
-            if (requestedTier !== undefined) return 'maximum finder tier was supplied more than once.';
-            requestedTier = 'destructive'; params.maxTier = 'destructive'; index++;
+            if (seen.has('maxTier')) return 'maximum finder tier was supplied more than once.';
+            seen.add('maxTier'); params.maxTier = 'destructive'; index++;
             continue;
         }
         if (['search', 'nearby'].includes(lower)) {
