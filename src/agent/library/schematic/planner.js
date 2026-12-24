@@ -1,10 +1,10 @@
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldToEvents } from 'node:timers/promises';
 import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS } from './placement-options.js';
-import { candidateOffsets, generateCandidateOrigins } from './candidate-generator.js';
+import { candidateOffsets, generateCandidateOrigins, generateSurfaceCandidateOrigins } from './candidate-generator.js';
 import { captureSchematicAttemptIdentity, assertSchematicAttemptCurrent,
     captureSchematicBlockState, isSafeClearingSiteMismatch, schematicCellMatches,
-    selectedSchematicPosition, snapshotSchematicPlan } from './site-validation.js';
+    selectedSchematicPosition, snapshotSchematicPlan, verifiedSchematicDimensionBounds } from './site-validation.js';
 import { createRaiseSiteEvaluator, raisePlannerLimits } from './raise-planner.js';
 
 const MAX_WORLD_READS = 250_000;
@@ -135,7 +135,7 @@ function translateSchematicToOrigin(schematic, origin) {
             position: Object.freeze({ x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz }) }))) });
 }
 
-/** Plan one preparation policy over deterministic horizontal origins under one request scan context. */
+/** Plan one preparation policy over deterministic surface anchors under one request scan context. */
 export async function planSchematicSite(bot, schematic, {
     policy, evaluate, search = false, radius = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.radius,
     strategy = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.strategy, step = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.step,
@@ -153,8 +153,16 @@ export async function planSchematicSite(bot, schematic, {
     if (typeof context.check !== 'function' || typeof context.betweenCandidates !== 'function' ||
         typeof context.visitCandidate !== 'function') throw new TypeError('a shared schematic scan context is required');
     context.enableSnapshotReuse?.();
-    const origins = [...generateCandidateOrigins({ origin: schematic.origin,
-        scopes: search ? ['origin', 'disk'] : ['origin'], radius, strategy, step, bisectDepth })];
+    let origins;
+    if (search) {
+        const bounds = verifiedSchematicDimensionBounds(bot);
+        const sizeY = (schematic.size ?? schematic.dimensions)?.y;
+        if (!Number.isSafeInteger(sizeY) || sizeY < 1) throw new TypeError('schematic height must be a positive safe integer');
+        origins = [...generateSurfaceCandidateOrigins({ origin: schematic.origin, radius, strategy, step, bisectDepth,
+            minY: bounds.minY, maxY: bounds.maxYExclusive - sizeY })];
+    } else {
+        origins = [...generateCandidateOrigins({ origin: schematic.origin, scopes: ['origin'], radius, strategy, step, bisectDepth })];
+    }
     let incumbent = null;
     let candidatesVisited = 0;
     let truncation = null;
@@ -167,7 +175,7 @@ export async function planSchematicSite(bot, schematic, {
             const candidate = await evaluate(translateSchematicToOrigin(schematic, origin), context);
             if (!candidate?.complete || candidate.site?.complete !== true || !candidate.site.plan) continue;
             const score = candidate.obstructions ?? candidate.site.grading?.editCount ?? 0;
-            const planned = Object.freeze({ ...candidate, dx: 0, dz: 0,
+            const planned = Object.freeze({ ...candidate, dx: origin.dx, dy: origin.dy, dz: origin.dz,
                 search: Object.freeze({ ...candidate.search, reads: context.stats.reads, candidatesVisited,
                     candidatesTotal: origins.length, strategy, step, bisectDepth, selection }) });
             if (!incumbent || score < incumbent.score) incumbent = { candidate: planned, score };

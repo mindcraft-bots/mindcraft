@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clearingCandidateOffsets, clearingPlannerLimits, createSchematicScanContext, planClearingSchematicSite } from '../../src/agent/library/schematic/planner.js';
+import { clearingCandidateOffsets, clearingPlannerLimits, createSchematicScanContext, planClearingSchematicSite,
+    planSchematicSite } from '../../src/agent/library/schematic/planner.js';
 import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS } from '../../src/agent/library/schematic/placement-options.js';
 import { revalidateClearingSchematicSite } from '../../src/agent/library/schematic/site-validation.js';
 
@@ -14,6 +15,7 @@ const definitions = Object.fromEntries(['air', 'stone', 'poppy', 'chest'].map((n
 const registry = {
     blocksByName: definitions,
     blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
+    dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: 256 } },
 };
 
 function block(name, { attached = null, diggable = true, properties = {} } = {}) {
@@ -26,7 +28,7 @@ function fixture(length = 1, values = new Map()) {
     const reads = [];
     let writes = 0;
     const bot = {
-        world: {}, game: { dimension: 'overworld' }, _client: { socket: {} }, entity: {},
+        world: {}, game: { dimension: 'overworld', minY: 0, height: 256 }, _client: { socket: {} }, entity: {},
         version: '1.21.6', registry, health: 20, interrupt_code: false,
         blockAt(position) {
             reads.push(key(position));
@@ -42,6 +44,12 @@ function fixture(length = 1, values = new Map()) {
 }
 
 const options = (extra = {}) => ({ Vec3Class: Vec3, now: () => 0, yieldControl: async () => {}, ...extra });
+const completePlan = (obstructions = 0) => ({ complete: true, obstructions,
+    site: { complete: true, plan: { obstructions } } });
+
+async function runPolicySearch(f, extra, evaluate) {
+    return planSchematicSite(f.bot, f.schematic, { ...options(), policy: 'test', search: true, ...extra, evaluate });
+}
 
 test('default stepped offsets are deterministic, circular, nearest-first and first-valid wins', async () => {
     const offsets = clearingCandidateOffsets();
@@ -267,4 +275,91 @@ test('budgets cannot be raised above the hard runtime maxima', async () => {
         options({ maxWorldReads: 250_001 })), /budgets may only be reduced/);
     await assert.rejects(planClearingSchematicSite(f.bot, f.schematic,
         options({ maxDurationMs: 2_001 })), /budgets may only be reduced/);
+});
+
+test('shared search ranks same-height distance before signed surface offsets and accepts both endpoints', async () => {
+    const f = fixture();
+    const visited = [];
+    const selected = await runPolicySearch(f, { radius: 1, strategy: 'all' }, async (schematic) => {
+        visited.push({ ...schematic.origin });
+        const { x, y, z } = schematic.origin;
+        return (x === -1 && y === 64 && z === 0) || (x === 0 && y === 63 && z === 0)
+            ? completePlan() : { complete: false };
+    });
+    assert.deepEqual(selected.site.plan, { obstructions: 0 });
+    assert.deepEqual(visited.slice(0, 2), [{ x: 0, y: 64, z: 0 }, { x: -1, y: 64, z: 0 }]);
+    assert.deepEqual([selected.dx, selected.dy, selected.dz], [-1, 0, 0]);
+
+    const endpoint = fixture();
+    const endpointVisited = [];
+    const negativeEndpoint = await runPolicySearch(endpoint, { radius: 0, strategy: 'all' }, async (schematic) => {
+        endpointVisited.push(schematic.origin.y);
+        return schematic.origin.y === 61 ? completePlan() : { complete: false };
+    });
+    assert.equal(negativeEndpoint.dy, -3);
+    assert.deepEqual(endpointVisited, [64, 63, 65, 62, 66, 61]);
+});
+
+test('search preserves stepped and bisect sampling and exhaustive score/tie compatibility', async () => {
+    for (const sampling of [
+        { radius: 2, strategy: 'stepped', step: 2 },
+        { radius: 2, strategy: 'bisect', step: 2, bisectDepth: 1 },
+    ]) {
+        const f = fixture();
+        const visited = [];
+        const result = await runPolicySearch(f, { ...sampling, selection: 'exhaustive' }, async (schematic) => {
+            visited.push(schematic.origin);
+            return completePlan(schematic.origin.y === 63 ? 1 : 2);
+        });
+        const horizontal = new Set(visited.map(({ x, z }) => `${x},${z}`));
+        assert.deepEqual([...horizontal], clearingCandidateOffsets(sampling).map(({ dx, dz }) => `${dx},${dz}`));
+        assert.equal(result.site.plan.obstructions, 1);
+        assert.equal(result.dy, -1);
+        assert.equal(result.search.selection, 'exhaustive');
+        assert.equal(result.search.candidatesTotal, horizontal.size * 7);
+    }
+
+    const tied = fixture();
+    const tie = await runPolicySearch(tied, { radius: 0, strategy: 'all', selection: 'exhaustive' }, async (schematic) =>
+        schematic.origin.y === 63 || schematic.origin.y === 65 ? completePlan(1) : { complete: false });
+    assert.equal(tie.dy, -1);
+});
+
+test('surface search applies verified dimension limits before evaluation and shares one read budget', async () => {
+    const bounded = fixture();
+    bounded.bot.registry = { ...registry, dimensionsByName: { overworld: { name: 'overworld', minY: 63, height: 2 } } };
+    bounded.bot.game.minY = 63;
+    bounded.bot.game.height = 2;
+    bounded.schematic = { ...bounded.schematic, size: { x: 1, y: 2, z: 1 } };
+    const visited = [];
+    await assert.rejects(runPolicySearch(bounded, { radius: 0, strategy: 'all' }, async (schematic) => {
+        visited.push(schematic.origin.y);
+        return { complete: false };
+    }), { code: 'SCHEMATIC_NO_SITE' });
+    assert.deepEqual(visited, [63]);
+
+    const limited = fixture();
+    const context = createSchematicScanContext(limited.bot, options({ maxWorldReads: 1 }));
+    await assert.rejects(runPolicySearch(limited, { radius: 0, strategy: 'all', scanContext: context },
+        async (schematic, scan) => {
+            await scan.readBlock(Vec3, schematic.origin);
+            return { complete: false };
+        }), { code: 'SCHEMATIC_SITE_BUDGET' });
+    assert.equal(context.stats.reads, 1);
+    assert.equal(context.stats.candidatesVisited, 2);
+});
+
+test('search-disabled policy planning evaluates only the exact requested origin', async () => {
+    const f = fixture();
+    f.bot.registry = { ...registry, dimensionsByName: undefined };
+    f.bot.game.minY = undefined;
+    f.bot.game.height = undefined;
+    const visited = [];
+    const result = await planSchematicSite(f.bot, f.schematic, { ...options(), policy: 'test', search: false,
+        radius: 4, evaluate: async (schematic) => {
+            visited.push(schematic.origin);
+            return completePlan();
+        } });
+    assert.deepEqual(visited, [{ x: 0, y: 64, z: 0 }]);
+    assert.deepEqual([result.dx, result.dy, result.dz], [0, 0, 0]);
 });

@@ -208,3 +208,32 @@ export function* generateCandidateOrigins({ origin, scopes = ['origin', 'disk'],
         }
     }
 }
+
+/** Lazily emit search surface anchors by height, horizontal distance, signed height, then X/Z. */
+export function* generateSurfaceCandidateOrigins({ origin, radius = 4, step = 2,
+    strategy = 'stepped', bisectDepth = 2, minY = Number.MIN_SAFE_INTEGER,
+    maxY = Number.MAX_SAFE_INTEGER } = {}) {
+    if (!origin || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(origin[axis]))) {
+        throw new TypeError('candidate origin must contain safe integer coordinates');
+    }
+    if (!Number.isSafeInteger(minY) || !Number.isSafeInteger(maxY) || minY > maxY) {
+        throw candidateError('surface candidate generation requires ordered safe Y bounds');
+    }
+
+    const candidates = [];
+    const seen = new Set();
+    for (const { dx, dz, distanceSquared } of candidateOffsets({ radius, step, strategy, bisectDepth })) {
+        for (const dy of [0, -1, 1, -2, 2, -3, 3]) {
+            const candidate = { x: origin.x + dx, y: origin.y + dy, z: origin.z + dz };
+            if (![candidate.x, candidate.y, candidate.z].every(Number.isSafeInteger) ||
+                candidate.y < minY || candidate.y > maxY) continue;
+            const key = `${candidate.x},${candidate.y},${candidate.z}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            candidates.push(Object.freeze({ ...candidate, dx, dy, dz, scope: 'surface', distanceSquared }));
+        }
+    }
+    candidates.sort((left, right) => Math.abs(left.dy) - Math.abs(right.dy) ||
+        left.distanceSquared - right.distanceSquared || left.dy - right.dy || left.dx - right.dx || left.dz - right.dz);
+    yield* candidates;
+}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { candidateOffsets, generateCandidateOrigins } from '../../src/agent/library/schematic/candidate-generator.js';
+import { candidateOffsets, generateCandidateOrigins, generateSurfaceCandidateOrigins } from '../../src/agent/library/schematic/candidate-generator.js';
 
 test('candidate generation is lazy, origin-first, disk ordered, and stably deduplicated', () => {
     const stream = generateCandidateOrigins({ origin: { x: 10, y: 64, z: -4 },
@@ -34,3 +34,25 @@ test('raise-style vertical generation can be constrained to upward shifts', () =
     assert.deepEqual(candidates.map(({ dy }) => dy), [2, 4]);
 });
 
+test('surface anchors rank height before distance and preserve signed endpoint and X/Z ties', () => {
+    const candidates = [...generateSurfaceCandidateOrigins({ origin: { x: 0, y: 64, z: 0 }, radius: 1,
+        strategy: 'all', minY: 61, maxY: 67 })];
+    assert.deepEqual(candidates.slice(0, 5).map(({ dx, dy, dz }) => [dx, dy, dz]), [
+        [0, 0, 0], [-1, 0, 0], [0, 0, -1], [0, 0, 1], [1, 0, 0],
+    ]);
+    assert.deepEqual(candidates.slice(5, 10).map(({ dx, dy, dz }) => [dx, dy, dz]), [
+        [0, -1, 0], [0, 1, 0], [-1, -1, 0], [0, -1, -1], [0, -1, 1],
+    ]);
+    assert.deepEqual(candidates.slice(25, 30).map(({ dx, dy, dz }) => [dx, dy, dz]), [
+        [0, -3, 0], [0, 3, 0], [-1, -3, 0], [0, -3, -1], [0, -3, 1],
+    ]);
+    assert.ok(candidates.some(({ dx, dy, dz }) => dx === 0 && dy === 3 && dz === 0));
+    assert.equal(candidates.some(({ dy }) => Math.abs(dy) > 3), false);
+});
+
+test('radius zero retains all signed anchors, bounds filter endpoints, and the origin is unique', () => {
+    const candidates = [...generateSurfaceCandidateOrigins({ origin: { x: 0, y: 64, z: 0 }, radius: 0,
+        strategy: 'all', minY: 62, maxY: 67 })];
+    assert.deepEqual(candidates.map(({ dy }) => dy), [0, -1, 1, -2, 2, 3]);
+    assert.equal(candidates.filter(({ x, y, z }) => x === 0 && y === 64 && z === 0).length, 1);
+});
