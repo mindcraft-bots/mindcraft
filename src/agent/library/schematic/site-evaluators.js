@@ -48,6 +48,7 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
         case 'raise':
             return planRaiseSchematicSite(bot, candidateSchematic, {
                 ...fixed,
+                requestedOrigin: schematic.origin,
                 maxOriginY: schematic.origin.y + raisePlannerLimits.maxRise,
             });
         }

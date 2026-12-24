@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { clearingCandidateOffsets, clearingPlannerLimits, createSchematicScanContext, planClearingSchematicSite,
-    planSchematicSite } from '../../src/agent/library/schematic/planner.js';
+    planRaiseSchematicSite, planSchematicSite } from '../../src/agent/library/schematic/planner.js';
 import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS } from '../../src/agent/library/schematic/placement-options.js';
 import { planDelicateSchematicSite, revalidateClearingSchematicSite, validateDelicatePlacementSupport }
     from '../../src/agent/library/schematic/site-validation.js';
@@ -441,6 +441,30 @@ test('nearest rejection evidence uses squared three-dimensional distance then ca
     });
 });
 
+test('nearest rejection ranks the evaluated placement coordinate instead of the candidate anchor', async () => {
+    const f = fixture();
+    await assert.rejects(runPolicySearch(f, { radius: 1, strategy: 'all' }, (schematic) => {
+        const { x, y, z } = schematic.origin;
+        if (x === -1 && y === 64 && z === 0) {
+            return { complete: false, evidence: { placementOrigin: { x: 0, y: 64, z: 0 }, reason: 'missing_support',
+                observationPosition: { x: 0, y: 63, z: 0 }, missingSupportCount: 2,
+                remedy: { clearing: 'does_not_resolve', destructive: 'does_not_resolve' } } };
+        }
+        if (x === 0 && y === 63 && z === 0) {
+            return { complete: false, evidence: { placementOrigin: { x: 2, y: 64, z: 0 }, reason: 'obstruction',
+                blocker: { name: 'chest', position: { x: 2, y: 64, z: 0 } } } };
+        }
+        return { complete: false };
+    }), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_NO_SITE');
+        assert.deepEqual(error.evidence.placementOrigin, { x: 0, y: 64, z: 0 });
+        assert.equal(error.evidence.candidateDistanceSquared, 0);
+        assert.equal(error.evidence.candidateRank, 1);
+        assert.equal(error.evidence.missingSupportCount, 2);
+        return true;
+    });
+});
+
 test('budget-truncated search preserves its budget code and marks evaluated-only evidence', async () => {
     const f = fixture();
     const context = createSchematicScanContext(f.bot, options({ maxWorldReads: 2 }));
@@ -578,7 +602,119 @@ test('all-air raise schematics fail closed without accepting an empty support fo
 
 test('raise fails closed when occupied-base support is unavailable', async () => {
     const f = raiseFixture({ x: 1, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }], raiseWorld([['0,63,0', null]]));
-    await assert.rejects(raiseEvaluator(f).evaluate(f.schematic.origin), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    await assert.rejects(raiseEvaluator(f).evaluate(f.schematic.origin), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_UNSAFE');
+        assert.equal(error.evidence.reason, 'unavailable');
+        assert.deepEqual(error.evidence.placementOrigin, f.schematic.origin);
+        assert.deepEqual(error.evidence.observationPosition, { x: 0, y: 63, z: 0 });
+        return true;
+    });
+});
+
+test('raise search preserves completed missing-support evidence when observations remain available', async () => {
+    const f = raiseFixture({ x: 1, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }]);
+    f.bot.blockAt = (position) => {
+        f.reads.push(key(position));
+        return block('air');
+    };
+    await assert.rejects(planRaiseSchematicSite(f.bot, f.schematic, options()), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_NO_SITE');
+        assert.deepEqual(error.evidence.requestedOrigin, f.schematic.origin);
+        assert.deepEqual(error.evidence.placementOrigin, f.schematic.origin);
+        assert.equal(error.evidence.reason, 'missing_support');
+        assert.equal(error.evidence.missingSupportCount, 1);
+        assert.deepEqual(error.evidence.observationPosition, { x: 0, y: 63, z: 0 });
+        assert.equal(error.evidence.remedy.clearing, 'does_not_resolve');
+        assert.equal(error.evidence.remedy.destructive, 'does_not_resolve');
+        return true;
+    });
+});
+
+test('raise budget truncation retains only completed support evidence', async () => {
+    const f = raiseFixture({ x: 1, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }]);
+    f.bot.blockAt = (position) => {
+        f.reads.push(key(position));
+        return block('air');
+    };
+    const scanContext = createSchematicScanContext(f.bot, options({ maxWorldReads: 33 }));
+    await assert.rejects(planRaiseSchematicSite(f.bot, f.schematic, options({ maxWorldReads: 33, scanContext })), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_BUDGET');
+        assert.equal(error.evidence.reason, 'missing_support');
+        assert.deepEqual(error.evidence.placementOrigin, f.schematic.origin);
+        assert.equal(error.evidence.missingSupportCount, 1);
+        assert.equal(error.evidence.evaluatedCandidates, 2);
+        assert.equal(error.evidence.searchStopped, true);
+        assert.equal(error.evidence.truncationReason, 'read_budget');
+        return true;
+    });
+    assert.equal(scanContext.stats.reads, 33);
+});
+
+test('raise budget before the first completed rejection reports the requested coordinate only', async () => {
+    const f = raiseFixture({ x: 1, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }]);
+    const requestedOrigin = { x: 4, y: 62, z: -3 };
+    await assert.rejects(planRaiseSchematicSite(f.bot, f.schematic,
+        options({ maxWorldReads: 1, requestedOrigin })), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_BUDGET');
+        assert.deepEqual(error.evidence.requestedOrigin, requestedOrigin);
+        assert.equal(error.evidence.placementOrigin, null);
+        assert.equal(error.evidence.blocker, null);
+        assert.equal(error.evidence.missingSupportCount, null);
+        assert.equal(error.evidence.searchStopped, true);
+        assert.equal(error.evidence.evaluatedCandidates, 0);
+        assert.equal(error.evidence.truncationReason, 'read_budget');
+        return true;
+    });
+});
+
+test('raise evaluator budget before candidate inspection retains requested-origin stop evidence', async () => {
+    const f = raiseFixture({ x: 1, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }]);
+    f.bot.entities = Object.fromEntries(Array.from({ length: 4_097 }, (_, index) => [index, {}]));
+    await assert.rejects(planRaiseSchematicSite(f.bot, f.schematic, options()), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_BUDGET');
+        assert.match(error.message, /entity inspection/);
+        assert.deepEqual(error.evidence.requestedOrigin, f.schematic.origin);
+        assert.equal(error.evidence.placementOrigin, null);
+        assert.equal(error.evidence.searchStopped, true);
+        assert.equal(error.evidence.evaluatedCandidates, 0);
+        assert.equal(error.evidence.truncationReason, 'budget');
+        return true;
+    });
+});
+
+test('outer search retains the inner raise budget reason and evaluated placement', async () => {
+    const f = fixture();
+    await assert.rejects(runPolicySearch(f, { radius: 0 }, () => {
+        throw Object.assign(new Error('Raise inspection exceeded its two-second budget'), {
+            code: 'SCHEMATIC_SITE_BUDGET', evidence: { requestedOrigin: f.schematic.origin,
+                placementOrigin: { x: 0, y: 65, z: 0 }, reason: 'missing_support', missingSupportCount: 1,
+                evaluatedCandidates: 1, searchStopped: true, truncationReason: 'deadline' },
+        });
+    }), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_BUDGET');
+        assert.equal(error.evidence.truncationReason, 'deadline');
+        assert.equal(error.evidence.evaluatedCandidates, 1);
+        assert.deepEqual(error.evidence.placementOrigin, { x: 0, y: 65, z: 0 });
+        assert.equal(error.evidence.missingSupportCount, 1);
+        return true;
+    });
+});
+
+test('raise deadline between candidates counts the completed rejection', async () => {
+    const f = raiseFixture({ x: 1, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }]);
+    f.bot.blockAt = () => block('air');
+    let time = 0;
+    const extra = { now: () => time, maxDurationMs: 1, yieldControl: () => { time = 1; return Promise.resolve(); } };
+    await assert.rejects(planRaiseSchematicSite(f.bot, f.schematic, options(extra)), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_BUDGET');
+        assert.equal(error.evidence.searchStopped, true);
+        assert.equal(error.evidence.truncationReason, 'deadline');
+        assert.equal(error.evidence.evaluatedCandidates, 1);
+        assert.equal(error.evidence.reason, 'missing_support');
+        assert.deepEqual(error.evidence.placementOrigin, f.schematic.origin);
+        assert.equal(error.evidence.missingSupportCount, 1);
+        return true;
+    });
 });
 
 test('reduced terrain footprint retains full declared-air obstruction checks', async () => {

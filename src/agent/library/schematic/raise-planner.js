@@ -1,7 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldToEvents } from 'node:timers/promises';
 import { assertRaiseEntitiesClear, assertSchematicAttemptCurrent, captureSchematicBlockState,
-    isStableRaiseGround, sameSchematicBlockState, schematicAirNames, schematicCellMatches,
+    createSchematicRejectionEvidence, isClearableSiteObstruction, isStableRaiseGround,
+    sameSchematicBlockState, schematicAirNames, schematicCellMatches,
     schematicCellSatisfied, snapshotSchematicPlan, verifiedSchematicDimensionBounds } from './site-validation.js';
 
 const MAX_FOOTPRINT = 256;
@@ -21,6 +22,18 @@ const SUPPORTS = Object.freeze([
 const raiseError = (code, message) => Object.assign(new Error(message), { code });
 const pointKey = ({ x, y, z }) => `${x},${y},${z}`;
 const defaultYield = () => yieldToEvents();
+
+function raiseEvidence(placementOrigin, evidence = null) {
+    return createSchematicRejectionEvidence({
+        placementOrigin,
+        reason: evidence?.reason ?? 'policy_rejection',
+        blocker: evidence?.blocker,
+        observationPosition: evidence?.observationPosition,
+        missingSupportCount: evidence?.missingSupportCount,
+        clearing: evidence?.remedy?.clearing,
+        destructive: evidence?.remedy?.destructive,
+    });
+}
 
 function createInspection(bot, identity, { Vec3Class, now, yieldControl, maxWorldReads, maxDurationMs,
     startedAt = null, isInterrupted = () => Boolean(bot?.interrupt_code), scanContext = null }) {
@@ -166,17 +179,33 @@ async function inspectGround(bot, plan, bounds, inspection) {
 
     const columns = [];
     const foundation = [];
+    const missingSupport = [];
     const orderedFootprint = [...footprint.values()].sort((a, b) => a.z - b.z || a.x - b.x);
     for (const { x, z } of orderedFootprint) {
         let ground = null;
+        let blocker = null;
         const lowest = Math.max(bounds.minY, lowestOccupiedY - MAX_GROUND_DEPTH);
         for (let y = lowestOccupiedY - 1; y >= lowest; y--) {
             const position = { x, y, z };
             const snapshot = await inspection.read(position);
             if (isStableRaiseGround(snapshot)) { ground = snapshot; break; }
-            if (!schematicAirNames.has(snapshot.name)) break;
+            if (!schematicAirNames.has(snapshot.name)) {
+                blocker = { snapshot, position };
+                break;
+            }
         }
-        if (!ground) return null;
+        if (blocker) {
+            return { columns, foundation, overBudget: false, rejectionEvidence: createSchematicRejectionEvidence({
+                placementOrigin: plan.origin, reason: 'obstruction',
+                blocker: { name: blocker.snapshot.name, position: blocker.position },
+                clearing: isClearableSiteObstruction(blocker.snapshot) ? 'could_help_with_consent' : 'cannot_help',
+                destructive: 'unavailable',
+            }) };
+        }
+        if (!ground) {
+            missingSupport.push({ x, y: lowestOccupiedY - 1, z });
+            continue;
+        }
         const depth = lowestOccupiedY - ground.position.y - 1;
         if (depth < 0 || depth > MAX_GROUND_DEPTH) return null;
         const column = Object.freeze({ x, z, groundY: ground.position.y, ground });
@@ -186,14 +215,29 @@ async function inspectGround(bot, plan, bounds, inspection) {
         for (let y = ground.position.y + 1; y < lowestOccupiedY; y++) {
             const position = Object.freeze({ x, y, z });
             const snapshot = await inspection.read(position);
-            if (!schematicAirNames.has(snapshot.name)) return null;
+            if (!schematicAirNames.has(snapshot.name)) {
+                return { columns, foundation, overBudget: false, rejectionEvidence: createSchematicRejectionEvidence({
+                    placementOrigin: plan.origin, reason: 'obstruction',
+                    blocker: { name: snapshot.name, position },
+                    clearing: isClearableSiteObstruction(snapshot) ? 'could_help_with_consent' : 'cannot_help',
+                    destructive: 'unavailable',
+                }) };
+            }
             foundation.push(Object.freeze({ index: foundation.length, position, name: 'dirt',
                 stateId: null, properties: Object.freeze({}), kind: 'foundation' }));
             if (foundation.length > MAX_PLANNED_EDITS) return { columns, foundation, overBudget: true };
         }
     }
     foundation.sort((a, b) => a.position.y - b.position.y || a.position.z - b.position.z || a.position.x - b.position.x);
-    return { columns, foundation, overBudget: false };
+    const rejectionEvidence = missingSupport.length ? createSchematicRejectionEvidence({
+        placementOrigin: plan.origin,
+        reason: 'missing_support',
+        observationPosition: missingSupport[0],
+        missingSupportCount: missingSupport.length,
+        clearing: 'does_not_resolve',
+        destructive: 'does_not_resolve',
+    }) : null;
+    return { columns, foundation, overBudget: false, rejectionEvidence };
 }
 
 function checkVolumeBudget(plan) {
@@ -249,45 +293,63 @@ export function createRaiseSiteEvaluator(bot, schematic, {
         }
         inspection.check();
         const plan = raisedPlan(source, candidateOrigin.y);
-        const ground = await inspectGround(bot, plan, bounds, inspection);
-        if (!ground || ground.overBudget) {
-            if (ground?.overBudget) throw raiseError('SCHEMATIC_SITE_BUDGET', 'Raise foundation exceeds the 4096-edit ceiling');
-            throw raiseError('SCHEMATIC_SITE_UNSAFE', 'Raise has no air-only foundation path to verified stable ground');
-        }
-        const snapshots = [];
-        for (const cell of plan.cells) {
-            inspection.check();
-            const observed = await inspection.read(cell.position);
-            snapshots.push(observed);
-            if (!schematicCellSatisfied(observed, cell) &&
-                (schematicAirNames.has(cell.name) || !schematicAirNames.has(observed.name))) {
-                throw raiseError('SCHEMATIC_SITE_UNSAFE',
-                    `Raise volume contains an occupied mismatch at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+        try {
+            const ground = await inspectGround(bot, plan, bounds, inspection);
+            if (ground?.rejectionEvidence) {
+                throw Object.assign(raiseError('SCHEMATIC_SITE_UNSAFE', 'Raise has no complete supported foundation path'),
+                    { evidence: ground.rejectionEvidence });
             }
+            if (!ground || ground.overBudget) {
+                if (ground?.overBudget) throw raiseError('SCHEMATIC_SITE_BUDGET', 'Raise foundation exceeds the 4096-edit ceiling');
+                throw Object.assign(raiseError('SCHEMATIC_SITE_UNSAFE', 'Raise has no air-only foundation path to verified stable ground'), {
+                    evidence: createSchematicRejectionEvidence({ placementOrigin: plan.origin, reason: 'missing_support',
+                        observationPosition: plan.origin, missingSupportCount: 1,
+                        clearing: 'does_not_resolve', destructive: 'does_not_resolve' }),
+                });
+            }
+            const snapshots = [];
+            for (const cell of plan.cells) {
+                inspection.check();
+                const observed = await inspection.read(cell.position);
+                snapshots.push(observed);
+                if (!schematicCellSatisfied(observed, cell) &&
+                    (schematicAirNames.has(cell.name) || !schematicAirNames.has(observed.name))) {
+                    throw Object.assign(raiseError('SCHEMATIC_SITE_UNSAFE',
+                        `Raise volume contains an occupied mismatch at ${cell.position.x},${cell.position.y},${cell.position.z}`), {
+                        evidence: createSchematicRejectionEvidence({ placementOrigin: plan.origin, reason: 'obstruction',
+                            blocker: { name: observed.name, position: cell.position },
+                            clearing: isClearableSiteObstruction(observed) ? 'could_help_with_consent' : 'cannot_help',
+                            destructive: 'unavailable' }),
+                    });
+                }
+            }
+            const missing = plan.cells.filter((cell, index) => !schematicAirNames.has(cell.name) &&
+                !schematicCellMatches(snapshots[index], cell)).length;
+            const plannedEdits = ground.foundation.length + missing;
+            if (plannedEdits > MAX_PLANNED_EDITS) {
+                throw raiseError('SCHEMATIC_SITE_BUDGET', 'Raise planned edits exceed the 4096-edit ceiling');
+            }
+            assertRaiseEntitiesClear(bot, ground.columns, plan.origin, plan.size);
+            const foundation = Object.freeze(ground.foundation.map((cell) => Object.freeze({ ...cell,
+                stateId: dirt.stateId, properties: dirt.properties })));
+            const scheduled = await proveOrderedSupport(bot, plan, snapshots, foundation, dirt, inspection);
+            // Reserve enough inspection capacity for a complete fresh preflight, per-edit checks and final audit.
+            const reserve = plan.cells.length * 2 + foundation.length * 2 + ground.columns.length + scheduled.length * 14;
+            inspection.tracker.reads = scanContext.stats.reads;
+            if (inspection.tracker.reads + reserve > readCeiling) {
+                throw raiseError('SCHEMATIC_SITE_BUDGET', 'Raise cannot complete fresh checks within the 100000-read ceiling');
+            }
+            inspection.check();
+            scanContext.check();
+            const site = Object.freeze({ plan, attemptIdentity: identity, snapshots: Object.freeze(snapshots),
+                complete: true, columns: Object.freeze(ground.columns), foundation,
+                dirt, bounds, tracker: inspection.tracker });
+            return Object.freeze({ dx: 0, dy: candidateOrigin.y - source.origin.y, dz: 0, obstructions: missing,
+                complete: true, site });
+        } catch (error) {
+            if (error?.code === 'SCHEMATIC_SITE_UNSAFE') error.evidence = raiseEvidence(plan.origin, error.evidence);
+            throw error;
         }
-        const missing = plan.cells.filter((cell, index) => !schematicAirNames.has(cell.name) &&
-            !schematicCellMatches(snapshots[index], cell)).length;
-        const plannedEdits = ground.foundation.length + missing;
-        if (plannedEdits > MAX_PLANNED_EDITS) {
-            throw raiseError('SCHEMATIC_SITE_BUDGET', 'Raise planned edits exceed the 4096-edit ceiling');
-        }
-        assertRaiseEntitiesClear(bot, ground.columns, plan.origin, plan.size);
-        const foundation = Object.freeze(ground.foundation.map((cell) => Object.freeze({ ...cell,
-            stateId: dirt.stateId, properties: dirt.properties })));
-        const scheduled = await proveOrderedSupport(bot, plan, snapshots, foundation, dirt, inspection);
-        // Reserve enough inspection capacity for a complete fresh preflight, per-edit checks and final audit.
-        const reserve = plan.cells.length * 2 + foundation.length * 2 + ground.columns.length + scheduled.length * 14;
-        inspection.tracker.reads = scanContext.stats.reads;
-        if (inspection.tracker.reads + reserve > readCeiling) {
-            throw raiseError('SCHEMATIC_SITE_BUDGET', 'Raise cannot complete fresh checks within the 100000-read ceiling');
-        }
-        inspection.check();
-        scanContext.check();
-        const site = Object.freeze({ plan, attemptIdentity: identity, snapshots: Object.freeze(snapshots),
-            complete: true, columns: Object.freeze(ground.columns), foundation,
-            dirt, bounds, tracker: inspection.tracker });
-        return Object.freeze({ dx: 0, dy: candidateOrigin.y - source.origin.y, dz: 0, obstructions: missing,
-            complete: true, site });
     };
     return Object.freeze({ origin: source.origin, maxY, evaluate });
 }

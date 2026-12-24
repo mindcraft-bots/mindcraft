@@ -425,7 +425,9 @@ function formatSchematicSearchEvidence(error) {
         lines.push('No candidate could be evaluated within the verified dimension bounds.');
     } else if (evidence.reason === 'unavailable') {
         const observation = coordinate(evidence.observationPosition);
-        lines.push(`Required world observations were unavailable${observation ? ` at ${observation}` : ''}; no blocker or support count is inferred.`);
+        if (observation || evidence.searchStopped !== true || placement) {
+            lines.push(`Required world observations were unavailable${observation ? ` at ${observation}` : ''}; no blocker or support count is inferred.`);
+        }
     }
     if (evidence.searchStopped === true) {
         const count = Number.isSafeInteger(evidence.evaluatedCandidates) ? evidence.evaluatedCandidates : 0;

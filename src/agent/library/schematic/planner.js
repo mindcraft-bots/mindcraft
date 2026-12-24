@@ -14,14 +14,17 @@ const MAX_THRESHOLD = 4_097;
 const MAX_VOLUME = 1_000_000;
 const planningError = (code, message) => Object.assign(new Error(message), { code });
 const defaultYield = () => yieldToEvents();
+const budgetStopReason = (message) => /time budget|timed out|two-second budget/i.test(message) ? 'deadline' :
+    /read(?:s| budget| ceiling)|read[- ]budget|read[- ]ceiling/i.test(message) ? 'read_budget' : 'budget';
 
 function rankedRejection(requestedOrigin, placementOrigin, evidence, rank) {
-    const dx = placementOrigin.x - requestedOrigin.x;
-    const dy = placementOrigin.y - requestedOrigin.y;
-    const dz = placementOrigin.z - requestedOrigin.z;
+    const evaluatedOrigin = evidence?.placementOrigin ?? placementOrigin;
+    const dx = evaluatedOrigin.x - requestedOrigin.x;
+    const dy = evaluatedOrigin.y - requestedOrigin.y;
+    const dz = evaluatedOrigin.z - requestedOrigin.z;
     return Object.freeze({ ...createSchematicRejectionEvidence({
         requestedOrigin,
-        placementOrigin,
+        placementOrigin: evaluatedOrigin,
         reason: evidence?.reason,
         blocker: evidence?.blocker,
         observationPosition: evidence?.observationPosition,
@@ -229,8 +232,15 @@ export async function planSchematicSite(bot, schematic, {
             if (selection === 'first_valid') return planned;
         } catch (error) {
             if (error?.code === 'SCHEMATIC_SITE_BUDGET') {
-                truncation = Object.freeze({ code: error.code, reason: /time budget|timed out/i.test(error.message)
-                    ? 'deadline' : 'read_budget', message: error.message, reads: context.stats.reads });
+                if (error.evidence?.placementOrigin) {
+                    const rejection = rankedRejection(schematic.origin, origin, error.evidence, rank);
+                    if (closerRejection(rejection, nearestRejection)) nearestRejection = rejection;
+                }
+                evaluatedCandidates += Number.isSafeInteger(error.evidence?.evaluatedCandidates)
+                    ? error.evidence.evaluatedCandidates : 0;
+                truncation = Object.freeze({ code: error.code,
+                    reason: error.evidence?.truncationReason ?? budgetStopReason(error.message),
+                    message: error.message, reads: context.stats.reads });
             } else if (error?.code === 'SCHEMATIC_SITE_UNSAFE' || error?.code === 'SCHEMATIC_NO_SITE') {
                 if (evaluationStarted) evaluatedCandidates++;
                 const rejection = rankedRejection(schematic.origin, origin, error.evidence, rank);
@@ -257,12 +267,21 @@ export async function planSchematicSite(bot, schematic, {
 
 /** Search bounded upward origins using the same context and one-origin raise evaluator. */
 export async function planRaiseSchematicSite(bot, schematic, options = {}) {
+    const requestedOrigin = options.requestedOrigin ?? schematic.origin;
     const context = options.scanContext ?? createSchematicScanContext(bot, {
         ...options, maxWorldReads: Math.min(options.maxWorldReads ?? raisePlannerLimits.maxWorldReads,
             raisePlannerLimits.maxWorldReads),
     });
     context.enableSnapshotReuse();
-    const evaluator = createRaiseSiteEvaluator(bot, schematic, { ...options, scanContext: context });
+    let evaluator;
+    try {
+        evaluator = createRaiseSiteEvaluator(bot, schematic, { ...options, scanContext: context });
+    } catch (error) {
+        if (error?.code === 'SCHEMATIC_SITE_BUDGET') {
+            error.evidence = searchStopEvidence(null, requestedOrigin, 0, budgetStopReason(error.message));
+        }
+        throw error;
+    }
     const { origin } = evaluator;
     const maxY = Math.min(evaluator.maxY, options.maxOriginY ?? evaluator.maxY);
     if (!Number.isSafeInteger(maxY) || maxY < origin.y) {
@@ -273,22 +292,54 @@ export async function planRaiseSchematicSite(bot, schematic, options = {}) {
         minVerticalShift: 1, maxVerticalShift: maxY - origin.y, allowNegativeVertical: false,
         minY: origin.y, maxY, strategy: 'all', step: 1, bisectDepth: 0 });
     let candidatesVisited = 0;
-    let failure = 'No fully safe raise elevation was found within 32 blocks';
+    let evaluatedCandidates = 0;
+    let nearestRejection = null;
+    const retainRejection = (evidence, rank) => {
+        const placementOrigin = evidence?.placementOrigin ?? origin;
+        const dx = placementOrigin.x - requestedOrigin.x;
+        const dy = placementOrigin.y - requestedOrigin.y;
+        const dz = placementOrigin.z - requestedOrigin.z;
+        const rejection = Object.freeze({ ...createSchematicRejectionEvidence({
+            requestedOrigin,
+            placementOrigin,
+            reason: evidence?.reason,
+            blocker: evidence?.blocker,
+            observationPosition: evidence?.observationPosition,
+            missingSupportCount: evidence?.missingSupportCount,
+            clearing: evidence?.remedy?.clearing,
+            destructive: evidence?.remedy?.destructive,
+        }), candidateDistanceSquared: dx * dx + dy * dy + dz * dz, candidateRank: rank });
+        if (closerRejection(rejection, nearestRejection)) nearestRejection = rejection;
+    };
     for (const candidateOrigin of candidates) {
-        if (candidatesVisited) await context.betweenCandidates();
-        context.check();
-        context.visitCandidate();
-        candidatesVisited++;
+        const rank = candidatesVisited;
         try {
+            if (candidatesVisited) await context.betweenCandidates();
+            context.check();
+            context.visitCandidate();
+            candidatesVisited++;
             const candidate = await evaluator.evaluate(candidateOrigin);
             return Object.freeze({ ...candidate, search: Object.freeze({ reads: context.stats.reads,
                 candidatesVisited, candidatesTotal, strategy: 'raise', selection: 'lowest_safe_y' }) });
         } catch (error) {
-            if (error?.code !== 'SCHEMATIC_SITE_UNSAFE') throw error;
-            failure = error.message;
+            if (error?.code === 'SCHEMATIC_SITE_UNSAFE') {
+                retainRejection(error.evidence, rank);
+                evaluatedCandidates++;
+                continue;
+            }
+            if (error?.code === 'SCHEMATIC_SITE_BUDGET') {
+                error.evidence = searchStopEvidence(nearestRejection, requestedOrigin, evaluatedCandidates,
+                    budgetStopReason(error.message));
+                throw error;
+            }
+            throw error;
         }
     }
-    throw planningError('SCHEMATIC_NO_SITE', failure);
+    const error = planningError('SCHEMATIC_NO_SITE', 'No fully safe raise elevation was found within 32 blocks');
+    error.evidence = Object.freeze({ ...(nearestRejection ?? createSchematicRejectionEvidence({
+        requestedOrigin, reason: 'unavailable', clearing: 'unproven', destructive: 'unavailable',
+    })), evaluatedCandidates: candidatesVisited });
+    throw error;
 }
 
 /** Read-only clearing site search. No block edits are exposed or performed here. */

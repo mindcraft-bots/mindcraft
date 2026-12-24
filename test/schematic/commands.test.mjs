@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import test from 'node:test';
 import minecraftData from 'minecraft-data';
@@ -209,6 +210,67 @@ test('production raise search accepts signed surface anchors but enforces reques
         mode: 'raise', x: 0, y: 64, z: 0, search: true, radius: 0, strategy: 'all' }));
     assert.match(boundedResult, /Schematic build failed:/);
     assert.deepEqual(bounded.counts(), { placements: 0, digs: 0 }, 'signed anchor does not bypass verified dimension or original-rise bounds');
+});
+
+test('production raise-search failure renders evaluated placement and completed support evidence', async (t) => {
+    const f = await productionBuildFixture(t, new Map(), { defaultBlock: 'air' });
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'raise', x: 0, y: 64, z: 0, search: true, radius: 0, strategy: 'all' }));
+    assert.match(result, /Schematic build failed:/);
+    assert.match(result, /Nearest evaluated candidate placement: 0,64,0/);
+    assert.match(result, /Completed support inspection found 1 unsupported placement/);
+    assert.match(result, /clearing or destructive removal cannot supply support/);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 }, 'failed raise diagnostics never authorize edits');
+});
+
+test('production raise-search failure reports unavailable observations without invented support evidence', async (t) => {
+    const f = await productionBuildFixture(t);
+    f.bot.blockAt = () => null;
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'raise', x: 0, y: 64, z: 0, search: true, radius: 0, strategy: 'all' }));
+    assert.match(result, /Schematic build failed:/);
+    assert.match(result, /Nearest evaluated candidate placement: 0,64,0/);
+    assert.match(result, /Required world observations were unavailable at 0,63,0/);
+    assert.doesNotMatch(result, /Blocker:|Completed support inspection found/);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+});
+
+test('production raise budget diagnostics distinguish no evidence from completed evidence', async (t) => {
+    for (const search of [false, true]) {
+        for (const stopAtRead of [1, 33]) {
+            const f = await productionBuildFixture(t, new Map(), { defaultBlock: 'air' });
+            const originalBlockAt = f.bot.blockAt;
+            let time = 0;
+            let reads = 0;
+            f.bot.blockAt = (position) => {
+                const result = originalBlockAt(position);
+                if (++reads === stopAtRead) time = 2_000;
+                return result;
+            };
+            const originalNow = Object.getOwnPropertyDescriptor(performance, 'now');
+            let result;
+            try {
+                Object.defineProperty(performance, 'now', { configurable: true, value: () => time });
+                result = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+                    mode: 'raise', x: 0, y: 64, z: 0, search, radius: 0, strategy: 'all' }));
+            } finally {
+                if (originalNow) Object.defineProperty(performance, 'now', originalNow);
+                else delete performance.now;
+            }
+            assert.match(result, /Schematic build failed: .*budget/);
+            assert.match(result, /Search stopped before completion; evidence covers only \d+ fully evaluated candidates?\./);
+            if (stopAtRead === 1) {
+                assert.match(result, /Requested placement: 0,64,0/);
+                assert.match(result, /only 0 fully evaluated candidates/);
+                assert.doesNotMatch(result, /Nearest evaluated candidate|Blocker:|Completed support inspection found|observations were unavailable/);
+            } else {
+                assert.match(result, /Nearest evaluated candidate placement: 0,64,0/);
+                assert.match(result, /Completed support inspection found 1 unsupported placement/);
+                assert.match(result, /only 1 fully evaluated candidate\./);
+            }
+            assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+        }
+    }
 });
 
 test('schematic search radius resolves explicit, configured, and conditional fallback values', () => {
