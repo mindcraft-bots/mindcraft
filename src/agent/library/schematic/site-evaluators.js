@@ -1,6 +1,6 @@
 import { createSchematicScanContext, planClearingSchematicSite, planRaiseSchematicSite, planSchematicSite } from './planner.js';
 import { raisePlannerLimits } from './raise-planner.js';
-import { planDelicateSchematicSite, schematicAirNames, snapshotSchematicPlan,
+import { assertSchematicHasOccupiedCells, planDelicateSchematicSite,
     validateDelicatePlacementSupport } from './site-validation.js';
 
 const EVALUATORS = Object.freeze(['delicate', 'clearing', 'raise']);
@@ -11,6 +11,7 @@ const keyOf = ({ x, y, z }) => `${x},${y},${z}`;
 export async function evaluateSchematicSite(bot, schematic, options = {}) {
     const policy = options.policy ?? options.mode;
     if (!EVALUATORS.includes(policy)) throw new RangeError(`unsupported schematic evaluation policy: ${policy}`);
+    assertSchematicHasOccupiedCells(schematic);
     const maxWorldReads = Math.min(options.maxWorldReads ?? 250_000, policy === 'raise' ? 100_000 : 250_000);
     const scanContext = options.scanContext ?? createSchematicScanContext(bot, {
         attemptIdentity: options.attemptIdentity ?? null,

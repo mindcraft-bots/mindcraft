@@ -142,6 +142,15 @@ export function snapshotSchematicPlan(schematic) {
         cells: Object.freeze(cells) });
 }
 
+/** Reject empty placement footprints before any policy can accept a candidate. */
+export function assertSchematicHasOccupiedCells(schematic) {
+    const plan = snapshotSchematicPlan(schematic);
+    if (!plan.cells.some((cell) => !AIR_NAMES.has(cell.name))) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', 'All-air schematics have no occupied placement footprint');
+    }
+    return plan;
+}
+
 /** Capture only observable identity from the connected runtime bot; no global lifecycle hooks are installed. */
 export function captureSchematicAttemptIdentity(bot) {
     const identity = Object.freeze({ world: bot?.world, dimension: bot?.game?.dimension,

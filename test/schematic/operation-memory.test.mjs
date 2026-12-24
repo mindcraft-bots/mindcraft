@@ -425,8 +425,10 @@ test('clearing obtains fresh per-operation consent and exact-state revalidation 
 });
 
 test('clearing vegetation from an authored-air cell does not place a replacement', async () => {
-    const f = executionFixture({ names: ['air'], mode: 'clearing' });
+    const f = executionFixture({ names: ['air', 'stone'], mode: 'clearing' });
     f.world.set('0,64,0', f.block('poppy'));
+    f.world.set('1,63,0', f.block('stone'));
+    f.world.set('1,64,0', f.block('stone'));
     let digs = 0;
     let placements = 0;
     const result = await executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,

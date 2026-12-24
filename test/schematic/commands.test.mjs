@@ -31,7 +31,7 @@ function minimalSponge(state = 'stone') {
 
 async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 128,
     botPosition = { x: 0.5, y: 64, z: 0.5 }, entityHeight = 1.8,
-    defaultBlock = 'air', onEquip = () => {} } = {}) {
+    defaultBlock = 'air', schematicState = 'stone', onEquip = () => {} } = {}) {
     const previousDirectory = process.env.SCHEMATICS_DIR;
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-production-search-'));
     process.env.SCHEMATICS_DIR = root;
@@ -42,7 +42,7 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     });
     const asset = path.join(root, 'pack', 'house');
     await fs.mkdir(asset, { recursive: true });
-    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge());
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge(schematicState));
 
     const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt'];
     const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
@@ -147,6 +147,17 @@ test('production dispatch relocates delicate builds without digging and preserve
     assert.match(exact, /Schematic build failed:/);
     assert.match(exact, /Nearest evaluated candidate placement: 0,64,0/);
     assert.equal(f.counts().placements, 1, 'search-disabled request does not relocate to the successful nearby site');
+});
+
+test('production commands reject all-air schematics before candidate acceptance for every policy', async (t) => {
+    for (const mode of ['delicate', 'clearing', 'raise']) {
+        const f = await productionBuildFixture(t, new Map(), { schematicState: 'air' });
+        const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+            mode, x: 0, y: 64, z: 0, search: true, radius: 1, strategy: 'all' }));
+
+        assert.match(result, /Schematic build failed: All-air schematics have no occupied placement footprint/, mode);
+        assert.deepEqual(f.counts(), { placements: 0, digs: 0 }, `${mode} all-air search must not mutate the world`);
+    }
 });
 
 test('production search revalidates its selected owned site immediately before placement', async (t) => {
