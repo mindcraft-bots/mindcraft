@@ -3,15 +3,18 @@ import test from 'node:test';
 import { clearingCandidateOffsets, clearingPlannerLimits, createSchematicScanContext, planClearingSchematicSite,
     planSchematicSite } from '../../src/agent/library/schematic/planner.js';
 import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS } from '../../src/agent/library/schematic/placement-options.js';
-import { revalidateClearingSchematicSite } from '../../src/agent/library/schematic/site-validation.js';
+import { planDelicateSchematicSite, revalidateClearingSchematicSite, validateDelicatePlacementSupport }
+    from '../../src/agent/library/schematic/site-validation.js';
+import { createRaiseSiteEvaluator } from '../../src/agent/library/schematic/raise-planner.js';
 
 class Vec3 {
     constructor(x, y, z) { Object.assign(this, { x, y, z }); }
 }
 
 const key = ({ x, y, z }) => `${x},${y},${z}`;
-const definitions = Object.fromEntries(['air', 'stone', 'poppy', 'chest'].map((name, stateId) =>
-    [name, { name, stateId }]));
+const definitions = Object.fromEntries(['air', 'stone', 'poppy', 'chest', 'dirt', 'torch'].map((name, stateId) =>
+    [name, { name, stateId, boundingBox: name === 'air' ? 'empty' : 'block' }]));
+definitions.dirt.defaultState = definitions.dirt.stateId;
 const registry = {
     blocksByName: definitions,
     blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
@@ -41,6 +44,42 @@ function fixture(length = 1, values = new Map()) {
         cells: Array.from({ length }, (_, index) => ({ index, position: { x: index, y: 64, z: 0 },
             name: 'stone', stateId: definitions.stone.stateId, properties: {} })) };
     return { bot, schematic, reads, writes: () => writes };
+}
+
+function raiseFixture(size, occupied, values = new Map()) {
+    const origin = { x: 0, y: 64, z: 0 };
+    const occupiedKeys = new Set(occupied.map(({ x, y, z }) => `${x},${y},${z}`));
+    const cells = [];
+    for (let y = 0; y < size.y; y++) {
+        for (let z = 0; z < size.z; z++) {
+            for (let x = 0; x < size.x; x++) {
+                const name = occupiedKeys.has(`${x},${y},${z}`) ? 'stone' : 'air';
+                const position = { x: origin.x + x, y: origin.y + y, z: origin.z + z };
+                cells.push({ index: cells.length, position, name, stateId: definitions[name].stateId, properties: {} });
+            }
+        }
+    }
+    const f = fixture(1, values);
+    f.schematic = { version: '1.21.6', origin, size, cells };
+    f.bot.entities = {};
+    f.bot.entity = { position: { x: 0.5, y: 64, z: 0.5 }, eyeHeight: 1.62 };
+    f.bot.blockAt = (position) => {
+        f.reads.push(key(position));
+        if (values.has(key(position))) return values.get(key(position));
+        const target = cells.find((cell) => key(cell.position) === key(position));
+        return target ? block(target.name) : block('air');
+    };
+    return f;
+}
+
+function raiseWorld(entries) {
+    return new Map(entries.map(([position, name]) => [position, name === null ? null : block(name)]));
+}
+
+function raiseEvaluator(f) {
+    const scanContext = createSchematicScanContext(f.bot, options());
+    scanContext.enableSnapshotReuse();
+    return createRaiseSiteEvaluator(f.bot, f.schematic, { ...options(), scanContext });
 }
 
 const options = (extra = {}) => ({ Vec3Class: Vec3, now: () => 0, yieldControl: async () => {}, ...extra });
@@ -362,4 +401,72 @@ test('search-disabled policy planning evaluates only the exact requested origin'
         } });
     assert.deepEqual(visited, [{ x: 0, y: 64, z: 0 }]);
     assert.deepEqual([result.dx, result.dy, result.dz], [0, 0, 0]);
+});
+
+test('raise terrain support and foundation columns follow sparse occupied base cells', async () => {
+    const f = raiseFixture({ x: 3, y: 1, z: 3 }, [{ x: 0, y: 0, z: 0 }, { x: 2, y: 0, z: 2 }],
+        raiseWorld([['0,63,0', 'stone'], ['2,63,2', 'stone']]));
+    const candidate = await raiseEvaluator(f).evaluate(f.schematic.origin);
+    assert.deepEqual(candidate.site.columns.map(({ x, z }) => [x, z]), [[0, 0], [2, 2]]);
+    assert.deepEqual(candidate.site.foundation, []);
+    assert.deepEqual(candidate.site.plan.origin, f.schematic.origin);
+    assert.equal(candidate.dy, 0);
+});
+
+test('leading air uses the occupied base elevation and creates only its foundation column', async () => {
+    const f = raiseFixture({ x: 1, y: 3, z: 1 }, [{ x: 0, y: 2, z: 0 }],
+        raiseWorld([['0,63,0', 'stone']]));
+    const candidate = await raiseEvaluator(f).evaluate(f.schematic.origin);
+    assert.deepEqual(candidate.site.columns.map(({ x, z, groundY }) => [x, z, groundY]), [[0, 0, 63]]);
+    assert.deepEqual(candidate.site.foundation.map(({ position }) => key(position)), ['0,64,0', '0,65,0']);
+    assert.ok(f.reads.includes('0,63,0'));
+    assert.equal(f.reads.filter((position) => position === '0,65,0').length, 1);
+});
+
+test('raise support uses only the globally lowest occupied layer, not every column minimum', async () => {
+    const f = raiseFixture({ x: 2, y: 2, z: 1 }, [{ x: 0, y: 0, z: 0 }, { x: 1, y: 1, z: 0 }],
+        raiseWorld([['0,63,0', 'stone']]));
+    const candidate = await raiseEvaluator(f).evaluate(f.schematic.origin);
+    assert.deepEqual(candidate.site.columns.map(({ x, z }) => [x, z]), [[0, 0]]);
+    assert.ok(!f.reads.includes('1,63,0'));
+});
+
+test('all-air raise schematics fail closed without accepting an empty support footprint', async () => {
+    const f = raiseFixture({ x: 1, y: 1, z: 1 }, []);
+    await assert.rejects(raiseEvaluator(f).evaluate(f.schematic.origin), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.equal(f.reads.length, 0);
+});
+
+test('raise fails closed when occupied-base support is unavailable', async () => {
+    const f = raiseFixture({ x: 1, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }], raiseWorld([['0,63,0', null]]));
+    await assert.rejects(raiseEvaluator(f).evaluate(f.schematic.origin), { code: 'SCHEMATIC_SITE_UNSAFE' });
+});
+
+test('reduced terrain footprint retains full declared-air obstruction checks', async () => {
+    const f = raiseFixture({ x: 2, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }],
+        raiseWorld([['0,63,0', 'stone'], ['1,64,0', 'chest']]));
+    await assert.rejects(raiseEvaluator(f).evaluate(f.schematic.origin), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.ok(f.reads.includes('1,64,0'));
+});
+
+test('delicate attachment support remains six-directional without a blanket floor gate', async () => {
+    const values = new Map([
+        ['0,64,0', block('air')], ['-1,64,0', block('air')], ['1,64,0', block('stone')],
+        ['0,63,0', block('air')], ['0,65,0', block('air')], ['0,64,-1', block('air')], ['0,64,1', block('air')],
+    ]);
+    const f = fixture(1, values);
+    f.schematic = { ...f.schematic, cells: [{ ...f.schematic.cells[0], name: 'torch', stateId: definitions.torch.stateId }] };
+    const candidate = await planDelicateSchematicSite(f.bot, f.schematic, options());
+    await validateDelicatePlacementSupport(f.bot, candidate, candidate.site.snapshots, options());
+    assert.ok(!f.reads.includes('0,63,0'));
+    assert.equal(f.writes(), 0);
+});
+
+test('raise exact-origin planning and maximum upward displacement remain bounded', async () => {
+    const f = raiseFixture({ x: 1, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }], raiseWorld([['0,63,0', 'stone']]));
+    const evaluator = raiseEvaluator(f);
+    assert.equal(evaluator.maxY, f.schematic.origin.y + 32);
+    const candidate = await evaluator.evaluate(f.schematic.origin);
+    assert.deepEqual(candidate.site.plan.origin, f.schematic.origin);
+    await assert.rejects(evaluator.evaluate({ ...f.schematic.origin, y: evaluator.maxY + 1 }), RangeError);
 });

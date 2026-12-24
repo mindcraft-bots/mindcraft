@@ -152,32 +152,44 @@ async function proveOrderedSupport(bot, plan, snapshots, foundation, dirt, inspe
     return scheduled;
 }
 
-async function inspectGround(bot, origin, size, bounds, inspection) {
+async function inspectGround(bot, plan, bounds, inspection) {
+    const lowestOccupiedY = plan.cells.reduce((lowest, cell) => schematicAirNames.has(cell.name)
+        ? lowest : Math.min(lowest, cell.position.y), Infinity);
+    if (!Number.isFinite(lowestOccupiedY)) return null;
+
+    const footprint = new Map();
+    for (const cell of plan.cells) {
+        if (!schematicAirNames.has(cell.name) && cell.position.y === lowestOccupiedY) {
+            footprint.set(`${cell.position.x},${cell.position.z}`, { x: cell.position.x, z: cell.position.z });
+        }
+    }
+
     const columns = [];
     const foundation = [];
-    for (let z = origin.z; z < origin.z + size.z; z++) {
-        for (let x = origin.x; x < origin.x + size.x; x++) {
-            let ground = null;
-            const lowest = Math.max(bounds.minY, origin.y - MAX_GROUND_DEPTH);
-            for (let y = origin.y - 1; y >= lowest; y--) {
-                const position = { x, y, z };
-                const snapshot = await inspection.read(position);
-                if (isStableRaiseGround(snapshot)) { ground = snapshot; break; }
-                if (!schematicAirNames.has(snapshot.name)) break;
-            }
-            if (!ground) return null;
-            const depth = origin.y - ground.position.y - 1;
-            if (depth < 0 || depth > MAX_GROUND_DEPTH) return null;
-            const column = Object.freeze({ x, z, groundY: ground.position.y, ground });
-            columns.push(column);
-            for (let y = ground.position.y + 1; y < origin.y; y++) {
-                const position = Object.freeze({ x, y, z });
-                const snapshot = await inspection.read(position);
-                if (!schematicAirNames.has(snapshot.name)) return null;
-                foundation.push(Object.freeze({ index: foundation.length, position, name: 'dirt',
-                    stateId: null, properties: Object.freeze({}), kind: 'foundation' }));
-                if (foundation.length > MAX_PLANNED_EDITS) return { columns, foundation, overBudget: true };
-            }
+    const orderedFootprint = [...footprint.values()].sort((a, b) => a.z - b.z || a.x - b.x);
+    for (const { x, z } of orderedFootprint) {
+        let ground = null;
+        const lowest = Math.max(bounds.minY, lowestOccupiedY - MAX_GROUND_DEPTH);
+        for (let y = lowestOccupiedY - 1; y >= lowest; y--) {
+            const position = { x, y, z };
+            const snapshot = await inspection.read(position);
+            if (isStableRaiseGround(snapshot)) { ground = snapshot; break; }
+            if (!schematicAirNames.has(snapshot.name)) break;
+        }
+        if (!ground) return null;
+        const depth = lowestOccupiedY - ground.position.y - 1;
+        if (depth < 0 || depth > MAX_GROUND_DEPTH) return null;
+        const column = Object.freeze({ x, z, groundY: ground.position.y, ground });
+        columns.push(column);
+        // Leading declared-air cells may become planned foundation, but their initial
+        // observations still pass the complete-grid obstruction checks below.
+        for (let y = ground.position.y + 1; y < lowestOccupiedY; y++) {
+            const position = Object.freeze({ x, y, z });
+            const snapshot = await inspection.read(position);
+            if (!schematicAirNames.has(snapshot.name)) return null;
+            foundation.push(Object.freeze({ index: foundation.length, position, name: 'dirt',
+                stateId: null, properties: Object.freeze({}), kind: 'foundation' }));
+            if (foundation.length > MAX_PLANNED_EDITS) return { columns, foundation, overBudget: true };
         }
     }
     foundation.sort((a, b) => a.position.y - b.position.y || a.position.z - b.position.z || a.position.x - b.position.x);
@@ -237,7 +249,7 @@ export function createRaiseSiteEvaluator(bot, schematic, {
         }
         inspection.check();
         const plan = raisedPlan(source, candidateOrigin.y);
-        const ground = await inspectGround(bot, plan.origin, plan.size, bounds, inspection);
+        const ground = await inspectGround(bot, plan, bounds, inspection);
         if (!ground || ground.overBudget) {
             if (ground?.overBudget) throw raiseError('SCHEMATIC_SITE_BUDGET', 'Raise foundation exceeds the 4096-edit ceiling');
             throw raiseError('SCHEMATIC_SITE_UNSAFE', 'Raise has no air-only foundation path to verified stable ground');
@@ -388,9 +400,12 @@ export function revalidateRaiseCompletedSite(bot, candidate, options = {}) {
         isInterrupted: options.isInterrupted });
     inspection.tracker.reads = site.tracker.reads;
     const snapshots = [];
+    const foundationByPosition = new Map(site.foundation.map((cell) => [pointKey(cell.position), cell]));
     for (const cell of site.plan.cells) {
         const observed = inspection.read(cell.position, { fresh: true });
-        if (!schematicCellSatisfied(observed, cell)) {
+        const plannedFoundation = foundationByPosition.get(pointKey(cell.position));
+        if (!schematicCellSatisfied(observed, cell) &&
+            !(plannedFoundation && schematicCellSatisfied(observed, plannedFoundation))) {
             throw raiseError('SCHEMATIC_SITE_CHANGED', `Final raise validation failed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
         }
         snapshots.push(observed);
