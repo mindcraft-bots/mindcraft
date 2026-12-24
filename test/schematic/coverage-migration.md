@@ -74,3 +74,94 @@ cleanup remain intact. No expectations or behavior are intentionally changed.
 suite, [`core-formats.test.mjs`](core-formats.test.mjs). **Expectation changes:**
 none. **Verification:** `npm run test:schematic` passed (191 tests, 0 failures),
 and `git diff --check` passed after the migration and runner updates.
+
+## Task 1.2 — Planner, search, policy, and placement options
+
+Before removing any source suite, this inventory records every original test and subtest identity. All bodies, fixture setup, assertions, and cleanup move unchanged into [`planner-and-site.test.mjs`](planner-and-site.test.mjs); no expectation or behavior changes are intended. The former suites do not mutate process-wide environment or mock state, so their file-local fixtures remain isolated in lexical sections.
+
+### [`candidate-generator.test.mjs`](candidate-generator.test.mjs) → [`planner-and-site.test.mjs`](planner-and-site.test.mjs)
+
+- **candidate generation is lazy, origin-first, disk ordered, and stably deduplicated**
+- **all, stepped, and bisect preserve their deterministic horizontal samples**
+- **vertical scopes increase absolute displacement, prefer positive ties, and respect Y bounds**
+- **raise-style vertical generation can be constrained to upward shifts**
+- **surface anchors rank height before distance and preserve signed endpoint and X/Z ties**
+- **radius zero retains all signed anchors, bounds filter endpoints, and the origin is unique**
+
+### [`planner.test.mjs`](planner.test.mjs) → [`planner-and-site.test.mjs`](planner-and-site.test.mjs)
+
+- **default stepped offsets are deterministic, circular, nearest-first and first-valid wins**
+- **clearing with horizontal search disabled inspects only the requested origin**
+- **all and bisect sampling preserve deterministic distance and midpoint ties**
+- **strict threshold pruning never qualifies an incomplete candidate**
+- **exhaustive selection prunes only when a partial score cannot beat its incumbent**
+- **excluded legacy selection policy is rejected before reading the world**
+- **protected blocks cannot qualify and planning never mutates the world**
+- **interruption and world replacement abort instead of returning partial evidence**
+- **fake monotonic clock and read limit bound the search**
+- **one shared scan context accounts reads across planner calls without resetting its budget**
+- **candidate orchestration yields within large candidates and between candidates**
+- **a read-budget stop inside a later candidate refuses the earlier incumbent as a partial scan**
+- **fresh pre-edit revalidation accepts unchanged snapshots and rejects stale terrain**
+- **fresh validation rechecks interruption and refuses unreadable or protected site states**
+- **candidate and fresh-site checks allow air placement and reviewed vegetation only**
+- **planning and site revalidation retain the complete declared grid including air margins**
+- **budgets cannot be raised above the hard runtime maxima**
+- **shared search ranks same-height distance before signed surface offsets and accepts both endpoints**
+- **search preserves stepped and bisect sampling and exhaustive score/tie compatibility**
+- **surface search applies verified dimension limits before evaluation and shares one read budget**
+- **unavailable observations retain only bounded evidence from the closest evaluated candidate**
+- **nearest rejection evidence uses squared three-dimensional distance then candidate rank**
+- **nearest rejection ranks the evaluated placement coordinate instead of the candidate anchor**
+- **budget-truncated search preserves its budget code and marks evaluated-only evidence**
+- **budget evidence excludes an interrupted first candidate and does not select an earlier policy incumbent**
+- **deadline between candidates reports completed rejections without counting the next candidate**
+- **clearing rejection evidence distinguishes consented vegetation from unavailable destructive removal**
+- **search-disabled policy planning evaluates only the exact requested origin**
+- **raise terrain support and foundation columns follow sparse occupied base cells**
+- **leading air uses the occupied base elevation and creates only its foundation column**
+- **raise support uses only the globally lowest occupied layer, not every column minimum**
+- **all-air raise schematics fail closed without accepting an empty support footprint**
+- **raise fails closed when occupied-base support is unavailable**
+- **raise search preserves completed missing-support evidence when observations remain available**
+- **raise budget truncation retains only completed support evidence**
+- **raise budget before the first completed rejection reports the requested coordinate only**
+- **raise evaluator budget before candidate inspection retains requested-origin stop evidence**
+- **outer search retains the inner raise budget reason and evaluated placement**
+- **raise deadline between candidates counts the completed rejection**
+- **reduced terrain footprint retains full declared-air obstruction checks**
+- **delicate attachment support remains six-directional without a blanket floor gate**
+- **delicate support evidence counts every completed unsupported placement**
+- **raise exact-origin planning and maximum upward displacement remain bounded**
+
+### [`raise.test.mjs`](raise.test.mjs) → [`planner-and-site.test.mjs`](planner-and-site.test.mjs)
+
+- **raise evaluation uses the shared scan context and deterministic vertical origins**
+- **raise evaluates one supplied origin and shared orchestration visits higher candidates in order**
+- **raise respects shared prior reads, execution reserve, and cancellation between candidates**
+- **prior read leaves too little budget for an incomplete candidate**
+- **fresh execution reserve includes the shared context ceiling**
+- **interruption on the shared candidate yield refuses selection**
+- **shared deadline is not restarted when raise evaluation begins**
+- **raise selects the lowest safe higher Y at fixed X/Z and never digs**
+- **raise lays only the air foundation bottom-up, then the full schematic, with no recovery authority**
+- **raise preserves registered alternate air states in the declared grid**
+- **raise refuses changed ground during fresh preflight before any edit**
+- **raise refuses occupied foundation space, unknown dimension bounds, and unreachable edits before mutation**
+- **occupied foundation**
+- **unverified bounds**
+- **out of reach**
+
+### [`placement-options.test.mjs`](placement-options.test.mjs) → [`planner-and-site.test.mjs`](planner-and-site.test.mjs)
+
+- **core settings remain inert and the resolver uses the three-policy defaults**
+- **settings.js documents only the core content root, policy, and six search settings**
+- **the six search settings resolve independently and record their source**
+- **named arguments override settings and defaults without losing zero radius**
+- **every policy is distinct and only clearing enables reviewed vegetation clearing**
+- **all search bounds and enum values are validated for settings and arguments**
+- **excluded and unknown command parameters are rejected rather than ignored**
+- **excluded and unknown schematic settings are rejected rather than ignored**
+- **the content root is accepted only through the core directory setting**
+
+**Recorded test/subtest identities:** 73 across four suites. **Destination:** [`planner-and-site.test.mjs`](planner-and-site.test.mjs). **Expectation changes:** none. **Verification:** `npm run test:schematic` passed (191 tests, 0 failures), and `git diff --check` passed after migration and runner updates.

@@ -43,7 +43,7 @@
         "postinstall": "patch-package",
         "start": "node main.js",
         "test": "node --test \"tests/unit/*.test.js\" && npm run test:schematic",
-        "test:schematic": "node --test test/schematic/core-formats.test.mjs test/schematic/compiler-shopping-list.test.mjs test/schematic/anchor-placement.test.mjs test/schematic/candidate-generator.test.mjs test/schematic/raise.test.mjs test/schematic/continuation.test.mjs test/schematic/placement-options.test.mjs test/schematic/planner.test.mjs test/schematic/modes.test.mjs test/schematic/chat-ingress.test.mjs test/schematic/commands.test.mjs test/schematic/operation-memory.test.mjs test/schematic/ownership.test.mjs test/schematic/user-guide.test.mjs",
+        "test:schematic": "node --test test/schematic/core-formats.test.mjs test/schematic/planner-and-site.test.mjs test/schematic/compiler-shopping-list.test.mjs test/schematic/anchor-placement.test.mjs test/schematic/continuation.test.mjs test/schematic/modes.test.mjs test/schematic/chat-ingress.test.mjs test/schematic/commands.test.mjs test/schematic/operation-memory.test.mjs test/schematic/ownership.test.mjs test/schematic/user-guide.test.mjs",
         "test:ownership": "node --test test/schematic/ownership.test.mjs test/ownership.test.mjs",
         "test:agent": "node tests/agent/run.js",
         "test:all": "node --test \"tests/unit/*.test.js\" && node tests/agent/run.js",

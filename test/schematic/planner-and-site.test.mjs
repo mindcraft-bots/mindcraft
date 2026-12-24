@@ -1,12 +1,79 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import settings from '../../settings.js';
+import { candidateOffsets, generateCandidateOrigins, generateSurfaceCandidateOrigins } from '../../src/agent/library/schematic/candidate-generator.js';
 import { clearingCandidateOffsets, clearingPlannerLimits, createSchematicScanContext, planClearingSchematicSite,
     planRaiseSchematicSite, planSchematicSite } from '../../src/agent/library/schematic/planner.js';
-import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS } from '../../src/agent/library/schematic/placement-options.js';
+import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS, resolveSchematicPlacementOptions }
+    from '../../src/agent/library/schematic/placement-options.js';
 import { planDelicateSchematicSite, revalidateClearingSchematicSite, validateDelicatePlacementSupport }
     from '../../src/agent/library/schematic/site-validation.js';
-import { createRaiseSiteEvaluator } from '../../src/agent/library/schematic/raise-planner.js';
+import { createRaiseSiteEvaluator, raisePlannerLimits, revalidateRaiseSchematicSite } from '../../src/agent/library/schematic/raise-planner.js';
+import { evaluateSchematicSite } from '../../src/agent/library/schematic/site-evaluators.js';
+import { executeSchematic } from '../../src/agent/library/schematic/executor.js';
 
+// Consolidated from candidate-generator.test.mjs; local declarations preserve fixture isolation.
+{
+test('candidate generation is lazy, origin-first, disk ordered, and stably deduplicated', () => {
+    const stream = generateCandidateOrigins({ origin: { x: 10, y: 64, z: -4 },
+        scopes: ['origin', 'disk', 'disk'], radius: 1, strategy: 'all' });
+    assert.equal(typeof stream.next, 'function');
+    assert.deepEqual([...stream].map(({ x, y, z }) => [x, y, z]), [
+        [10, 64, -4], [9, 64, -4], [10, 64, -5], [10, 64, -3], [11, 64, -4],
+    ]);
+});
+
+test('all, stepped, and bisect preserve their deterministic horizontal samples', () => {
+    assert.deepEqual(candidateOffsets({ radius: 1, strategy: 'all' }).map(({ dx, dz }) => [dx, dz]),
+        [[0, 0], [-1, 0], [0, -1], [0, 1], [1, 0]]);
+    assert.deepEqual(candidateOffsets({ radius: 2, strategy: 'stepped', step: 2 }).map(({ dx, dz }) => [dx, dz]),
+        [[0, 0], [-2, 0], [0, -2], [0, 2], [2, 0]]);
+    assert.deepEqual(candidateOffsets({ radius: 2, strategy: 'bisect', step: 2, bisectDepth: 1 }).map(({ dx, dz }) => [dx, dz]),
+        [[0, 0], [-1, -1], [-1, 1], [1, -1], [1, 1]]);
+});
+
+test('vertical scopes increase absolute displacement, prefer positive ties, and respect Y bounds', () => {
+    const candidates = [...generateCandidateOrigins({ origin: { x: 0, y: 64, z: 0 }, scopes: ['origin', 'vertical'],
+        maxVerticalShift: 3, strategy: 'all', minY: 63, maxY: 66 })];
+    assert.deepEqual(candidates.map(({ y, dy, scope }) => [y, dy, scope]), [
+        [64, 0, 'origin'], [65, 1, 'vertical'], [63, -1, 'vertical'], [66, 2, 'vertical'],
+    ]);
+});
+
+test('raise-style vertical generation can be constrained to upward shifts', () => {
+    const candidates = [...generateCandidateOrigins({ origin: { x: 0, y: 64, z: 0 }, scopes: ['vertical'],
+        maxVerticalShift: 5, step: 2, strategy: 'stepped', allowNegativeVertical: false, minY: 64, maxY: 68 })];
+    assert.deepEqual(candidates.map(({ dy }) => dy), [2, 4]);
+});
+
+test('surface anchors rank height before distance and preserve signed endpoint and X/Z ties', () => {
+    const candidates = [...generateSurfaceCandidateOrigins({ origin: { x: 0, y: 64, z: 0 }, radius: 1,
+        strategy: 'all', minY: 61, maxY: 67 })];
+    assert.deepEqual(candidates.slice(0, 5).map(({ dx, dy, dz }) => [dx, dy, dz]), [
+        [0, 0, 0], [-1, 0, 0], [0, 0, -1], [0, 0, 1], [1, 0, 0],
+    ]);
+    assert.deepEqual(candidates.slice(5, 10).map(({ dx, dy, dz }) => [dx, dy, dz]), [
+        [0, -1, 0], [0, 1, 0], [-1, -1, 0], [0, -1, -1], [0, -1, 1],
+    ]);
+    assert.deepEqual(candidates.slice(25, 30).map(({ dx, dy, dz }) => [dx, dy, dz]), [
+        [0, -3, 0], [0, 3, 0], [-1, -3, 0], [0, -3, -1], [0, -3, 1],
+    ]);
+    assert.ok(candidates.some(({ dx, dy, dz }) => dx === 0 && dy === 3 && dz === 0));
+    assert.equal(candidates.some(({ dy }) => Math.abs(dy) > 3), false);
+});
+
+test('radius zero retains all signed anchors, bounds filter endpoints, and the origin is unique', () => {
+    const candidates = [...generateSurfaceCandidateOrigins({ origin: { x: 0, y: 64, z: 0 }, radius: 0,
+        strategy: 'all', minY: 62, maxY: 67 })];
+    assert.deepEqual(candidates.map(({ dy }) => dy), [0, -1, 1, -2, 2, 3]);
+    assert.equal(candidates.filter(({ x, y, z }) => x === 0 && y === 64 && z === 0).length, 1);
+});
+}
+
+// Consolidated from planner.test.mjs; local declarations preserve fixture isolation.
+{
 class Vec3 {
     constructor(x, y, z) { Object.assign(this, { x, y, z }); }
 }
@@ -764,3 +831,388 @@ test('raise exact-origin planning and maximum upward displacement remain bounded
     assert.deepEqual(candidate.site.plan.origin, f.schematic.origin);
     await assert.rejects(evaluator.evaluate({ ...f.schematic.origin, y: evaluator.maxY + 1 }), RangeError);
 });
+}
+
+// Consolidated from raise.test.mjs; local declarations preserve fixture isolation.
+{
+class Vec3 {
+    constructor(x, y, z) { Object.assign(this, { x, y, z }); }
+}
+
+const key = ({ x, y, z }) => `${x},${y},${z}`;
+const definitions = Object.fromEntries(['air', 'dirt', 'stone', 'chest', 'cave_air'].map((name, stateId) => [name,
+    { name, stateId, defaultState: stateId, boundingBox: name.endsWith('air') ? 'empty' : 'block', diggable: true }]));
+const registry = {
+    blocksByName: definitions,
+    blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
+    dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: 128 } },
+};
+
+function block(name, position) {
+    const definition = definitions[name];
+    if (!definition) return null;
+    return { ...definition, position: new Vec3(position.x, position.y, position.z),
+        getProperties: () => ({}), properties: {} };
+}
+
+function fixture({ originY = 64, groundY = 61, groundName = 'dirt', cells = ['stone'] } = {}) {
+    const world = new Map();
+    const reads = [];
+    const bot = new EventEmitter();
+    bot.world = {};
+    bot.game = { dimension: 'overworld', minY: 0, height: 128 };
+    bot._client = new EventEmitter();
+    bot.entity = { position: new Vec3(0.5, 60, 2.5), eyeHeight: 1.62, width: 0.6, height: 1.8 };
+    bot.entities = { 1: bot.entity };
+    bot.version = '1.21.6';
+    bot.registry = { ...registry, dimensionsByName: { ...registry.dimensionsByName } };
+    bot.health = 20;
+    bot.interrupt_code = false;
+    bot.pathfinder = { setGoal() {} };
+    bot.stopDigging = () => {};
+    bot.blockAt = (position) => {
+        reads.push(key(position));
+        return world.get(key(position)) ?? block('air', position);
+    };
+    world.set(`2,${groundY},2`, block(groundName, { x: 2, y: groundY, z: 2 }));
+    const schematic = { version: '1.21.6', origin: { x: 2, y: originY, z: 2 },
+        size: { x: cells.length, y: 1, z: 1 },
+        cells: cells.map((name, index) => ({ index, position: { x: 2 + index, y: originY, z: 2 },
+            name, stateId: definitions[name].stateId, properties: {} })) };
+    const placed = [];
+    const digs = [];
+    const common = {
+        Vec3Class: Vec3,
+        placeCell: ({ cell, position }) => {
+            placed.push({ name: cell.name, position: { ...position } });
+            world.set(key(position), block(cell.name, position));
+        },
+        digObstruction: ({ position }) => { digs.push(key(position)); world.set(key(position), block('air', position)); },
+        now: () => 0,
+        yieldControl: async () => {},
+    };
+    return { bot, schematic, world, reads, placed, digs, common };
+}
+
+test('raise evaluation uses the shared scan context and deterministic vertical origins', async () => {
+    const f = fixture();
+    const scanContext = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: async () => {} });
+    const candidate = await evaluateSchematicSite(f.bot, f.schematic, {
+        policy: 'raise', Vec3Class: Vec3, scanContext, now: () => 0, yieldControl: async () => {},
+    });
+
+    assert.equal(candidate.complete, true);
+    assert.equal(candidate.dy, 0);
+    assert.equal(candidate.search.reads, scanContext.stats.reads);
+    assert.equal(f.reads.length, scanContext.stats.reads);
+    assert.deepEqual(f.digs, []);
+});
+
+test('raise evaluates one supplied origin and shared orchestration visits higher candidates in order', async () => {
+    const f = fixture();
+    f.world.set('2,64,2', block('dirt', { x: 2, y: 64, z: 2 }));
+    let yields = 0;
+    const scanContext = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: () => { yields++; } });
+    scanContext.enableSnapshotReuse();
+    const evaluator = createRaiseSiteEvaluator(f.bot, f.schematic, { ...f.common, scanContext });
+    await assert.rejects(evaluator.evaluate({ x: 2, y: 64, z: 2 }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.equal(scanContext.stats.candidatesVisited, 0);
+    assert.equal(f.reads.includes('2,65,2'), false);
+
+    const candidate = await evaluateSchematicSite(f.bot, f.schematic, { ...f.common, policy: 'raise', scanContext });
+    assert.equal(candidate.dy, 1);
+    assert.equal(candidate.site.plan.origin.y, 65);
+    assert.equal(candidate.search.candidatesVisited, 2);
+    assert.equal(scanContext.stats.candidatesVisited, 2);
+    assert.equal(yields, 1);
+    assert.equal(candidate.search.reads, f.reads.length);
+    assert.equal(candidate.site.tracker.reads, f.reads.length);
+    assert.deepEqual(f.placed, []);
+    assert.deepEqual(f.digs, []);
+});
+
+test('raise respects shared prior reads, execution reserve, and cancellation between candidates', async (t) => {
+    await t.test('prior read leaves too little budget for an incomplete candidate', async () => {
+        const f = fixture();
+        const scanContext = createSchematicScanContext(f.bot, { maxWorldReads: 2, now: () => 0 });
+        await scanContext.readSnapshot(Vec3, { x: 10, y: 60, z: 10 });
+        await assert.rejects(evaluateSchematicSite(f.bot, f.schematic, { ...f.common, policy: 'raise', scanContext }),
+            { code: 'SCHEMATIC_SITE_BUDGET' });
+        assert.equal(f.reads.length, 2);
+        assert.equal(scanContext.stats.reads, 2);
+        assert.deepEqual(f.placed, []);
+    });
+    await t.test('fresh execution reserve includes the shared context ceiling', async () => {
+        const f = fixture({ groundY: 63 });
+        const scanContext = createSchematicScanContext(f.bot, { maxWorldReads: 5, now: () => 0 });
+        await assert.rejects(evaluateSchematicSite(f.bot, f.schematic, { ...f.common, policy: 'raise', scanContext }),
+            { code: 'SCHEMATIC_SITE_BUDGET' });
+        assert.ok(scanContext.stats.reads <= 5);
+        assert.deepEqual(f.placed, []);
+    });
+    await t.test('interruption on the shared candidate yield refuses selection', async () => {
+        const f = fixture();
+        f.world.set('2,64,2', block('dirt', { x: 2, y: 64, z: 2 }));
+        const scanContext = createSchematicScanContext(f.bot, { now: () => 0,
+            yieldControl: () => { f.bot.interrupt_code = true; } });
+        await assert.rejects(evaluateSchematicSite(f.bot, f.schematic, { ...f.common, policy: 'raise', scanContext }),
+            { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+        assert.equal(scanContext.stats.candidatesVisited, 1);
+        assert.deepEqual(f.placed, []);
+        assert.deepEqual(f.digs, []);
+    });
+    await t.test('shared deadline is not restarted when raise evaluation begins', async () => {
+        const f = fixture();
+        let time = 0;
+        const scanContext = createSchematicScanContext(f.bot, { now: () => time, maxDurationMs: 10 });
+        time = 10;
+        await assert.rejects(evaluateSchematicSite(f.bot, f.schematic, { ...f.common, policy: 'raise', scanContext }),
+            { code: 'SCHEMATIC_SITE_BUDGET' });
+        assert.deepEqual(f.reads, []);
+    });
+});
+
+test('raise selects the lowest safe higher Y at fixed X/Z and never digs', async () => {
+    const f = fixture({ groundY: 61 });
+    f.world.set('2,64,2', block('dirt', { x: 2, y: 64, z: 2 }));
+
+    const result = await executeSchematic(f.bot, f.schematic, { ...f.common, config: {}, clearSite: true,
+        placementOptions: { mode: 'raise' } });
+
+    assert.equal(result.status, 'completed');
+    assert.equal(result.mode, 'raise');
+    assert.deepEqual(result.origin, { x: 2, y: 65, z: 2 });
+    assert.deepEqual(f.placed, [{ name: 'stone', position: { x: 2, y: 65, z: 2 } }]);
+    assert.deepEqual(f.digs, []);
+    assert.ok(f.reads.includes('2,65,2'));
+});
+
+test('raise lays only the air foundation bottom-up, then the full schematic, with no recovery authority', async () => {
+    const f = fixture({ groundY: 61 });
+
+    const result = await executeSchematic(f.bot, f.schematic, { ...f.common, config: {}, clearSite: true,
+        isTemporaryInterruption: () => true, placementOptions: { mode: 'raise' } });
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(f.placed.map(({ name, position }) => [name, position.y]), [
+        ['dirt', 62], ['dirt', 63], ['stone', 64],
+    ]);
+    assert.deepEqual(f.digs, []);
+    assert.equal(result.recovery, null);
+    assert.equal(raisePlannerLimits.maxFootprint, 256);
+    assert.equal(raisePlannerLimits.maxHeight, 64);
+    assert.equal(raisePlannerLimits.maxRise, 32);
+    assert.equal(raisePlannerLimits.maxGroundDepth, 32);
+    assert.equal(raisePlannerLimits.maxPlannedEdits, 4096);
+    assert.equal(raisePlannerLimits.maxWorldReads, 100000);
+    assert.equal(raisePlannerLimits.maxDurationMs, 2000);
+    assert.equal(raisePlannerLimits.maxEntities, 4096);
+});
+
+test('raise preserves registered alternate air states in the declared grid', async () => {
+    const f = fixture({ groundY: 63, cells: ['stone', 'air'] });
+    f.world.set('3,63,2', block('dirt', { x: 3, y: 63, z: 2 }));
+    f.world.set('3,64,2', block('cave_air', { x: 3, y: 64, z: 2 }));
+
+    const result = await executeSchematic(f.bot, f.schematic, { ...f.common, config: {},
+        placementOptions: { mode: 'raise' } });
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(f.placed, [{ name: 'stone', position: { x: 2, y: 64, z: 2 } }]);
+    assert.deepEqual(f.digs, []);
+});
+
+test('raise refuses changed ground during fresh preflight before any edit', async () => {
+    const f = fixture({ groundY: 61 });
+    const candidate = await planRaiseSchematicSite(f.bot, f.schematic, f.common);
+    f.world.set('2,61,2', block('chest', { x: 2, y: 61, z: 2 }));
+
+    await assert.rejects(revalidateRaiseSchematicSite(f.bot, candidate, f.common), { code: 'SCHEMATIC_SITE_CHANGED' });
+    assert.deepEqual(f.placed, []);
+    assert.deepEqual(f.digs, []);
+});
+
+test('raise refuses occupied foundation space, unknown dimension bounds, and unreachable edits before mutation', async (t) => {
+    await t.test('occupied foundation', async () => {
+        const f = fixture({ groundY: 61 });
+        f.world.set('2,62,2', block('chest', { x: 2, y: 62, z: 2 }));
+        await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, config: {},
+            placementOptions: { mode: 'raise' } }), { code: 'SCHEMATIC_NO_SITE' });
+        assert.deepEqual(f.placed, []);
+        assert.deepEqual(f.digs, []);
+    });
+    await t.test('unverified bounds', async () => {
+        const f = fixture();
+        delete f.bot.registry.dimensionsByName.overworld;
+        await assert.rejects(planRaiseSchematicSite(f.bot, f.schematic, { Vec3Class: Vec3, now: () => 0 }),
+            { code: 'SCHEMATIC_RAISE_NOT_ENABLED' });
+        assert.deepEqual(f.reads, []);
+    });
+    await t.test('out of reach', async () => {
+        const f = fixture({ groundY: 61 });
+        f.world.set('2,64,2', block('stone', { x: 2, y: 64, z: 2 }));
+        f.bot.entity.position = new Vec3(40.5, 60, 40.5);
+        await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, config: {},
+            placementOptions: { mode: 'raise' } }), { code: 'SCHEMATIC_NO_SITE' });
+        assert.deepEqual(f.placed, []);
+        assert.deepEqual(f.digs, []);
+    });
+});
+}
+
+// Consolidated from placement-options.test.mjs; local declarations preserve fixture isolation.
+{
+const SEARCH_SETTING_KEYS = [
+    'schematic_search_radius',
+    'schematic_search_threshold',
+    'schematic_search_strategy',
+    'schematic_search_step',
+    'schematic_search_policy',
+    'schematic_search_bisect_depth',
+];
+
+const CORE_SETTING_KEYS = ['schematics_dir', 'schematic_placement_mode', ...SEARCH_SETTING_KEYS];
+
+test('core settings remain inert and the resolver uses the three-policy defaults', () => {
+    assert.ok(CORE_SETTING_KEYS.every((key) => !Object.hasOwn(settings, key)));
+    assert.deepEqual(resolveSchematicPlacementOptions(), {
+        ...DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS,
+        modeSource: 'default',
+        sources: {
+            mode: 'default', radius: 'default', threshold: 'default', strategy: 'default',
+            step: 'default', selection: 'default', bisectDepth: 'default',
+        },
+        allowsReviewedVegetationClearing: false,
+    });
+});
+
+test('settings.js documents only the core content root, policy, and six search settings', async () => {
+    const source = await readFile(new URL('../../settings.js', import.meta.url), 'utf8');
+    const options = {
+        schematic_placement_mode: 'mode',
+        schematic_search_radius: 'radius',
+        schematic_search_threshold: 'threshold',
+        schematic_search_strategy: 'strategy',
+        schematic_search_step: 'step',
+        schematic_search_policy: 'selection',
+        schematic_search_bisect_depth: 'bisectDepth',
+    };
+    assert.match(source, /^\s*\/\/ "schematics_dir": "schematics\/packs", \/\//m);
+    for (const [setting, option] of Object.entries(options)) {
+        const line = source.match(new RegExp(`^\\s*// "${setting}": ([^,]+), //`, 'm'));
+        assert.ok(line, `settings.js is missing the inert ${setting} reference`);
+        assert.equal(JSON.parse(line[1]), DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS[option]);
+    }
+    const documentedSchematicKeys = [...source.matchAll(/^\s*\/\/ "(schematic[^"]*)":/gm)]
+        .map(([, key]) => key);
+    assert.deepEqual(new Set(documentedSchematicKeys), new Set([...Object.keys(options), 'schematics_dir']));
+});
+
+test('the six search settings resolve independently and record their source', () => {
+    const configured = {
+        schematic_placement_mode: 'clearing',
+        schematic_search_radius: 6,
+        schematic_search_threshold: 21,
+        schematic_search_strategy: 'bisect',
+        schematic_search_step: 5,
+        schematic_search_policy: 'exhaustive',
+        schematic_search_bisect_depth: 3,
+        schematics_dir: 'schematics/packs',
+    };
+    const result = resolveSchematicPlacementOptions({}, configured);
+    assert.deepEqual(Object.fromEntries(Object.keys(DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS)
+        .map((key) => [key, result[key]])), {
+        mode: 'clearing', radius: 6, threshold: 21, strategy: 'bisect',
+        step: 5, selection: 'exhaustive', bisectDepth: 3,
+    });
+    assert.equal(result.modeSource, 'settings');
+    assert.ok(Object.values(result.sources).every((source) => source === 'settings'));
+    assert.equal(result.allowsReviewedVegetationClearing, true);
+});
+
+test('named arguments override settings and defaults without losing zero radius', () => {
+    const result = resolveSchematicPlacementOptions({
+        mode: 'raise', radius: 0, threshold: 2, strategy: 'all', step: 1,
+        selection: 'first_valid', bisectDepth: 0,
+    }, {
+        schematic_placement_mode: 'clearing', schematic_search_radius: 6,
+        schematic_search_threshold: 19, schematic_search_strategy: 'stepped',
+        schematic_search_step: 4, schematic_search_policy: 'exhaustive',
+        schematic_search_bisect_depth: 1,
+    });
+    assert.deepEqual(Object.fromEntries(Object.keys(DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS)
+        .map((key) => [key, result[key]])), {
+        mode: 'raise', radius: 0, threshold: 2, strategy: 'all',
+        step: 1, selection: 'first_valid', bisectDepth: 0,
+    });
+    assert.equal(result.modeSource, 'argument');
+    assert.ok(Object.values(result.sources).every((source) => source === 'argument'));
+    assert.equal(result.allowsReviewedVegetationClearing, false);
+    assert.equal(resolveSchematicPlacementOptions({ radius: null }, { schematic_search_radius: 8 }).radius, 8);
+});
+
+test('every policy is distinct and only clearing enables reviewed vegetation clearing', () => {
+    for (const mode of ['delicate', 'raise', 'clearing']) {
+        const result = resolveSchematicPlacementOptions({ mode }, {});
+        assert.equal(result.mode, mode);
+        assert.equal(result.allowsReviewedVegetationClearing, mode === 'clearing');
+    }
+    for (const mode of ['unknown', 'balanced', 'grading', 'destructive']) {
+        assert.throws(() => resolveSchematicPlacementOptions({ mode }, {}),
+            { code: 'SCHEMATIC_INVALID_OPTION', field: 'mode' });
+        assert.throws(() => resolveSchematicPlacementOptions({}, { schematic_placement_mode: mode }),
+            { code: 'SCHEMATIC_INVALID_CONFIG', field: 'mode' });
+    }
+});
+
+test('all search bounds and enum values are validated for settings and arguments', () => {
+    const accepted = resolveSchematicPlacementOptions({}, {
+        schematic_search_radius: 16,
+        schematic_search_threshold: 4097,
+        schematic_search_strategy: 'bisect',
+        schematic_search_step: 16,
+        schematic_search_policy: 'exhaustive',
+        schematic_search_bisect_depth: 3,
+    });
+    assert.deepEqual([accepted.radius, accepted.threshold, accepted.strategy, accepted.step,
+        accepted.selection, accepted.bisectDepth], [16, 4097, 'bisect', 16, 'exhaustive', 3]);
+
+    for (const [key, value] of [
+        ['radius', -1], ['radius', 17], ['threshold', 0], ['threshold', 4098],
+        ['strategy', 'random'], ['step', 0], ['step', 17], ['selection', 'best'],
+        ['bisectDepth', -1], ['bisectDepth', 4], ['radius', 1.5],
+    ]) assert.throws(() => resolveSchematicPlacementOptions({ [key]: value }, {}));
+
+    for (const [setting, value] of [
+        ['schematic_search_radius', -1], ['schematic_search_threshold', 4098],
+        ['schematic_search_strategy', 'random'], ['schematic_search_step', 1.5],
+        ['schematic_search_policy', 'best'], ['schematic_search_bisect_depth', 4],
+    ]) assert.throws(() => resolveSchematicPlacementOptions({}, { [setting]: value }),
+        (error) => error.code === 'SCHEMATIC_INVALID_CONFIG');
+});
+
+test('excluded and unknown command parameters are rejected rather than ignored', () => {
+    for (const key of [
+        'options', 'maxTier', 'minSpacing', 'gradingMaxCut', 'gradingMaxFill',
+        'gradingMaxReads', 'gradingMaxEdits', 'continuationPolicy', 'siteFinder',
+    ]) assert.throws(() => resolveSchematicPlacementOptions({ [key]: 1 }, {}),
+        (error) => error.code === 'SCHEMATIC_INVALID_OPTION' && error.field === key);
+});
+
+test('excluded and unknown schematic settings are rejected rather than ignored', () => {
+    for (const key of [
+        'schematic_search_options', 'schematic_search_max_tier', 'schematic_search_min_spacing',
+        'schematic_grading_max_cut', 'schematic_grading_max_fill', 'schematic_grading_max_reads',
+        'schematic_grading_max_edits', 'schematic_continuation_policy', 'schematic_balanced_radius',
+    ]) assert.throws(() => resolveSchematicPlacementOptions({}, { [key]: 1 }),
+        (error) => error.code === 'SCHEMATIC_INVALID_CONFIG' && error.field === key);
+});
+
+test('the content root is accepted only through the core directory setting', () => {
+    assert.equal(resolveSchematicPlacementOptions({}, { schematics_dir: 'custom/packs' }).mode, 'delicate');
+    assert.throws(() => resolveSchematicPlacementOptions({}, { schematics_dir: 4 }),
+        { code: 'SCHEMATIC_INVALID_CONFIG', field: 'schematics_dir' });
+    assert.throws(() => resolveSchematicPlacementOptions({}, { schematic_content_root: 'custom/packs' }),
+        { code: 'SCHEMATIC_INVALID_CONFIG', field: 'schematic_content_root' });
+});
+}
