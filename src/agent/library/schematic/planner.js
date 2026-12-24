@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldToEvents } from 'node:timers/promises';
 import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS } from './placement-options.js';
+import { SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from './operation-memory.js';
 import { candidateOffsets, generateCandidateOrigins, generateSurfaceCandidateOrigins } from './candidate-generator.js';
 import { captureSchematicAttemptIdentity, assertSchematicAttemptCurrent,
     captureSchematicBlockState, isSafeClearingSiteMismatch, schematicCellMatches,
@@ -31,7 +32,8 @@ function rankedRejection(requestedOrigin, placementOrigin, evidence, rank) {
         missingSupportCount: evidence?.missingSupportCount,
         clearing: evidence?.remedy?.clearing,
         destructive: evidence?.remedy?.destructive,
-    }), candidateDistanceSquared: dx * dx + dy * dy + dz * dz, candidateRank: rank });
+    }), ...(typeof evidence?.diagnostic === 'string' ? { diagnostic: evidence.diagnostic.slice(0, 512) } : {}),
+    candidateDistanceSquared: dx * dx + dy * dy + dz * dz, candidateRank: rank });
 }
 
 function closerRejection(candidate, incumbent) {
@@ -182,6 +184,10 @@ export async function planSchematicSite(bot, schematic, {
     if (!schematic?.origin || !Array.isArray(schematic.cells) || typeof evaluate !== 'function') {
         throw new TypeError('policy planning requires a schematic and candidate evaluator');
     }
+    if (!Number.isSafeInteger(elevation) || elevation < 0 ||
+        elevation > SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS) {
+        throw new RangeError(`elevation must be an integer from 0 to ${SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS}`);
+    }
     if (!['first_valid', 'exhaustive'].includes(selection)) throw new RangeError('search selection must be first_valid or exhaustive');
     const context = scanContext ?? createSchematicScanContext(bot, {
         attemptIdentity, isInterrupted, now, yieldControl, maxWorldReads, maxDurationMs,
@@ -248,7 +254,8 @@ export async function planSchematicSite(bot, schematic, {
                     message: error.message, reads: context.stats.reads });
             } else if (error?.code === 'SCHEMATIC_SITE_UNSAFE' || error?.code === 'SCHEMATIC_NO_SITE') {
                 if (evaluationStarted) evaluatedCandidates++;
-                const rejection = rankedRejection(schematic.origin, origin, error.evidence, rank);
+                const evidence = error.evidence ?? { reason: 'policy_rejection', diagnostic: error.message };
+                const rejection = rankedRejection(schematic.origin, origin, evidence, rank);
                 if (closerRejection(rejection, nearestRejection)) nearestRejection = rejection;
             } else {
                 throw error;
@@ -264,7 +271,9 @@ export async function planSchematicSite(bot, schematic, {
     if (incumbent) return Object.freeze({ ...incumbent.candidate,
         search: Object.freeze({ ...incumbent.candidate.search, reads: context.stats.reads,
             candidatesVisited, candidatesTotal: origins.length, truncation }) });
-    const error = planningError('SCHEMATIC_NO_SITE', `No valid ${policy ?? 'schematic'} site was found in the requested search scope`);
+    const diagnostic = nearestRejection?.diagnostic ? `: ${nearestRejection.diagnostic}` : '';
+    const error = planningError('SCHEMATIC_NO_SITE',
+        `No valid ${policy ?? 'schematic'} site was found in the requested search scope${diagnostic}`);
     error.evidence = nearestRejection ?? createSchematicRejectionEvidence({ requestedOrigin: schematic.origin,
         reason: 'unavailable', clearing: 'unproven', destructive: 'unavailable' });
     throw error;

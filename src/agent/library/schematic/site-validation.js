@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldToEvents } from 'node:timers/promises';
 import { MAX_SCHEMATIC_ELEVATION } from './placement-options.js';
+import { SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from './operation-memory.js';
 
 const MAX_VOLUME = 1_000_000;
 const MAX_READS = 250_000;
@@ -489,7 +490,7 @@ function sameBlockState(left, right) {
 /** Inspect only the requested transformed origin; delicate mode never searches for another site. */
 export async function planDelicateSchematicSite(bot, schematic, {
     Vec3Class, attemptIdentity = null, isInterrupted = () => Boolean(bot?.interrupt_code),
-    elevation = 0, allowMidAir,
+    elevation = 0, allowMidAir, inventoryItems, protectedReservations, schematicReservations,
     now = () => performance.now(), yieldControl = yieldToEvents,
     maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS, scanContext = null,
 } = {}) {
@@ -523,6 +524,18 @@ export async function planDelicateSchematicSite(bot, schematic, {
             throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate fixed-site inspection exceeded its time budget');
         }
     };
+    const effectiveElevation = plan.baseOrigin ? plan.origin.y - plan.baseOrigin.y : 0;
+    const pillar = capabilities.canPlaceMidAir || effectiveElevation === 0 ? null : await planElevationPillar(
+        bot, plan, effectiveElevation, bounds,
+        { inventoryItems, protectedReservations, schematicReservations },
+        async (position) => {
+            if (!scanContext && reads >= maxWorldReads) {
+                throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate fixed-site inspection exceeded its world-read budget');
+            }
+            const snapshot = await readSchematicBlockSnapshot(bot, Vec3Class, position, scanContext);
+            if (!scanContext) reads++;
+            return snapshot;
+        }, check);
 
     for (let index = 0; index < plan.cells.length; index++) {
         check();
@@ -546,7 +559,7 @@ export async function planDelicateSchematicSite(bot, schematic, {
         }
     }
     check();
-    const site = Object.freeze({ plan, attemptIdentity: identity, capabilities,
+    const site = Object.freeze({ plan, attemptIdentity: identity, capabilities, ...(pillar ? { pillar } : {}),
         snapshots: Object.freeze(snapshots), complete: true });
     return Object.freeze({ dx: 0, dz: 0, obstructions: missing, complete: true, site,
         search: Object.freeze({ reads, candidatesVisited: 1, candidatesTotal: 1, strategy: 'fixed', selection: 'first_valid' }) });
@@ -614,6 +627,177 @@ function isSolidNonLiquid(snapshot) {
     return Boolean(snapshot && snapshot.boundingBox === 'block' && !AIR_NAMES.has(snapshot.name) && !isLiquidSnapshot(snapshot));
 }
 
+const FALLING_BLOCK_NAMES = new Set([
+    'sand', 'red_sand', 'gravel', 'suspicious_sand', 'suspicious_gravel', 'dragon_egg',
+    'anvil', 'chipped_anvil', 'damaged_anvil', 'pointed_dripstone',
+]);
+const SPECIAL_PILLAR_MATERIAL = /(?:^|_)(?:chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|beacon|command_block|structure_block|jigsaw|door|trapdoor|fence|gate|wall|stairs|slab|button|lever|pressure_plate|sign|banner|bed|rail|torch|lantern|campfire|candle|pot|lectern|bell|jukebox|note_block|brewing_stand|anvil|head|skull|redstone|tnt|cake|flower_pot|concrete_powder|crafting_table|enchanting_table|bookshelf|conduit|composter|daylight_detector|tripwire_hook|piston|observer|repeater|comparator)(?:_|$)/;
+
+function blockIsFalling(definition, tags) {
+    return definition?.gravity === true || definition?.falling === true || FALLING_BLOCK_NAMES.has(definition?.name) ||
+        tags.some((tag) => /(?:^|:)(?:falling|gravity)(?:_|$)/i.test(tag));
+}
+
+function isEligiblePillarMaterial(bot, definition) {
+    const name = definition?.name;
+    const tags = typeof name === 'string' ? registeredBlockTags(bot, { name, stateId: definition.defaultState, tags: definition.tags }) : [];
+    const item = typeof name === 'string' ? bot.registry?.itemsByName?.[name] : null;
+    const itemId = item?.id;
+    const states = definition?.states;
+    return typeof name === 'string' && /^[a-z0-9_]+$/.test(name) &&
+        bot.registry?.blocksByName?.[name] === definition && definition.boundingBox === 'block' &&
+        typeof definition.material === 'string' && /^mineable\/(?:axe|pickaxe|shovel|hoe|shears)$/.test(definition.material) &&
+        Array.isArray(states) && states.length === 0 && Number.isSafeInteger(definition.defaultState) &&
+        bot.registry?.blocksByStateId?.[definition.defaultState] === definition &&
+        Number.isSafeInteger(itemId) && item.id === itemId && bot.registry?.items?.[itemId] === item &&
+        !isLiquidSnapshot({ name, properties: {}, tags }) && !blockIsFalling(definition, tags) &&
+        definition.blockEntity == null && definition.blockEntityType == null && definition.interactive !== true &&
+        !SPECIAL_PILLAR_MATERIAL.test(name) && !tags.some((tag) => /(?:interactive|block.?entity|falling)/i.test(tag));
+}
+
+function inventoryCounts(bot) {
+    let stacks;
+    try { stacks = bot.inventory?.items?.(); } catch { stacks = null; }
+    if (!Array.isArray(stacks)) return null;
+    const counts = new Map();
+    for (const stack of stacks) {
+        const item = Number.isSafeInteger(stack?.type) ? bot.registry?.items?.[stack.type] : null;
+        if (!item || item.id !== stack.type || bot.registry?.itemsByName?.[item.name] !== item ||
+            !Number.isSafeInteger(stack.count) || stack.count < 0) continue;
+        counts.set(item.name, (counts.get(item.name) ?? 0) + stack.count);
+    }
+    return counts;
+}
+
+function reservationCount(reservations, name) {
+    if (reservations instanceof Map) return reservations.get(name) ?? 0;
+    return reservations && typeof reservations === 'object' ? reservations[name] ?? 0 : 0;
+}
+
+function isProtectedInventoryReservation(bot, name, reservations) {
+    const until = reservations instanceof Map ? reservations.get(name) : reservations?.[name];
+    const protectedUntil = until ?? bot.reserved_blocks?.get?.(name);
+    return Number.isFinite(protectedUntil) && protectedUntil > Date.now();
+}
+
+function planPillarAllocations(bot, plan, elevation, { inventoryItems, protectedReservations, schematicReservations } = {}) {
+    const inventory = Array.isArray(inventoryItems) ? (() => {
+        const counts = new Map();
+        for (const stack of inventoryItems) {
+            const item = Number.isSafeInteger(stack?.type) ? bot.registry?.items?.[stack.type] : null;
+            if (!item || item.id !== stack.type || bot.registry?.itemsByName?.[item.name] !== item ||
+                !Number.isSafeInteger(stack.count) || stack.count < 0) continue;
+            counts.set(item.name, (counts.get(item.name) ?? 0) + stack.count);
+        }
+        return counts;
+    })() : inventoryCounts(bot);
+    const schematicRequired = new Map();
+    for (const cell of plan.cells) {
+        if (!AIR_NAMES.has(cell.name)) schematicRequired.set(cell.name, (schematicRequired.get(cell.name) ?? 0) + 1);
+    }
+    const candidates = Object.values(bot.registry?.blocksByName ?? {}).filter((definition) =>
+        isEligiblePillarMaterial(bot, definition)).map(({ name }) => ({ name,
+        available: inventory === null ? 0 : inventory.get(name) ?? 0,
+        reserved: Math.max(schematicRequired.get(name) ?? 0, reservationCount(schematicReservations, name)),
+    })).filter(({ name }) => !isProtectedInventoryReservation(bot, name, protectedReservations) && !name.startsWith('suspicious_'))
+        .map((entry) => ({ ...entry, available: Math.max(0, entry.available - entry.reserved) }))
+        .filter(({ available }) => available > 0).sort((left, right) => left.name.localeCompare(right.name));
+
+    let remaining = elevation;
+    const allocations = [];
+    for (const candidate of candidates) {
+        if (remaining === 0) break;
+        const count = Math.min(remaining, candidate.available);
+        if (count > 0) allocations.push(Object.freeze({ itemName: candidate.name, count }));
+        remaining -= count;
+    }
+    if (remaining > 0) {
+        const eligibleAvailable = inventory === null ? 0 : Object.values(bot.registry?.blocksByName ?? {})
+            .filter((definition) => isEligiblePillarMaterial(bot, definition))
+            .filter(({ name }) => !isProtectedInventoryReservation(bot, name, protectedReservations) && !name.startsWith('suspicious_'))
+            .reduce((sum, { name }) => sum + Math.max(0, (inventory.get(name) ?? 0) - Math.max(
+                schematicRequired.get(name) ?? 0, reservationCount(schematicReservations, name))), 0);
+        throw siteError('SCHEMATIC_SITE_UNSAFE',
+            `Elevated survival pillar requires ${elevation} eligible disposable blocks after schematic reservations; ${eligibleAvailable} are available. Carry ordinary full solid, non-liquid, non-gravity, non-interactive blocks not reserved for the schematic.`);
+    }
+    return Object.freeze(allocations);
+}
+
+async function planElevationPillar(bot, plan, elevation, bounds, options, readSnapshot, check) {
+    if (!elevation) return null;
+    if (!Number.isSafeInteger(elevation) || elevation < 1 || elevation > SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE',
+            `Elevation pillar would exceed the ${SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS}-temporary-block limit`);
+    }
+    const baseOrigin = plan.baseOrigin;
+    if (!baseOrigin || baseOrigin.y + elevation !== plan.origin.y) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', 'Elevated survival planning requires a verified unlifted base origin');
+    }
+    if (!bounds) throw siteError('SCHEMATIC_SITE_UNSAFE', 'Elevated placement requires verified active-dimension bounds');
+
+    const occupied = plan.cells.filter((cell) => !AIR_NAMES.has(cell.name));
+    const lowestY = Math.min(...occupied.map((cell) => cell.position.y));
+    const contacts = occupied.filter((cell) => cell.position.y === lowestY).sort((left, right) => left.index - right.index);
+    let chosen = null;
+    let firstObstruction = null;
+    for (const contact of contacts) {
+        check();
+        const baseContact = Object.freeze({ x: contact.position.x, y: contact.position.y - elevation, z: contact.position.z });
+        const anchor = Object.freeze({ x: baseContact.x, y: baseContact.y - 1, z: baseContact.z });
+        if (anchor.y < bounds.minY || anchor.y >= bounds.maxYExclusive) continue;
+        const anchorSnapshot = await readSnapshot(anchor);
+        if (!isSolidNonLiquid(anchorSnapshot)) continue;
+
+        const positions = Array.from({ length: elevation }, (_, index) => Object.freeze({
+            x: baseContact.x, y: baseContact.y + index, z: baseContact.z,
+        }));
+        if (positions.some(({ y }) => y < bounds.minY || y >= bounds.maxYExclusive)) continue;
+        const overlap = new Set(occupied.map((cell) => `${cell.position.x},${cell.position.y},${cell.position.z}`));
+        if (positions.some((position) => overlap.has(`${position.x},${position.y},${position.z}`))) {
+            throw siteError('SCHEMATIC_SITE_UNSAFE', 'Elevation pillar would overlap a final occupied schematic block');
+        }
+        const shaft = [];
+        let blocked = null;
+        for (const position of positions) {
+            check();
+            const snapshot = await readSnapshot(position);
+            shaft.push(snapshot);
+            if (!AIR_NAMES.has(snapshot.name) || snapshot.attached !== '[null,null,null,null]') {
+                blocked ??= position;
+            }
+        }
+        if (blocked) {
+            firstObstruction ??= blocked;
+            continue;
+        }
+        chosen = { contact: baseContact, anchor, positions, shaft };
+        break;
+    }
+    if (!chosen) {
+        if (firstObstruction) {
+            throw siteError('SCHEMATIC_SITE_UNSAFE',
+                `Elevation pillar shaft is blocked at ${firstObstruction.x},${firstObstruction.y},${firstObstruction.z}; choose a clear anchored column.`);
+        }
+        throw siteError('SCHEMATIC_SITE_UNSAFE',
+            'Elevated survival placement requires a solid ground anchor directly below a lowest occupied contact column within dimension bounds. Add an anchor or choose another site.');
+    }
+
+    const allocations = planPillarAllocations(bot, plan, elevation, options);
+    const materialQueue = allocations.flatMap(({ itemName, count }) => Array(count).fill(itemName));
+    const temporaryBlocks = Object.freeze(chosen.positions.map((position, index) => Object.freeze({
+        position,
+        priorState: 'minecraft:air',
+        expectedState: `minecraft:${materialQueue[index]}`,
+        status: 'planned',
+    })));
+    if (temporaryBlocks.length > SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE',
+            `Elevation pillar exceeds the ${SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS}-temporary-block limit`);
+    }
+    return Object.freeze({ elevation, contact: chosen.contact, anchor: chosen.anchor,
+        top: temporaryBlocks.at(-1).position, allocations, positions: Object.freeze(chosen.positions), temporaryBlocks });
+}
+
 /** Prove anchored connectivity without editing; return a stable multi-source BFS placement order. */
 export async function validateDelicatePlacementSupport(bot, candidate, snapshots, {
     Vec3Class, allowMidAir, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
@@ -671,6 +855,7 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
     const occupied = plan.cells.filter((cell) => !AIR_NAMES.has(cell.name));
     const missing = occupied.filter((cell) => !schematicCellSatisfied(snapshots[cell.index], cell));
     const missingByKey = new Map(missing.map((cell) => [key(cell.position), cell]));
+    const pillarTopKey = site.pillar ? key(site.pillar.top) : null;
     const traversable = new Map();
     for (const cell of missing) {
         const definition = bot.registry?.blocksByStateId?.[cell.stateId];
@@ -683,9 +868,14 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
     }
 
     const isAnchored = async (cell) => {
+        let hasPillarSupport = false;
         for (const [dx, dy, dz] of PLACEMENT_SUPPORT_OFFSETS) {
             check();
             const position = { x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz };
+            if (pillarTopKey && key(position) === pillarTopKey) {
+                hasPillarSupport = true;
+                continue;
+            }
             const neighborCell = cellAt(position);
             if (neighborCell) {
                 const neighborSnapshot = snapshots[neighborCell.index];
@@ -694,7 +884,7 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
                 return true;
             }
         }
-        return false;
+        return hasPillarSupport;
     };
 
     const queue = [];
@@ -716,6 +906,29 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
     for (const cell of missing) {
         check();
         if (await isAnchored(cell)) {
+            if (pillarTopKey && PLACEMENT_SUPPORT_OFFSETS.some(([dx, dy, dz]) =>
+                key({ x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz }) === pillarTopKey)) {
+                const definition = bot.registry?.blocksByStateId?.[cell.stateId];
+                const supportSensitive = definition?.boundingBox !== 'block' || blockIsFalling(definition,
+                    registeredBlockTags(bot, { name: cell.name, stateId: cell.stateId }));
+                if (supportSensitive) {
+                    const independentlyAnchored = await (async () => {
+                        for (const [dx, dy, dz] of PLACEMENT_SUPPORT_OFFSETS) {
+                            const position = { x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz };
+                            if (key(position) === pillarTopKey) continue;
+                            const neighborCell = cellAt(position);
+                            if (neighborCell) {
+                                if (!missingByKey.has(key(position)) && isSolidNonLiquid(snapshots[neighborCell.index])) return true;
+                            } else if (isSolidNonLiquid(await snapshotAt(position))) return true;
+                        }
+                        return false;
+                    })();
+                    if (!independentlyAnchored) {
+                        throw siteError('SCHEMATIC_SITE_UNSAFE',
+                            `Temporary pillar would be the only support for final attachment or gravity block ${cell.name} at ${key(cell.position)}; choose an independently anchored contact column.`);
+                    }
+                }
+            }
             queue.push(cell.index);
             queued.add(cell.index);
         }

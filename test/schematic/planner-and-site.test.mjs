@@ -975,6 +975,122 @@ test('elevation is applied once and complete declared grid bounds include empty 
         (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /dimension bounds/.test(error.message));
 });
 
+function elevationPillarFixture({ inventory = [], shaft = new Map(), ground = true, flying = false, contactName = 'stone' } = {}) {
+    const f = supportFixture({ x: 1, y: 3, z: 1 }, [{ x: 0, y: 2, z: 0 }], shaft);
+    const materialNames = ['stone', 'dirt', 'cobblestone', 'oak_planks', 'sand', 'gravel', 'water',
+        'chest', 'torch', 'oak_door', 'falling_stone'];
+    const materialDefinitions = Object.fromEntries(materialNames.map((name, index) => {
+        const special = ['water', 'torch'].includes(name);
+        const stateId = definitions[name]?.stateId ?? 100 + index;
+        const definition = { name, stateId, id: 200 + index, defaultState: stateId,
+            states: [], material: special ? 'default' : 'mineable/pickaxe',
+            boundingBox: special ? 'empty' : 'block' };
+        if (name === 'chest') definition.blockEntity = true;
+        if (name === 'falling_stone') definition.gravity = true;
+        return [name, definition];
+    }));
+    const inventoryCounts = inventory.reduce((counts, name) => counts.set(name, (counts.get(name) ?? 0) + 1), new Map());
+    const inventoryNames = [...inventoryCounts.keys()];
+    const items = [];
+    inventoryNames.forEach((name, index) => { items[300 + index] = { id: 300 + index, name }; });
+    const itemsByName = Object.fromEntries(inventoryNames.map((name, index) => [name, items[300 + index]]));
+    const blocksByName = { ...definitions, ...materialDefinitions };
+    const blocksByStateId = Object.fromEntries(Object.values(blocksByName).map((definition) => [definition.stateId, definition]));
+    f.bot.registry = { ...registry, blocksByName, blocksByStateId, items,
+        itemsByName, tags: { blocks: { falling_blocks: [materialDefinitions.falling_stone.id] } } };
+    f.bot.inventory = { items: () => inventoryNames.map((name, index) => ({ type: 300 + index,
+        count: inventoryCounts.get(name) })) };
+    if (flying) f.bot.entity = { isFlying: true };
+    if (!ground) shaft.delete('0,65,0');
+    if (contactName !== 'stone') {
+        f.schematic = { ...f.schematic, cells: f.schematic.cells.map((cell) => cell.name === 'stone'
+            ? { ...cell, name: contactName, stateId: blocksByName[contactName].stateId } : cell) };
+    }
+    f.bot.blockAt = (position) => {
+        f.reads.push(key(position));
+        if (position.y === 65 && position.x === 0 && position.z === 0 && ground) return block('stone');
+        if (shaft.has(key(position))) return shaft.get(key(position));
+        return block('air');
+    };
+    return f;
+}
+
+test('grounded elevation plans an exact anchored pillar with disjoint deterministic resource reservations', async () => {
+    const f = elevationPillarFixture({ inventory: ['stone', 'stone', 'cobblestone', 'dirt', 'oak_planks'] });
+    const candidate = await planDelicateSchematicSite(f.bot, f.schematic, options({ elevation: 2 }));
+    assert.deepEqual(candidate.site.pillar.contact, { x: 0, y: 66, z: 0 });
+    assert.deepEqual(candidate.site.pillar.anchor, { x: 0, y: 65, z: 0 });
+    assert.deepEqual(candidate.site.pillar.top, { x: 0, y: 67, z: 0 });
+    assert.deepEqual(candidate.site.pillar.positions, [{ x: 0, y: 66, z: 0 }, { x: 0, y: 67, z: 0 }]);
+    assert.deepEqual(candidate.site.pillar.allocations, [
+        { itemName: 'cobblestone', count: 1 }, { itemName: 'dirt', count: 1 },
+    ]);
+    assert.deepEqual(candidate.site.pillar.temporaryBlocks, [
+        { position: { x: 0, y: 66, z: 0 }, priorState: 'minecraft:air',
+            expectedState: 'minecraft:cobblestone', status: 'planned' },
+        { position: { x: 0, y: 67, z: 0 }, priorState: 'minecraft:air',
+            expectedState: 'minecraft:dirt', status: 'planned' },
+    ]);
+    const support = await validateDelicatePlacementSupport(f.bot, candidate, candidate.site.snapshots, options());
+    assert.deepEqual(support.placementOrder, [2]);
+});
+
+test('flight elevation plans no temporary blocks and does not inspect a ground shaft', async () => {
+    const f = elevationPillarFixture({ flying: true, inventory: [] });
+    const candidate = await planDelicateSchematicSite(f.bot, f.schematic, options({ elevation: 2 }));
+    assert.equal(candidate.site.pillar, undefined);
+    assert.deepEqual(f.reads, ['0,66,0', '0,67,0', '0,68,0']);
+});
+
+test('pillar resources exclude liquids, gravity, special blocks, reserved schematic materials, and protected inventory', async () => {
+    const unavailable = elevationPillarFixture({ inventory: ['stone', 'sand', 'gravel', 'water', 'chest', 'torch', 'oak_door', 'falling_stone'] });
+    await assert.rejects(planDelicateSchematicSite(unavailable.bot, unavailable.schematic, options({ elevation: 2 })),
+        (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /requires 2 eligible disposable blocks after schematic reservations; 0 are available/.test(error.message));
+
+    const protectedBlock = elevationPillarFixture({ inventory: ['cobblestone', 'dirt', 'stone', 'stone'] });
+    protectedBlock.bot.reserved_blocks = new Map([['cobblestone', Date.now() + 60_000]]);
+    const candidate = await planDelicateSchematicSite(protectedBlock.bot, protectedBlock.schematic, options({ elevation: 2 }));
+    assert.deepEqual(candidate.site.pillar.allocations, [{ itemName: 'dirt', count: 1 }, { itemName: 'stone', count: 1 }]);
+});
+
+test('elevated survival rejects missing anchors, blocked shafts, and elevation beyond the bounded pillar size', async (t) => {
+    const noAnchor = elevationPillarFixture({ ground: false, inventory: ['cobblestone', 'dirt'] });
+    await assert.rejects(planDelicateSchematicSite(noAnchor.bot, noAnchor.schematic, options({ elevation: 2 })),
+        (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /solid ground anchor/.test(error.message));
+
+    const blocked = elevationPillarFixture({ inventory: ['cobblestone', 'dirt'], shaft: new Map([['0,67,0', block('chest')]]) });
+    await assert.rejects(planDelicateSchematicSite(blocked.bot, blocked.schematic, options({ elevation: 2 })),
+        (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /shaft is blocked at 0,67,0/.test(error.message));
+
+    const f = elevationPillarFixture({ inventory: [] });
+    await assert.rejects(planDelicateSchematicSite(f.bot, f.schematic, options({ elevation: 129 })), RangeError);
+    await t.test('the 128-block ceiling remains an accepted exact boundary', async () => {
+        const max = elevationPillarFixture({ inventory: Array.from({ length: 128 }, () => 'cobblestone') });
+        const plan = await planDelicateSchematicSite(max.bot, max.schematic, options({ elevation: 128 }));
+        assert.equal(plan.site.pillar.temporaryBlocks.length, 128);
+        assert.equal(plan.site.pillar.temporaryBlocks[0].position.y, 66);
+        assert.equal(plan.site.pillar.temporaryBlocks.at(-1).position.y, 193);
+    });
+});
+
+test('temporary pillar cannot be the only support for final gravity or attachment blocks', async () => {
+    const f = elevationPillarFixture({ inventory: ['cobblestone', 'dirt'], contactName: 'torch' });
+    const candidate = await planDelicateSchematicSite(f.bot, f.schematic, options({ elevation: 2 }));
+    await assert.rejects(validateDelicatePlacementSupport(f.bot, candidate, candidate.site.snapshots, options()),
+        (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /only support for final attachment or gravity block torch/.test(error.message));
+});
+
+test('shared site search accepts only candidates with a feasible anchored pillar plan', async () => {
+    const f = elevationPillarFixture({ inventory: ['cobblestone', 'dirt'] });
+    const result = await evaluateSchematicSite(f.bot, f.schematic, {
+        ...options({ elevation: 2, search: true, radius: 0, strategy: 'all' }),
+        policy: 'delicate', search: true,
+    });
+    assert.deepEqual(result.site.pillar.contact, { x: 0, y: 66, z: 0 });
+    assert.equal(result.site.pillar.temporaryBlocks.length, 2);
+    assert.equal(result.site.plan.origin.y, result.site.plan.baseOrigin.y + 2);
+});
+
 test('raise exact-origin planning and maximum upward displacement remain bounded', async () => {
     const f = raiseFixture({ x: 1, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }], raiseWorld([['0,63,0', 'stone']]));
     const evaluator = raiseEvaluator(f);
