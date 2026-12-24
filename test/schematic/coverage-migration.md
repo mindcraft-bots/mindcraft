@@ -165,3 +165,84 @@ Before removing any source suite, this inventory records every original test and
 - **the content root is accepted only through the core directory setting**
 
 **Recorded test/subtest identities:** 73 across four suites. **Destination:** [`planner-and-site.test.mjs`](planner-and-site.test.mjs). **Expectation changes:** none. **Verification:** `npm run test:schematic` passed (191 tests, 0 failures), and `git diff --check` passed after migration and runner updates.
+
+## Task 1.3 — Execution, material, and recovery
+
+Before deleting any source suite, this inventory records every original test
+identity and its destination. The bodies, fixtures, assertions, and cleanup are
+being moved unchanged into [`executor-and-recovery.test.mjs`](executor-and-recovery.test.mjs).
+Each source's declarations remain in a lexical block so fixture names and
+process-local state do not collide after consolidation. No expectation changes
+are intended.
+
+### [`anchor-placement.test.mjs`](anchor-placement.test.mjs) → [`executor-and-recovery.test.mjs`](executor-and-recovery.test.mjs)
+
+1. **strict Sponge v2 reader preserves supported Offset and optional declared-grid anchor** — checks supported Offset, authored anchor, dimensions, and warnings.
+2. **third-party Sponge v2 without custom anchor uses implicit grid origin; malformed metadata rejects** — checks absent/optional anchor behavior and rejects out-of-grid or malformed anchor metadata.
+3. **anchor placement remains a coordinate/state bijection for supported rotations and reflections** — checks transformed coordinate uniqueness, authored anchor placement, and transformed states across rotations/reflections.
+4. **no-anchor transformed grids retain the existing transformed minimum corner** — checks transformed origin and minimum-corner semantics across operations.
+5. **clearing relocation preserves rotated authored anchor and Offset coordinates** — checks relocation retains transformed cell/state mapping and does not overwrite a protected obstruction.
+
+### [`compiler-shopping-list.test.mjs`](compiler-shopping-list.test.mjs) → [`executor-and-recovery.test.mjs`](executor-and-recovery.test.mjs)
+
+1. **production compiler output parses as Sponge v2 and synthetic identity remains release-rejected** — checks emitted structure, shopping-list frequencies/metadata, and rejection of synthetic release identity.
+2. **production encoder exact-release fixture matches the full-grid fallback through runtime preview** — checks active-registry encoding, valid and corrupted-summary fallback equivalence, material shortage output, lookup counts, and temporary `SCHEMATICS_DIR` restoration/cleanup.
+
+### [`continuation.test.mjs`](continuation.test.mjs) → [`executor-and-recovery.test.mjs`](executor-and-recovery.test.mjs)
+
+1. **reconstructs the stored grid minimum once across anchor, Offset, and cardinal rotation** — checks saved origin, full dimensions, cell order, and air cells.
+2. **analyzes the full grid in deterministic order and executes only missing cells after one ask** — checks one confirmation, complete snapshot order, missing-only writes, and completion details.
+3. **a later occupied mismatch rejects before any placement** — checks conflict refusal and zero writes.
+4. **an occupied intended-air cell is rejected and missing-cell support is mandatory** — checks both changed air and absent support refuse without writes.
+5. **fully exact volume reports already complete without placement** — checks already-complete status and zero writes.
+6. **ask revalidates after yes and refuses a changed site without writing** — checks post-confirmation site validation and zero writes.
+7. **raise continuation is refused without an independently verifiable foundation plan** — checks fail-closed foundation policy.
+8. **policy precedence is explicit input, config, then ask; off/deny never inspect memory** — checks policy precedence and no journal read when disabled.
+9. **continuation requires an explicit request and cannot run from a startup-style call** — checks explicit-request requirement.
+10. **replacement during the one-shot ask cancels stale continuation without deleting newer memory** — checks generation identity and preservation of replacement records.
+
+### [`modes.test.mjs`](modes.test.mjs) → [`executor-and-recovery.test.mjs`](executor-and-recovery.test.mjs)
+
+1. **the evaluator boundary exposes only the three core policies** — checks policy inventory, unsupported-policy rejection, and no world reads.
+2. **delicate remains fixed-origin, rejects protected mismatches, and proves placement support** — checks protected-state refusal, fixed origin, support evidence, and no mutation.
+3. **clearing planning recognizes reviewed vegetation without storing consent and rejects protected blocks** — checks vegetation evaluation without consent state and protected-block refusal.
+4. **raise evaluates the lowest supported origin and rejects intersecting entities without mutation** — checks lowest supported placement, entity collision, and no mutation.
+5. **planning results are request-scoped and deterministic without retaining site-selection state** — checks deterministic concurrent independent evaluations, no retained selection state, and no writes.
+
+### [`operation-memory.test.mjs`](operation-memory.test.mjs) → [`executor-and-recovery.test.mjs`](executor-and-recovery.test.mjs)
+
+1. **explicit restart read returns the compact record and never runs it** — checks persisted field whitelist and restart read behavior.
+2. **removed balanced operation records are rejected** — checks removed mode rejection.
+3. **unsupported later-policy records and extra summary data are rejected** — checks exact record validation, required identity, excluded fields, and complete new-record requirements.
+4. **independent instances reread the latest shared record without reviving a stale generation** — checks cross-instance latest-record visibility and stale update/delete rejection.
+5. **a generation replaced during a journal read cannot select another generation record** — checks read-race invalidation and latest generation selection.
+6. **a journal replaced between validation and removal is restored instead of deleted** — checks conditional deletion does not remove a concurrently published record.
+7. **restoring a raced selection never overwrites a still newer published journal** — checks restore race ordering and preservation of the newest record.
+8. **each explicit read validates externally replaced or removed journal data** — checks external replacement, unsupported schema, oversize, symlink, absence, and warning codes.
+9. **unsupported schema and malformed content disable memory with one deterministic warning** — checks repeated invalid reads warn only once.
+10. **oversized journal is rejected before an unbounded read** — checks size ceiling and corruption warning.
+11. **malformed UTF-8 and JSON are rejected as corrupt memory** — checks invalid encoding/content rejection.
+12. **symlinked journal paths are rejected without following the link** — checks unsafe path refusal and untouched target data.
+13. **stale updates and deletes cannot replace or remove a newer operation** — checks generation safety across restart.
+14. **a generation claimed during atomic publication invalidates the in-flight stale write** — checks delayed-write invalidation and latest writer persistence.
+15. **write failures report deterministic memory-unavailable warnings** — checks failed atomic write, stable warning, and no leftover temporary files.
+16. **missing journal warns once while leaving ordinary operation writes available** — checks absent-record warning and later valid update.
+17. **owned execution stops before a later edit when its exact world state changes** — checks fresh-state ownership and no subsequent placement.
+18. **owned execution stops on world identity change and never resumes automatically** — checks world identity cancellation after first edit.
+19. **clearing obtains fresh per-operation consent and exact-state revalidation after consent** — checks consent-time state replacement prevents dig and placement.
+20. **clearing vegetation from an authored-air cell does not place a replacement** — checks obstruction cleanup without replacing an authored-air cell.
+21. **overlapping executions cannot authorize one another** — checks per-bot operation exclusivity and cancellation.
+
+### [`ownership.test.mjs`](ownership.test.mjs) → [`executor-and-recovery.test.mjs`](executor-and-recovery.test.mjs)
+
+1. **simultaneous bots retain their own operation data and placement callbacks** — checks bot-specific callbacks, operation records, and isolated temporary roots.
+2. **overlapping executions on one bot cannot borrow or resume the other operation callback** — checks single-bot exclusion, callback isolation, and cancellation.
+3. **continuation refuses a world identity changed after the confirmation snapshot** — checks post-confirmation identity validation and zero writes.
+4. **explicit continuation refuses legacy records without persisted owner, world, dimension, and fingerprint** — checks rejection before world inspection when identity evidence is incomplete.
+
+**Recorded test identities:** 47 across six suites. **Destination:** one
+thematic suite, [`executor-and-recovery.test.mjs`](executor-and-recovery.test.mjs).
+**Expectation changes:** none. **Verification:** the migrated destination passed
+all 47 cases; `npm run test:schematic` passed (191 tests, 0 failures),
+`npm run test:ownership` passed (50 tests, 0 failures), and `git diff --check`
+passed after the runner update and source removals.
