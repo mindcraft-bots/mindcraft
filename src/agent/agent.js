@@ -17,7 +17,7 @@ import settings from './settings.js';
 import { speak } from './speak.js';
 import { log, validateNameFormat, handleDisconnection } from './connection_handler.js';
 
-const SCHEMATIC_ACTION_COMMANDS = new Set(['!buildSchematic', '!continueSchematic']);
+const SCHEMATIC_ACTION_COMMANDS = new Set(['!buildSchematic', '!continueSchematic', '!findSchematicSite']);
 
 // Run synchronous work immediately while retaining promise rejection and return semantics.
 const promiseFromSync = fn => new Promise(resolve => resolve(fn()));

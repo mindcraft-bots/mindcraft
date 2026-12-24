@@ -35,7 +35,8 @@ function minimalSponge(state = 'stone') {
 
 async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 128,
     botPosition = { x: 0.5, y: 64, z: 0.5 }, entityHeight = 1.8,
-    defaultBlock = 'air', schematicState = 'stone', onEquip = () => {} } = {}) {
+    defaultBlock = 'air', schematicState = 'stone', onEquip = () => {}, inventoryItems = [],
+    allowTemporaryRemoval = false } = {}) {
     const previousDirectory = process.env.SCHEMATICS_DIR;
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-production-search-'));
     process.env.SCHEMATICS_DIR = root;
@@ -53,32 +54,43 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
         name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
         diggable: name !== 'air' && name !== 'water',
         boundingBox: name === 'air' || name === 'water' ? 'empty' : 'block', tags: [],
+        ...(name === 'stone' ? { material: 'mineable/pickaxe' } : {}),
     }]));
     const runtimeBlock = (name, position) => ({ ...definitions[name], stateId: definitions[name].stateId,
         properties: {}, position: { ...position }, getProperties: () => ({}), entity: null, blockEntity: null, nbt: null });
     const bot = new EventEmitter();
     let placements = 0;
     let digs = 0;
+    let blockReads = 0;
+    let inventoryReads = 0;
+    const stoneItem = { id: definitions.stone.stateId, name: 'stone' };
     Object.assign(bot, {
         version: '1.21.6', registry: { version: { dataVersion: 1234 }, blocksByName: definitions,
             blocksByStateId: Object.fromEntries(Object.values(definitions).map((block) => [block.stateId, block])),
+            items: { [stoneItem.id]: stoneItem }, itemsByName: { stone: stoneItem },
             dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: dimensionHeight } } },
         world: {}, game: { dimension: 'overworld', gameMode: 'survival', minY: 0, height: dimensionHeight },
         _client: Object.assign(new EventEmitter(), { host: 'search.test', port: 25565 }),
         entity: { position: { ...botPosition }, eyeHeight: 1.62, width: 0.6, height: entityHeight },
         entities: {}, interrupt_code: false, health: 20,
         blockAt(position) {
+            blockReads++;
             const key = `${position.x},${position.y},${position.z}`;
             return runtimeBlock(world.get(key) ?? defaultBlock, position);
         },
-        inventory: { items: () => [], findInventoryItem: (name) => ({ name }) },
+        inventory: { items: () => { inventoryReads++; return inventoryItems.map((stack) => ({ ...stack })); },
+            findInventoryItem: (name) => ({ name }) },
         equip: () => { onEquip({ bot, world }); return Promise.resolve(); },
         lookAt: () => Promise.resolve(), stopDigging() {}, chat() {},
         placeBlock(support, face) {
             placements++;
             world.set(`${support.position.x + face.x},${support.position.y + face.y},${support.position.z + face.z}`, 'stone');
         },
-        dig() { digs++; throw new Error('delicate and planning must never dig'); },
+        dig(block) {
+            digs++;
+            if (!allowTemporaryRemoval || !block?.position) throw new Error('delicate and planning must never dig');
+            world.set(`${block.position.x},${block.position.y},${block.position.z}`, 'air');
+        },
     });
     bot.pathfinder = { setGoal() {} };
     const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
@@ -90,7 +102,8 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
             bot.output = '';
             return { message, interrupted: false, timedout: false };
         } } };
-    return { agent, bot, world, counts: () => ({ placements, digs }),
+    return { agent, bot, world, root, memory, counts: () => ({ placements, digs }),
+        observations: () => ({ blockReads, inventoryReads }),
         setClearConsent(callback) { agent.requestSchematicClearConsent = callback; } };
 }
 
@@ -101,19 +114,24 @@ function activeRegistrySponge(registry, state) {
         byteArray('BlockData', [0])]);
 }
 
-test('shared registry exposes exactly the four schematic core commands', () => {
+test('shared registry exposes the read-only finder alongside the schematic core commands', () => {
     const schematicNames = getCommandSpec().map(({ name }) => name)
         .filter((name) => /Schematic|Schematics/.test(name)).sort();
     assert.deepEqual(schematicNames, [
-        'buildSchematic', 'continueSchematic', 'listSchematics', 'previewSchematicMaterials',
+        'buildSchematic', 'continueSchematic', 'findSchematicSite', 'listSchematics', 'previewSchematicMaterials',
     ]);
-    assert.equal(getCommand('!findSchematicSite'), undefined);
+    assert.ok(getCommand('!findSchematicSite'));
+    const metadata = getCommandSpec().find(({ name }) => name === 'findSchematicSite');
+    assert.ok(['elevation', 'lift'].every((alias) => metadata.params.some(({ name }) => name === alias)));
+    assert.equal(metadata.action, true);
 });
 
-test('build metadata supports exact name or prefix, search, coordinates, and cardinal orientation', () => {
+test('build and finder metadata share canonical elevation aliases, selection, coordinates, and orientation', () => {
     const build = getCommand('buildSchematic');
-    assert.ok(['pack', 'name', 'prefix', 'search', 'x', 'y', 'z', 'orientation']
+    const finder = getCommand('findSchematicSite');
+    assert.ok(['pack', 'name', 'prefix', 'search', 'x', 'y', 'z', 'orientation', 'elevation', 'lift']
         .every((key) => Object.hasOwn(build.params, key)));
+    assert.deepEqual(Object.keys(build.params), Object.keys(finder.params));
     assert.ok(['option', 'options', 'maxTier', 'gradingMaxCut', 'clearSite']
         .every((key) => !Object.hasOwn(build.params, key)));
     assert.match(build.params.radius.description, /default 12 with search enabled, otherwise 4/);
@@ -126,6 +144,67 @@ test('build metadata supports exact name or prefix, search, coordinates, and car
     const validated = buildCommand(parsed.commandName, parsed.params);
     assert.equal(validated.error, undefined);
     assert.deepEqual(validated.params, parsed.params);
+});
+
+test('parser-dispatched build and finder share effective elevation while finder remains read-only and authority-bound', async (t) => {
+    const inventoryItems = [{ type: 1, count: 4 }];
+    const initialWorld = new Map([['0,63,0', 'stone']]);
+    const f = await productionBuildFixture(t, new Map(initialWorld), {
+        inventoryItems, allowTemporaryRemoval: true,
+    });
+    const findRequest = parseSchematicRequest('Andy, where can you build pack/house at height 2 at 0 64 0', { botName: 'Andy' });
+    assert.deepEqual(findRequest, { kind: 'request', commandName: '!findSchematicSite',
+        params: { pack: 'pack', name: 'house', elevation: 2, x: 0, y: 64, z: 0 } });
+    const findCommand = buildCommand(findRequest.commandName, findRequest.params);
+    assert.equal(findCommand.error, undefined);
+    const preview = await executeCommand(f.agent, findCommand);
+    assert.match(preview, /effective origin 0,66,0/);
+    assert.match(preview, /ground anchor required at 0,63,0/i);
+    assert.match(preview, /stone x2/);
+    assert.match(preview, /read-only preview/i);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+    assert.deepEqual([...f.world], [...initialWorld], 'finder does not edit world blocks');
+    assert.deepEqual(inventoryItems, [{ type: 1, count: 4 }], 'finder only observes, never reserves or consumes inventory');
+    assert.ok(f.observations().blockReads > 0);
+    assert.ok(f.observations().inventoryReads > 0, 'survival feasibility reads a fresh inventory snapshot');
+    await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' },
+        'finder does not create an operation journal');
+
+    const buildRequest = parseSchematicRequest('Andy, build pack/house lift 2 at 0 64 0', { botName: 'Andy' });
+    assert.deepEqual(buildRequest.params, findRequest.params, 'natural-language elevation aliases normalize to the same handler options');
+    const buildResult = await executeCommand(f.agent, buildCommand(buildRequest.commandName, buildRequest.params));
+    assert.match(buildResult, /completed .* at 0,66,0/);
+    assert.equal(f.world.get('0,66,0'), 'stone', 'build applies the exact previewed effective origin');
+    assert.equal(f.world.get('0,64,0'), 'air');
+    assert.equal(f.world.get('0,65,0'), 'air');
+    assert.deepEqual(f.counts(), { placements: 3, digs: 2 }, 'build journals and cleans only its two temporary pillar blocks');
+
+    assert.match(buildCommand('findSchematicSite', { pack: 'pack', name: 'house', allowMidAir: true }).error, /no param 'allowMidAir'/);
+    assert.equal(parseSchematicRequest('Andy, where can you build pack/house allowMidAir=true', { botName: 'Andy' }).kind, 'error',
+        'request text cannot grant a runtime capability');
+});
+
+test('finder returns actionable grounded-survival resource diagnostics without side effects', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]));
+    const request = parseSchematicRequest('Andy, where can you build pack/house lift 2 at 0 64 0', { botName: 'Andy' });
+    const result = await executeCommand(f.agent, buildCommand(request.commandName, request.params));
+    assert.match(result, /requires 2 eligible disposable blocks.*0 are available/i);
+    assert.match(result, /carry ordinary full solid, non-liquid, non-gravity/i);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+    await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
+});
+
+test('finder trusts live bot capability observations, not request-supplied capability options', async (t) => {
+    const f = await productionBuildFixture(t);
+    f.bot.entity.isFlying = true;
+    const request = parseSchematicRequest('Andy, where can you build pack/house at height 2 at 0 64 0', { botName: 'Andy' });
+    const result = await executeCommand(f.agent, buildCommand(request.commandName, request.params));
+    assert.match(result, /effective origin 0,66,0/);
+    assert.match(result, /mid_air/i);
+    assert.match(result, /no ground anchor or temporary pillar is required/i);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+    assert.ok(f.observations().blockReads > 0, 'the finder still validates the actual schematic footprint');
+    await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
 });
 
 test('production dispatch relocates delicate builds without digging and preserves exact placement when search is off', async (t) => {
@@ -296,7 +375,7 @@ test('schematic search radius resolves explicit, configured, and conditional fal
         (error) => error.code === 'SCHEMATIC_INVALID_CONFIG' && error.field === 'radius');
 });
 
-test('named validation rejects omitted finder, option/tier, and grading/destructive parameters', () => {
+test('named validation rejects unknown options and unsupported grading/destructive policies', () => {
     for (const params of [
         { pack: 'p', name: 'n', option: 1 },
         { pack: 'p', name: 'n', options: 2 },

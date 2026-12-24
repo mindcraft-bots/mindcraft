@@ -1712,6 +1712,24 @@ test('mid-air support-only bypass creates no pillar; capability loss pauses befo
     assert.equal(edits, 0);
 });
 
+test('a capability lost after an anchorless preview is not reused by later execution', async () => {
+    const f = elevatedExecutionFixture({ inventory: 0, flying: true });
+    const preview = await evaluateSchematicSite(f.bot, f.schematic, {
+        policy: 'delicate', elevation: 2, Vec3Class: f.Vec3Class,
+    });
+    assert.equal(preview.site.capabilities.canPlaceMidAir, true);
+    assert.equal(preview.site.pillar, undefined, 'the authoritative flight observation avoids temporary support during preview');
+
+    f.bot.entity.isFlying = false;
+    let edits = 0;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+        placementOptions: { mode: 'delicate', elevation: 2 },
+        placeCell: () => { edits++; },
+    }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.equal(edits, 0, 'later execution applies grounded-survival requirements instead of trusting the preview');
+});
+
 test('partial pillar placement cleans confirmed entries and retains an unconfirmed write-ahead entry', async (t) => {
     const f = elevatedExecutionFixture();
     const root = await temporaryRoot(t);
