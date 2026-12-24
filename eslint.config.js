@@ -1,19 +1,35 @@
 // eslint.config.js
 import globals from "globals";
+import { defineConfig } from "eslint/config";
 import pluginJs from "@eslint/js";
+import json from "@eslint/json";
+import markdown from "@eslint/markdown";
 import noFloatingPromise from "eslint-plugin-no-floating-promise";
 
 /** @type {import('eslint').Linter.Config[]} */
-export default [
+export default defineConfig([
+  // First, import the recommended configuration
   {
-    ignores: ["test/schematic/compiler-shopping-list.test.mjs"],
+    ...pluginJs.configs.recommended,
+    files: ["**/*.{js,mjs,cjs}"],
   },
 
-  // First, import the recommended configuration
-  pluginJs.configs.recommended,
+  {
+    files: ["**/*.json"],
+    plugins: { json },
+    language: "json/json",
+    extends: ["json/recommended"],
+  },
+  {
+    files: ["**/*.md"],
+    plugins: { markdown },
+    language: "markdown/gfm",
+    extends: ["markdown/recommended"],
+  },
 
   // Then override or customize specific rules
   {
+    files: ["**/*.{js,mjs,cjs}"],
     plugins: {
       "no-floating-promise": noFloatingPromise,
     },
@@ -41,4 +57,4 @@ export default [
       },
     },
   },
-];
+]);
