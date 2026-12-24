@@ -2,8 +2,9 @@ import settings from '../../settings.js';
 
 const MAX_SEARCH_RADIUS = 16;
 const SEARCH_ENABLED_DEFAULT_RADIUS = 12;
+export const MAX_SCHEMATIC_ELEVATION = 128;
 
-export const DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS = Object.freeze({
+export const DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS = Object.freeze(Object.defineProperty({
     mode: 'delicate',
     radius: 4,
     threshold: 9,
@@ -11,7 +12,7 @@ export const DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS = Object.freeze({
     step: 2,
     selection: 'first_valid',
     bisectDepth: 2,
-});
+}, 'elevation', { value: 0, enumerable: false }));
 
 export const SCHEMATIC_PLACEMENT_MODES = Object.freeze([
     'delicate', 'raise', 'clearing',
@@ -19,6 +20,7 @@ export const SCHEMATIC_PLACEMENT_MODES = Object.freeze([
 
 const OPTION_DEFINITIONS = Object.freeze([
     { argument: 'mode', setting: 'schematic_placement_mode', fallback: 'mode' },
+    { argument: 'elevation', setting: null, fallback: 'elevation' },
     { argument: 'radius', setting: 'schematic_search_radius', fallback: 'radius' },
     { argument: 'threshold', setting: 'schematic_search_threshold', fallback: 'threshold' },
     { argument: 'strategy', setting: 'schematic_search_strategy', fallback: 'strategy' },
@@ -28,9 +30,10 @@ const OPTION_DEFINITIONS = Object.freeze([
 ]);
 
 const ALLOWED_ARGUMENTS = new Set(OPTION_DEFINITIONS.map(({ argument }) => argument));
+ALLOWED_ARGUMENTS.add('lift');
 const ALLOWED_SETTINGS = new Set([
     'schematic_placement_mode',
-    ...OPTION_DEFINITIONS.slice(1).map(({ setting }) => setting),
+    ...OPTION_DEFINITIONS.slice(1).map(({ setting }) => setting).filter(Boolean),
 ]);
 
 export class SchematicPlacementOptionsError extends TypeError {
@@ -53,6 +56,14 @@ function validateValue(argument, value, source) {
         if (!SCHEMATIC_PLACEMENT_MODES.includes(value)) {
             fail(source === 'settings' ? 'SCHEMATIC_INVALID_CONFIG' : 'SCHEMATIC_INVALID_OPTION', argument,
                 `${label} must be delicate, raise, or clearing`);
+        }
+        return;
+    }
+    if (argument === 'elevation') {
+        const valid = Number.isSafeInteger(value) && value >= 0 && value <= MAX_SCHEMATIC_ELEVATION;
+        if (!valid) {
+            fail(source === 'settings' ? 'SCHEMATIC_INVALID_CONFIG' : 'SCHEMATIC_INVALID_OPTION', argument,
+                `${label} must be an integer from 0 to ${MAX_SCHEMATIC_ELEVATION}`);
         }
         return;
     }
@@ -110,6 +121,7 @@ export function resolveSchematicPlacementOptions(namedArgs = {}, config = settin
 
     // A bad local value is a configuration error even when a command supplies an override.
     for (const { argument, setting } of OPTION_DEFINITIONS) {
+        if (!setting) continue;
         const configuredValue = config[setting];
         if (configuredValue !== undefined && configuredValue !== null) {
             validateValue(argument, configuredValue, 'settings');
@@ -119,10 +131,21 @@ export function resolveSchematicPlacementOptions(namedArgs = {}, config = settin
     const resolved = {};
     const sources = {};
     for (const { argument, setting, fallback } of OPTION_DEFINITIONS) {
-        const explicitValue = namedArgs[argument];
-        const configuredValue = config[setting];
+        const hasElevation = namedArgs.elevation !== undefined && namedArgs.elevation !== null;
+        const hasLift = namedArgs.lift !== undefined && namedArgs.lift !== null;
+        let explicitValue = argument === 'elevation'
+            ? (hasElevation ? normalizeElevation(namedArgs.elevation, 'elevation')
+                : hasLift ? normalizeElevation(namedArgs.lift, 'lift') : undefined)
+            : namedArgs[argument];
+        const configuredValue = setting ? config[setting] : undefined;
+        if (argument === 'elevation' && hasElevation && hasLift) {
+            const liftValue = normalizeElevation(namedArgs.lift, 'lift');
+            if (explicitValue !== liftValue) {
+                fail('SCHEMATIC_CONFLICTING_OPTION', 'elevation', 'options elevation and lift must have the same value');
+            }
+        }
         if (explicitValue !== undefined && explicitValue !== null) {
-            validateValue(argument, explicitValue, 'argument');
+            if (argument !== 'elevation') validateValue(argument, explicitValue, 'argument');
             resolved[argument] = explicitValue;
             sources[argument] = 'argument';
         } else if (configuredValue !== undefined && configuredValue !== null) {
@@ -136,10 +159,26 @@ export function resolveSchematicPlacementOptions(namedArgs = {}, config = settin
         }
     }
 
-    return Object.freeze({
+    const hasExplicitElevation = sources.elevation === 'argument';
+    if (!hasExplicitElevation) {
+        delete resolved.elevation;
+        delete sources.elevation;
+    }
+    const result = {
         ...resolved,
         modeSource: sources.mode,
         sources: Object.freeze(sources),
         allowsReviewedVegetationClearing: resolved.mode === 'clearing',
-    });
+    };
+    if (!hasExplicitElevation) Object.defineProperty(result, 'elevation', { value: 0, enumerable: false });
+    return Object.freeze(result);
+}
+
+function normalizeElevation(value, alias) {
+    const normalized = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+    if (!Number.isSafeInteger(normalized) || normalized < 0 || normalized > MAX_SCHEMATIC_ELEVATION) {
+        fail('SCHEMATIC_INVALID_OPTION', alias,
+            `option ${alias} must be an integer from 0 to ${MAX_SCHEMATIC_ELEVATION}`);
+    }
+    return normalized;
 }

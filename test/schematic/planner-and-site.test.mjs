@@ -1151,6 +1151,24 @@ test('named arguments override settings and defaults without losing zero radius'
     assert.equal(resolveSchematicPlacementOptions({ radius: null }, { schematic_search_radius: 8 }).radius, 8);
 });
 
+test('elevation and lift resolve to one bounded canonical integer', () => {
+    assert.equal(resolveSchematicPlacementOptions({}, {}).elevation, 0);
+    assert.equal(resolveSchematicPlacementOptions({ elevation: 128 }, {}).elevation, 128);
+    assert.equal(resolveSchematicPlacementOptions({ lift: '7' }, {}).elevation, 7);
+    assert.deepEqual(resolveSchematicPlacementOptions({ elevation: '8', lift: 8 }, {}).elevation, 8);
+    assert.equal(resolveSchematicPlacementOptions({ lift: 3 }, {}).sources.elevation, 'argument');
+
+    for (const invalid of [-1, 129, 1.5, Number.NaN, Number.POSITIVE_INFINITY,
+        '-1', '1.5', '1e2', ' 2', '', 'not-a-number']) {
+        assert.throws(() => resolveSchematicPlacementOptions({ elevation: invalid }, {}),
+            (error) => error.code === 'SCHEMATIC_INVALID_OPTION');
+        assert.throws(() => resolveSchematicPlacementOptions({ lift: invalid }, {}),
+            (error) => error.code === 'SCHEMATIC_INVALID_OPTION');
+    }
+    assert.throws(() => resolveSchematicPlacementOptions({ elevation: 4, lift: 5 }, {}),
+        { code: 'SCHEMATIC_CONFLICTING_OPTION', field: 'elevation' });
+});
+
 test('every policy is distinct and only clearing enables reviewed vegetation clearing', () => {
     for (const mode of ['delicate', 'raise', 'clearing']) {
         const result = resolveSchematicPlacementOptions({ mode }, {});

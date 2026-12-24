@@ -7,7 +7,7 @@ import { readValidatedSchematicTree } from './readers.js';
 import { createActiveRegistryAdapter, requireExactJavaRelease, resolveCanonicalBlockStates } from './registry.js';
 import { captureSchematicAttemptIdentity, captureSchematicBlockState, schematicCellSatisfied,
     assertSchematicAttemptCurrent } from './site-validation.js';
-import { validateSchematicOperationRecord } from './operation-memory.js';
+import { assertSchematicOperationRecoverySupported, validateSchematicOperationRecord } from './operation-memory.js';
 import { executeSchematicContinuation } from './executor.js';
 import { transformSchematic } from './transforms.js';
 import settings from '../../settings.js';
@@ -128,6 +128,7 @@ export async function analyzeSchematicContinuation({ bot, record: recordValue, l
     yieldControl = async () => {}, maxWorldReads = MAX_CONTINUATION_READS, maxDurationMs = MAX_CONTINUATION_MS,
     catalogOptions } = {}) {
     const record = validateSchematicOperationRecord(recordValue);
+    assertSchematicOperationRecoverySupported(record);
     if (!bot || typeof bot.blockAt !== 'function' || typeof Vec3Class !== 'function' || typeof loadSchematic !== 'function') {
         throw new TypeError('bot inspection, vector class, and validated schematic loader are required');
     }
@@ -228,6 +229,7 @@ export async function continueRememberedSchematic({ bot, memory, explicitRequest
         throw continuationError('SCHEMATIC_CONTINUATION_CONFIRMATION_REQUIRED', 'Ask policy requires a transient yes/no callback');
     }
     const { record, identity } = await memory.read();
+    assertSchematicOperationRecoverySupported(record);
     onSelection({ record, identity });
     if (!record) return Object.freeze({ status: 'unavailable', policy, reason: 'missing-or-invalid-journal' });
     const baseInterrupted = executionOptions.isInterrupted ?? (() => Boolean(bot?.interrupt_code));

@@ -19,8 +19,9 @@ import { transformBlockState, transformSchematic } from '../../src/agent/library
 import { analyzeSchematicContinuation, continueRememberedSchematic, reconstructSchematicGridMinimum,
     resolveSchematicContinuationPolicy } from '../../src/agent/library/schematic/continuation.js';
 import { createSchematicOperationMemory, SCHEMATIC_OPERATION_MEMORY_MAX_BYTES,
+    SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS, SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES,
     validateSchematicOperationRecord } from '../../src/agent/library/schematic/operation-memory.js';
-import { executeSchematic } from '../../src/agent/library/schematic/executor.js';
+import { executeSchematic, executeSchematicContinuation } from '../../src/agent/library/schematic/executor.js';
 import { evaluateSchematicSite, schematicSiteEvaluatorPolicies } from '../../src/agent/library/schematic/site-evaluators.js';
 
 // Migrated from anchor-placement.test.mjs; block scope preserves that module's fixture isolation.
@@ -739,6 +740,26 @@ const record = Object.freeze({
     contentFingerprint: 'b'.repeat(64),
 });
 
+const temporaryBlock = (index, overrides = {}) => ({
+    position: { x: index, y: 64, z: 35 },
+    priorState: 'minecraft:air',
+    expectedState: 'minecraft:stone',
+    status: 'planned',
+    ...overrides,
+});
+
+const version2Record = (overrides = {}) => ({
+    ...record,
+    schemaVersion: 2,
+    origin: { x: -12, y: 68, z: 35 },
+    baseOrigin: { x: -12, y: 64, z: 35 },
+    elevation: 4,
+    operationId: 'operation-1',
+    phase: 'execution',
+    temporaryBlocks: [temporaryBlock(1)],
+    ...overrides,
+});
+
 async function temporaryRoot(t) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-operation-memory-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -791,6 +812,108 @@ test('explicit restart read returns the compact record and never runs it', async
     ]);
     const restarted = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
     assert.deepEqual((await restarted.read()).record, record);
+});
+
+test('version 2 temporary-block records require exact fields, stable identity, and unique bounded positions', () => {
+    const validated = validateSchematicOperationRecord(version2Record());
+    assert.equal(validated.schemaVersion, 2);
+    assert.deepEqual(validated.baseOrigin, { x: -12, y: 64, z: 35 });
+    assert.deepEqual(validated.origin, { x: -12, y: 68, z: 35 });
+    assert.deepEqual(validated.temporaryBlocks[0], {
+        position: { x: 1, y: 64, z: 35 }, priorState: 'minecraft:air',
+        expectedState: 'minecraft:stone', status: 'planned',
+    });
+    assert.throws(() => validateSchematicOperationRecord({ ...version2Record(), extra: true }), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord({ ...version2Record(), schemaVersion: 3 }), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord(version2Record({ operationId: '' })), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord(version2Record({ worldIdentity: 'other-world' })), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord(version2Record({ elevation: 129 })), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord(version2Record({ origin: { x: -12, y: 69, z: 35 } })), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord(version2Record({ phase: 'unknown' })), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord(version2Record({ temporaryBlocks: [
+        temporaryBlock(4), temporaryBlock(4),
+    ] })), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord(version2Record({ temporaryBlocks: [
+        temporaryBlock(4, { position: { x: 1.5, y: 64, z: 35 } }),
+    ] })), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord(version2Record({ temporaryBlocks: [
+        temporaryBlock(4, { status: 'placed' }),
+    ] })), { kind: 'corrupt' });
+
+    const maxEntries = Array.from({ length: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS }, (_, index) =>
+        temporaryBlock(index, { position: { x: index, y: 64, z: 35 } }));
+    assert.equal(validateSchematicOperationRecord(version2Record({ temporaryBlocks: maxEntries })).temporaryBlocks.length,
+        SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS);
+    assert.throws(() => validateSchematicOperationRecord(version2Record({
+        temporaryBlocks: [...maxEntries, temporaryBlock(129, { position: { x: 129, y: 64, z: 35 } })],
+    })), { kind: 'corrupt' });
+});
+
+test('version 2 recovery is refused before analysis or execution and preserves the journal', async (t) => {
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
+    const fixture = executionFixture();
+    let sideEffects = 0;
+    const touch = () => { sideEffects++; };
+    fixture.bot.blockAt = touch;
+    const guardedMemory = { read: () => memory.read(), isCurrent: () => { touch(); return true; },
+        delete: touch, beginOperation: touch, update: touch };
+    const error = { code: 'SCHEMATIC_RECOVERY_UNAVAILABLE' };
+    for (const phase of ['execution', 'cleanup']) {
+        for (const status of [null, 'planned', 'placement_pending', 'confirmed_placed', 'removal_pending', 'removed']) {
+            const saved = version2Record({ phase, temporaryBlocks: status ? [temporaryBlock(1, { status })] : [] });
+            assert.equal(await memory.update(memory.beginOperation(), saved), true);
+            const before = await fs.readFile(journal);
+            assert.deepEqual((await memory.read()).record, validateSchematicOperationRecord(saved));
+            for (const policy of ['allow', 'ask']) {
+                await assert.rejects(continueRememberedSchematic({ bot: fixture.bot, memory: guardedMemory,
+                    explicitRequest: true, explicitPolicy: policy, requestConfirmation: touch, onSelection: touch,
+                    isInterrupted: () => true, loadSchematic: touch, Vec3Class: Vec3, placeCell: touch }), error);
+            }
+            await assert.rejects(analyzeSchematicContinuation({ bot: fixture.bot, record: saved,
+                loadSchematic: touch, Vec3Class: Vec3 }), error);
+            await assert.rejects(executeSchematic(fixture.bot, fixture.schematic, { config: {},
+                operationMemory: guardedMemory, operationRecord: saved, Vec3Class: Vec3, placeCell: touch }), error);
+            await assert.rejects(executeSchematicContinuation(fixture.bot, { complete: true,
+                site: { complete: true, plan: fixture.schematic } }, { operationRecord: saved,
+                Vec3Class: Vec3, placeCell: touch }), error);
+            assert.deepEqual(await fs.readFile(journal), before);
+        }
+    }
+    assert.equal(sideEffects, 0);
+});
+
+test('legacy journals retain 4 KiB decoding while version 2 persists up to the 64 KiB bound', async (t) => {
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const identity = memory.beginOperation();
+    assert.equal(await memory.update(identity, record), true);
+    assert.deepEqual((await memory.read()).record, record);
+
+    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
+    await fs.writeFile(journal, `${JSON.stringify(record)}${' '.repeat(SCHEMATIC_OPERATION_MEMORY_MAX_BYTES)}`);
+    assert.equal((await memory.read()).record, null, 'legacy records cannot use the larger version 2 read allowance');
+
+    const fullEntries = Array.from({ length: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS }, (_, index) =>
+        temporaryBlock(index, { position: { x: index, y: 64, z: 35 },
+            priorState: 'p'.repeat(256), expectedState: 'e' }));
+    let deltaRecord = version2Record({ temporaryBlocks: fullEntries });
+    let delta = SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES - Buffer.byteLength(`${JSON.stringify(deltaRecord)}\n`);
+    assert.ok(delta > 0 && delta <= fullEntries.length * 255);
+    const expandedEntries = fullEntries.map((entry, index) => {
+        const increment = Math.min(delta, 255);
+        delta -= increment;
+        return { ...entry, expectedState: `e${'x'.repeat(increment)}` };
+    });
+    deltaRecord = version2Record({ temporaryBlocks: expandedEntries });
+    assert.equal(Buffer.byteLength(`${JSON.stringify(deltaRecord)}\n`), SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES);
+    assert.equal(await memory.update(memory.beginOperation(), deltaRecord), true);
+    const persisted = await fs.readFile(journal);
+    assert.equal(persisted.length, SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES);
+    assert.deepEqual((await memory.read()).record, validateSchematicOperationRecord(deltaRecord));
+    const overLimit = { ...deltaRecord, operationId: `${deltaRecord.operationId}x` };
+    assert.throws(() => validateSchematicOperationRecord(overLimit), { kind: 'corrupt' });
 });
 
 test('removed balanced operation records are rejected', () => {

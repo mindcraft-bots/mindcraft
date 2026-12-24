@@ -5,6 +5,7 @@ import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchemati
 import { revalidateRaiseCompletedSite, revalidateRaiseEdit, revalidateRaiseSchematicSite } from './raise-planner.js';
 import { evaluateSchematicSite } from './site-evaluators.js';
 import { resolveSchematicPlacementOptions } from './placement-options.js';
+import { assertSchematicOperationRecoverySupported } from './operation-memory.js';
 
 const activeOperations = new WeakMap();
 const sameProperties = (left = {}, right = {}) => {
@@ -57,6 +58,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         stop = () => {}, isInterrupted = () => Boolean(bot?.interrupt_code), requestClearConsent = () => false,
         isClearSiteCurrent = () => true, validateContinuationSupport, operationMemory, operationRecord,
         sourceIdentity = schematic, planOptions = {}, now, yieldControl, maxWorldReads, maxDurationMs } = options;
+    assertSchematicOperationRecoverySupported(operationRecord);
     if (!bot || (typeof bot !== 'object' && typeof bot !== 'function')) throw new TypeError('connected bot required');
     if (typeof Vec3Class !== 'function' || typeof placeCell !== 'function') {
         throw new TypeError('vector implementation and one-cell placement adapter are required');
@@ -327,11 +329,12 @@ export function executeSchematic(bot, schematic, { placementOptions = {}, config
 }
 
 /** Continue only a fresh, fixed-site analysis produced by continuation.js. */
-export function executeSchematicContinuation(bot, candidate, options = {}) {
+export async function executeSchematicContinuation(bot, candidate, options = {}) {
+    assertSchematicOperationRecoverySupported(options.operationRecord);
     if (!candidate?.site?.plan || candidate.complete !== true || candidate.site.complete !== true) {
-        return Promise.reject(executionError('SCHEMATIC_CONTINUATION_INVALID', 'A complete continuation analysis is required'));
+        throw executionError('SCHEMATIC_CONTINUATION_INVALID', 'A complete continuation analysis is required');
     }
-    return executeMode(bot, candidate.site.plan, { ...options, operationMemory: null, operationRecord: null }, 'delicate', candidate);
+    return await executeMode(bot, candidate.site.plan, { ...options, operationMemory: null, operationRecord: null }, 'delicate', candidate);
 }
 
 /** Stop active work without making it resumable. */

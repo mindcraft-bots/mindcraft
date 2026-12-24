@@ -7,13 +7,19 @@ import process from 'node:process';
 import { TextDecoder } from 'node:util';
 
 export const SCHEMATIC_OPERATION_MEMORY_MAX_BYTES = 4096;
+export const SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES = 64 * 1024;
+export const SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS = 128;
 
 const RECORD_KEYS = ['schemaVersion', 'pack', 'name', 'release', 'format', 'origin', 'orientation', 'mode'];
 const CONTEXT_KEYS = ['owner', 'worldIdentity', 'dimension', 'contentFingerprint'];
 const ALL_RECORD_KEYS = [...RECORD_KEYS, ...CONTEXT_KEYS];
+const VERSION_2_KEYS = [...ALL_RECORD_KEYS, 'baseOrigin', 'elevation', 'operationId', 'phase', 'temporaryBlocks'];
 const ORIGIN_KEYS = ['x', 'y', 'z'];
+const TEMPORARY_BLOCK_KEYS = ['position', 'priorState', 'expectedState', 'status'];
 const ORIENTATIONS = new Set(['north', 'east', 'south', 'west']);
 const MODES = new Set(['delicate', 'clearing', 'raise']);
+const TEMPORARY_BLOCK_STATUSES = new Set(['planned', 'placement_pending', 'confirmed_placed', 'removal_pending', 'removed']);
+const OPERATION_PHASES = new Set(['execution', 'cleanup']);
 const runtimeStates = new Map();
 const WARNING_DETAILS = Object.freeze({
     absent: Object.freeze({ code: 'SCHEMATIC_MEMORY_ABSENT', message: 'No remembered schematic operation is available.' }),
@@ -22,6 +28,14 @@ const WARNING_DETAILS = Object.freeze({
     unavailable: Object.freeze({ code: 'SCHEMATIC_MEMORY_UNAVAILABLE', message: 'Remembered schematic operation could not be read; continuation is unavailable.' }),
     write: Object.freeze({ code: 'SCHEMATIC_MEMORY_WRITE_FAILED', message: 'Remembered schematic operation could not be saved; memory is unavailable.' }),
 });
+
+/** Version 2 must not be executed until temporary-block reconciliation exists. */
+export function assertSchematicOperationRecoverySupported(record) {
+    if (record?.schemaVersion === 2) {
+        throw Object.assign(new Error('Version 2 schematic recovery is unavailable; retain the journal until temporary blocks can be reconciled.'),
+            { code: 'SCHEMATIC_RECOVERY_UNAVAILABLE' });
+    }
+}
 
 function memoryError(kind) {
     return Object.assign(new Error(kind), { kind });
@@ -56,8 +70,35 @@ function sameJournalVersion(left, right) {
     return left && right && Object.keys(left).every((key) => left[key] === right[key]);
 }
 
-/** Return a frozen copy of the deliberately small persisted operation contract. */
-export function validateSchematicOperationRecord(value, { requireContinuationContext = false } = {}) {
+function validateIdentityFields(descriptors, expectedKeys) {
+    const field = (key) => descriptors[key].value;
+    if (!boundedLabel(field('pack'), 128) || !boundedLabel(field('name'), 128)
+        || !boundedLabel(field('release'), 32) || !boundedLabel(field('format'), 24)
+        || !ORIENTATIONS.has(field('orientation')) || !MODES.has(field('mode'))) {
+        throw memoryError('corrupt');
+    }
+    if (expectedKeys.includes('owner') && (!boundedLabel(field('owner'), 64)
+        || !(field('worldIdentity') === 'unavailable' || /^[a-f\d]{64}$/.test(field('worldIdentity')))
+        || !boundedLabel(field('dimension'), 128) || typeof field('contentFingerprint') !== 'string'
+        || !/^[a-f\d]{64}$/.test(field('contentFingerprint')))) throw memoryError('corrupt');
+
+    const record = {};
+    for (const key of expectedKeys) record[key] = field(key);
+    return record;
+}
+
+function validateOrigin(value) {
+    const descriptors = ownPlainData(value, ORIGIN_KEYS);
+    const origin = {};
+    for (const axis of ORIGIN_KEYS) {
+        const coordinate = descriptors[axis].value;
+        if (!Number.isSafeInteger(coordinate)) throw memoryError('corrupt');
+        origin[axis] = coordinate;
+    }
+    return Object.freeze(origin);
+}
+
+function validateLegacyRecord(value, { requireContinuationContext = false } = {}) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw memoryError('corrupt');
     const prototype = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) throw memoryError('corrupt');
@@ -72,32 +113,79 @@ export function validateSchematicOperationRecord(value, { requireContinuationCon
     }
     const descriptors = Object.fromEntries(expectedKeys.map((key) => [key, allDescriptors[key]]));
     const field = (key) => descriptors[key].value;
-    if (field('schemaVersion') !== 1 || !boundedLabel(field('pack'), 128)
-        || !boundedLabel(field('name'), 128) || !boundedLabel(field('release'), 32)
-        || !boundedLabel(field('format'), 24) || !ORIENTATIONS.has(field('orientation'))
-        || !MODES.has(field('mode'))) {
-        throw memoryError('corrupt');
-    }
-    if (hasContext && (!boundedLabel(field('owner'), 64) ||
-        !(field('worldIdentity') === 'unavailable' || /^[a-f\d]{64}$/.test(field('worldIdentity'))) ||
-        !boundedLabel(field('dimension'), 128) || typeof field('contentFingerprint') !== 'string' ||
-        !/^[a-f\d]{64}$/.test(field('contentFingerprint')))) {
-        throw memoryError('corrupt');
-    }
-
-    const originDescriptors = ownPlainData(field('origin'), ORIGIN_KEYS);
-    const origin = {};
-    for (const axis of ORIGIN_KEYS) {
-        const coordinate = originDescriptors[axis].value;
-        if (!Number.isSafeInteger(coordinate)) throw memoryError('corrupt');
-        origin[axis] = coordinate;
-    }
-
-    const record = {};
-    for (const key of expectedKeys) record[key] = key === 'origin' ? Object.freeze(origin) : field(key);
+    if (field('schemaVersion') !== 1) throw memoryError('corrupt');
+    const record = validateIdentityFields(descriptors, expectedKeys);
+    record.origin = validateOrigin(field('origin'));
     const encoded = JSON.stringify(record);
     if (Buffer.byteLength(encoded, 'utf8') > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
     return Object.freeze(record);
+}
+
+function validateVersion2Record(value) {
+    const descriptors = ownPlainData(value, VERSION_2_KEYS);
+    const field = (key) => descriptors[key].value;
+    if (field('schemaVersion') !== 2) throw memoryError('corrupt');
+    const record = validateIdentityFields(descriptors, VERSION_2_KEYS);
+    const effectiveOrigin = validateOrigin(field('origin'));
+    const baseOrigin = validateOrigin(field('baseOrigin'));
+    const elevation = field('elevation');
+    if (!Number.isSafeInteger(elevation) || elevation < 0 || elevation > 128
+        || baseOrigin.x !== effectiveOrigin.x || baseOrigin.z !== effectiveOrigin.z
+        || !Number.isSafeInteger(baseOrigin.y + elevation) || baseOrigin.y + elevation !== effectiveOrigin.y
+        || !boundedLabel(field('operationId'), 128) || !OPERATION_PHASES.has(field('phase'))) {
+        throw memoryError('corrupt');
+    }
+
+    const entries = field('temporaryBlocks');
+    if (!Array.isArray(entries) || Object.getPrototypeOf(entries) !== Array.prototype
+        || entries.length > SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS) throw memoryError('corrupt');
+    const arrayDescriptors = Object.getOwnPropertyDescriptors(entries);
+    const arrayKeys = Reflect.ownKeys(arrayDescriptors);
+    if (arrayKeys.length !== entries.length + 1 || arrayKeys.some((key) => key !== 'length'
+        && (typeof key !== 'string' || !/^(0|[1-9]\d*)$/.test(key) || Number(key) >= entries.length))) {
+        throw memoryError('corrupt');
+    }
+    for (let index = 0; index < entries.length; index += 1) {
+        if (!arrayDescriptors[index]?.enumerable || !Object.hasOwn(arrayDescriptors[index], 'value')) {
+            throw memoryError('corrupt');
+        }
+    }
+    const seenPositions = new Set();
+    record.temporaryBlocks = Object.freeze(entries.map((entry) => {
+        const entryDescriptors = ownPlainData(entry, TEMPORARY_BLOCK_KEYS);
+        const position = validateOrigin(entryDescriptors.position.value);
+        const positionKey = `${position.x},${position.y},${position.z}`;
+        const priorState = entryDescriptors.priorState.value;
+        const expectedState = entryDescriptors.expectedState.value;
+        const status = entryDescriptors.status.value;
+        if (seenPositions.has(positionKey) || !boundedLabel(priorState, 256)
+            || !boundedLabel(expectedState, 256) || !TEMPORARY_BLOCK_STATUSES.has(status)) {
+            throw memoryError('corrupt');
+        }
+        seenPositions.add(positionKey);
+        return Object.freeze({ position, priorState, expectedState, status });
+    }));
+    record.origin = effectiveOrigin;
+    record.baseOrigin = baseOrigin;
+    record.elevation = elevation;
+    record.operationId = field('operationId');
+    record.phase = field('phase');
+    if (Buffer.byteLength(`${JSON.stringify(record)}\n`, 'utf8') > SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES) {
+        throw memoryError('corrupt');
+    }
+    return Object.freeze(record);
+}
+
+/** Return a frozen copy of a supported legacy or versioned persisted operation contract. */
+export function validateSchematicOperationRecord(value, options = {}) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw memoryError('corrupt');
+    const versionDescriptor = Object.getOwnPropertyDescriptor(value, 'schemaVersion');
+    if (!versionDescriptor || !Object.hasOwn(versionDescriptor, 'value')) throw memoryError('corrupt');
+    if (versionDescriptor.value === 1) return validateLegacyRecord(value, options);
+    if (versionDescriptor.value === 2) {
+        return validateVersion2Record(value);
+    }
+    throw memoryError('corrupt');
 }
 
 /**
@@ -180,7 +268,7 @@ export function createSchematicOperationMemory({
         if (!dirSnapshot) return null;
         const before = await safeJournalStat();
         if (!before) return null;
-        if (before.size > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
+        if (before.size > SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES) throw memoryError('corrupt');
 
         let handle;
         try {
@@ -188,21 +276,24 @@ export function createSchematicOperationMemory({
             handle = await filesystem.open(journal, fsConstants.O_RDONLY | noFollow);
             const opened = await handle.stat();
             if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) throw memoryError('unsafe');
-            if (opened.size > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
-            const buffer = Buffer.alloc(SCHEMATIC_OPERATION_MEMORY_MAX_BYTES + 1);
+            if (opened.size > SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES) throw memoryError('corrupt');
+            const buffer = Buffer.alloc(SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES + 1);
             let length = 0;
             while (length < buffer.length) {
                 const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
                 if (bytesRead === 0) break;
                 length += bytesRead;
             }
-            if (length > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
+            if (length > SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES) throw memoryError('corrupt');
             await assertSameDirectory(dirSnapshot);
             const after = await safeJournalStat();
             if (!after || !sameJournalVersion(journalVersion(opened), journalVersion(after))) throw memoryError('unsafe');
             let parsed;
             try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length))); }
             catch { throw memoryError('corrupt'); }
+            if (parsed?.schemaVersion === 1 && length > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) {
+                throw memoryError('corrupt');
+            }
             return { record: validateSchematicOperationRecord(parsed), version: journalVersion(after) };
         } finally {
             await handle?.close();
@@ -215,7 +306,9 @@ export function createSchematicOperationMemory({
 
     async function publish(token, record) {
         const bytes = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');
-        if (bytes.length > SCHEMATIC_OPERATION_MEMORY_MAX_BYTES) throw memoryError('corrupt');
+        const maximumBytes = record.schemaVersion === 1
+            ? SCHEMATIC_OPERATION_MEMORY_MAX_BYTES : SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES;
+        if (bytes.length > maximumBytes) throw memoryError('corrupt');
         const dirSnapshot = await safeDirectory(true);
         await assertReplaceableJournal();
         const temporary = path.join(directory, `.last_schematic_op.${process.pid}.${randomBytes(8).toString('hex')}.tmp`);
