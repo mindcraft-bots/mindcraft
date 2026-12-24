@@ -1,5 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldToEvents } from 'node:timers/promises';
+import { MAX_SCHEMATIC_ELEVATION } from './placement-options.js';
 
 const MAX_VOLUME = 1_000_000;
 const MAX_READS = 250_000;
@@ -60,6 +61,67 @@ export function createSchematicRejectionEvidence({
 function unavailableEvidence(position) {
     return createSchematicRejectionEvidence({ reason: 'unavailable', observationPosition: position,
         clearing: 'unproven', destructive: 'unavailable' });
+}
+
+/** Resolve only positive, runtime-observed or explicitly trusted mid-air capability evidence. */
+export function resolveSchematicCapabilities(bot, options = {}) {
+    const observations = [];
+    const positive = [];
+    const negative = [];
+    const observe = (source, value, yes, no) => {
+        observations.push(Object.freeze({ source, value }));
+        (value === yes ? positive : negative).push(source);
+    };
+
+    if (bot?.game?.gameMode === 'creative' || bot?.game?.gameMode === 'survival') {
+        observe('game.gameMode', bot.game.gameMode, 'creative', 'survival');
+    }
+    if (bot?.player?.gamemode === 1 || bot?.player?.gamemode === 0) {
+        observe('player.gamemode', bot.player.gamemode, 1, 0);
+    }
+    if (typeof bot?.entity?.isFlying === 'boolean') {
+        observe('entity.isFlying', bot.entity.isFlying, true, false);
+    }
+    if (typeof bot?.physics?.gravity === 'number' && Number.isFinite(bot.physics.gravity)) {
+        observe('physics.gravity', bot.physics.gravity === 0, true, false);
+    }
+    if (Object.hasOwn(options, 'allowMidAir') && typeof options.allowMidAir === 'boolean') {
+        observe('allowMidAir', options.allowMidAir, true, false);
+    }
+
+    const canPlaceMidAir = positive.length > 0;
+    const warnings = positive.length && negative.length
+        ? [Object.freeze({ code: 'SCHEMATIC_CAPABILITY_CONFLICT',
+            message: 'Conflicting capability observations; positive creative/flight evidence is honored for this plan',
+            positive: Object.freeze([...positive]), negative: Object.freeze([...negative]) })]
+        : [];
+    return Object.freeze({ mode: canPlaceMidAir ? 'mid_air' : 'grounded_survival', canPlaceMidAir,
+        observations: Object.freeze(observations), warnings: Object.freeze(warnings) });
+}
+
+/** Elevate a resolved base origin once, retaining it so search/evaluation layers cannot add it twice. */
+export function applySchematicElevation(schematic, elevation = 0) {
+    if (!Number.isSafeInteger(elevation) || elevation < 0 || elevation > MAX_SCHEMATIC_ELEVATION) {
+        throw new RangeError(`elevation must be an integer from 0 to ${MAX_SCHEMATIC_ELEVATION}`);
+    }
+    if (elevation === 0) return schematic;
+    const origin = frozenPosition(schematic?.origin, 'schematic origin');
+    if (schematic.baseOrigin) {
+        const baseOrigin = frozenPosition(schematic.baseOrigin, 'schematic base origin');
+        if (baseOrigin.x !== origin.x || baseOrigin.z !== origin.z || baseOrigin.y + elevation !== origin.y) {
+            throw new TypeError('elevation was already applied to a different schematic origin');
+        }
+        return schematic;
+    }
+    const effectiveY = origin.y + elevation;
+    if (!Number.isSafeInteger(effectiveY) || !Array.isArray(schematic.cells) ||
+        schematic.cells.some((cell) => !Number.isSafeInteger(cell?.position?.y + elevation))) {
+        throw new TypeError('elevated schematic coordinates must be safe integers');
+    }
+    return Object.freeze({ ...schematic, baseOrigin: origin,
+        origin: Object.freeze({ x: origin.x, y: effectiveY, z: origin.z }),
+        cells: Object.freeze(schematic.cells.map((cell) => Object.freeze({ ...cell,
+            position: Object.freeze({ x: cell.position.x, y: cell.position.y + elevation, z: cell.position.z }) }))) });
 }
 
 function obstructionEvidence(placementOrigin, position, snapshot) {
@@ -138,8 +200,9 @@ export function snapshotSchematicPlan(schematic) {
         return Object.freeze({ index, position, name: cell.name, stateId: cell.stateId,
             properties: plainProperties(cell.properties ?? {}, `cell ${index} properties`) });
     });
+    const baseOrigin = schematic.baseOrigin ? frozenPosition(schematic.baseOrigin, 'schematic base origin') : null;
     return Object.freeze({ size: Object.freeze({ x: size.x, y: size.y, z: size.z }), origin,
-        cells: Object.freeze(cells) });
+        ...(baseOrigin ? { baseOrigin } : {}), cells: Object.freeze(cells) });
 }
 
 /** Reject empty placement footprints before any policy can accept a candidate. */
@@ -281,6 +344,24 @@ export function verifiedSchematicDimensionBounds(bot) {
     return Object.freeze({ minY, maxYExclusive: minY + height });
 }
 
+/** Validate the complete declared grid, including air cells, against verified active-dimension Y bounds. */
+export function assertSchematicGridWithinDimensionBounds(bot, schematic) {
+    const plan = snapshotSchematicPlan(schematic);
+    let bounds;
+    try { bounds = verifiedSchematicDimensionBounds(bot); }
+    catch { return null; }
+    const topExclusive = plan.origin.y + plan.size.y;
+    if (!Number.isSafeInteger(topExclusive) || plan.origin.y < bounds.minY || topExclusive > bounds.maxYExclusive) {
+        const position = { x: plan.origin.x, y: plan.origin.y < bounds.minY ? plan.origin.y : topExclusive - 1,
+            z: plan.origin.z };
+        throw siteError('SCHEMATIC_SITE_UNSAFE',
+            `Declared schematic grid exceeds verified dimension bounds [${bounds.minY},${bounds.maxYExclusive - 1}] at ${position.x},${position.y},${position.z}`,
+            createSchematicRejectionEvidence({ placementOrigin: plan.origin, reason: 'bounds', observationPosition: position,
+                clearing: 'cannot_help', destructive: 'unavailable' }));
+    }
+    return bounds;
+}
+
 /** Ground support is intentionally an allowlist, not an inference from arbitrary collision shapes. */
 export function isStableRaiseGround(snapshot) {
     return Boolean(snapshot && STABLE_RAISE_GROUND.has(snapshot.name) && snapshot.boundingBox === 'block' &&
@@ -408,6 +489,7 @@ function sameBlockState(left, right) {
 /** Inspect only the requested transformed origin; delicate mode never searches for another site. */
 export async function planDelicateSchematicSite(bot, schematic, {
     Vec3Class, attemptIdentity = null, isInterrupted = () => Boolean(bot?.interrupt_code),
+    elevation = 0, allowMidAir,
     now = () => performance.now(), yieldControl = yieldToEvents,
     maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS, scanContext = null,
 } = {}) {
@@ -419,7 +501,14 @@ export async function planDelicateSchematicSite(bot, schematic, {
         throw new RangeError('delicate planning budgets may only be reduced from the runtime maximums');
     }
     if (typeof now !== 'function' || typeof yieldControl !== 'function') throw new TypeError('clock and yield functions required');
-    const plan = snapshotSchematicPlan(schematic);
+    const elevatedSchematic = applySchematicElevation(schematic, elevation);
+    const plan = snapshotSchematicPlan(elevatedSchematic);
+    const bounds = assertSchematicGridWithinDimensionBounds(bot, plan);
+    if (elevation > 0 && !bounds) {
+        throw siteError('SCHEMATIC_SITE_UNSAFE', 'Elevated placement requires verified active-dimension bounds');
+    }
+    const capabilities = resolveSchematicCapabilities(bot,
+        allowMidAir === undefined ? {} : { allowMidAir });
     const identity = scanContext?.identity ?? attemptIdentity ?? captureSchematicAttemptIdentity(bot);
     if (scanContext && (typeof scanContext.readSnapshot !== 'function' || identity !== (attemptIdentity ?? identity))) {
         throw new TypeError('a valid shared schematic scan context is required');
@@ -457,7 +546,8 @@ export async function planDelicateSchematicSite(bot, schematic, {
         }
     }
     check();
-    const site = Object.freeze({ plan, attemptIdentity: identity, snapshots: Object.freeze(snapshots), complete: true });
+    const site = Object.freeze({ plan, attemptIdentity: identity, capabilities,
+        snapshots: Object.freeze(snapshots), complete: true });
     return Object.freeze({ dx: 0, dz: 0, obstructions: missing, complete: true, site,
         search: Object.freeze({ reads, candidatesVisited: 1, candidatesTotal: 1, strategy: 'fixed', selection: 'first_valid' }) });
 }
@@ -510,9 +600,23 @@ export async function revalidateDelicateSchematicSite(bot, candidate, {
     return Object.freeze({ dx: 0, dz: 0, reads, snapshots: Object.freeze(current) });
 }
 
-/** Prove ordered placement support without editing; a single-cell check uses only current world states. */
+function isLiquidSnapshot(snapshot) {
+    if (!snapshot) return true;
+    if (/^(?:flowing_)?(?:water|lava)$/.test(snapshot.name) ||
+        (snapshot.tags ?? []).some((tag) => /(?:^|:)(?:water|lava|fluid)$/.test(tag))) return true;
+    return Object.entries(snapshot.properties ?? {}).some(([key, value]) => {
+        if (!/(?:waterlogged|fluid|water|lava)/i.test(key)) return false;
+        return value === true || !['false', 'none', 'empty', 'dry', '0'].includes(String(value).toLowerCase());
+    });
+}
+
+function isSolidNonLiquid(snapshot) {
+    return Boolean(snapshot && snapshot.boundingBox === 'block' && !AIR_NAMES.has(snapshot.name) && !isLiquidSnapshot(snapshot));
+}
+
+/** Prove anchored connectivity without editing; return a stable multi-source BFS placement order. */
 export async function validateDelicatePlacementSupport(bot, candidate, snapshots, {
-    Vec3Class, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
+    Vec3Class, allowMidAir, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
     yieldControl = yieldToEvents, maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS, cellIndex = null,
     scanContext = null,
 } = {}) {
@@ -528,69 +632,126 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
         throw new RangeError('support validation budgets may only be reduced from the runtime maximums');
     }
     if (typeof now !== 'function' || typeof yieldControl !== 'function') throw new TypeError('clock and yield functions required');
+    const trustedCapability = site.capabilities?.observations?.some((entry) =>
+        entry.source === 'allowMidAir' && entry.value === true) === true;
+    const capabilities = resolveSchematicCapabilities(bot, allowMidAir === undefined
+        ? (trustedCapability ? { allowMidAir: true } : {}) : { allowMidAir });
+    if (capabilities.canPlaceMidAir) {
+        return Object.freeze({ placementOrder: Object.freeze(plan.cells.filter((cell, index) =>
+            !AIR_NAMES.has(cell.name) && !schematicCellSatisfied(snapshots[index], cell)).map((cell) => cell.index)),
+        capabilities, reads: 0 });
+    }
+
     const started = checkClock(now);
     let reads = 0;
-    const simulated = new Map();
     const outside = new Map();
-    let missingSupportCount = 0;
-    let firstMissingSupport = null;
-    const key = (position) => `${position.x},${position.y},${position.z}`;
+    const key = ({ x, y, z }) => `${x},${y},${z}`;
     const check = () => {
         scanContext?.check?.();
         assertSchematicAttemptCurrent(bot, site.attemptIdentity, isInterrupted);
         if (checkClock(now) - started >= maxDurationMs) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate support validation timed out');
     };
-    const neighborAt = async (position) => {
+    const cellAt = (position) => {
         const x = position.x - plan.origin.x, y = position.y - plan.origin.y, z = position.z - plan.origin.z;
-        if (x >= 0 && x < plan.size.x && y >= 0 && y < plan.size.y && z >= 0 && z < plan.size.z) {
-            return simulated.get(key(position)) ?? snapshots[(y * plan.size.z + z) * plan.size.x + x];
-        }
+        if (x < 0 || x >= plan.size.x || y < 0 || y >= plan.size.y || z < 0 || z >= plan.size.z) return null;
+        return plan.cells[(y * plan.size.z + z) * plan.size.x + x];
+    };
+    const snapshotAt = async (position) => {
+        const cell = cellAt(position);
+        if (cell) return snapshots[cell.index];
         const positionKey = key(position);
         if (!outside.has(positionKey)) {
             check();
-            if (!scanContext && reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate support validation exceeded the world-read budget');
-            reads++;
-            check();
+            if (!scanContext && reads >= maxWorldReads) throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate support validation exceeded its world-read budget');
             outside.set(positionKey, await readSchematicBlockSnapshot(bot, Vec3Class, position, scanContext));
+            reads++;
         }
         return outside.get(positionKey);
     };
-    const first = cellIndex ?? 0;
-    const end = cellIndex === null ? plan.cells.length : cellIndex + 1;
-    for (let index = first; index < end; index++) {
-        check();
-        const cell = plan.cells[index];
-        if (!schematicCellSatisfied(snapshots[index], cell)) {
-            const definition = bot.registry?.blocksByStateId?.[cell.stateId];
-            if (!definition || definition !== bot.registry?.blocksByName?.[cell.name] || definition.name !== cell.name) {
-                throw siteError('SCHEMATIC_SITE_UNSAFE', `Active registry does not support ${cell.name} for delicate placement`);
-            }
-            let supported = false;
-            for (const [dx, dy, dz] of PLACEMENT_SUPPORT_OFFSETS) {
-                const neighbor = await neighborAt({ x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz });
-                if (neighbor.boundingBox === 'block' && !AIR_NAMES.has(neighbor.name)) { supported = true; break; }
-            }
-            if (!supported) {
-                missingSupportCount++;
-                firstMissingSupport ??= cell.position;
-                continue;
-            }
-            if (cellIndex === null) simulated.set(key(cell.position), { name: cell.name, boundingBox: definition.boundingBox });
+    const occupied = plan.cells.filter((cell) => !AIR_NAMES.has(cell.name));
+    const missing = occupied.filter((cell) => !schematicCellSatisfied(snapshots[cell.index], cell));
+    const missingByKey = new Map(missing.map((cell) => [key(cell.position), cell]));
+    const traversable = new Map();
+    for (const cell of missing) {
+        const definition = bot.registry?.blocksByStateId?.[cell.stateId];
+        if (!definition || definition !== bot.registry?.blocksByName?.[cell.name] || definition.name !== cell.name) {
+            throw siteError('SCHEMATIC_SITE_UNSAFE', `Active registry does not support ${cell.name} for delicate placement`);
         }
-        if ((index - first + 1) % 128 === 0 && index + 1 < end) {
+        traversable.set(cell.index, definition.boundingBox === 'block' && !isLiquidSnapshot({
+            name: cell.name, properties: cell.properties, tags: definition.tags,
+        }));
+    }
+
+    const isAnchored = async (cell) => {
+        for (const [dx, dy, dz] of PLACEMENT_SUPPORT_OFFSETS) {
+            check();
+            const position = { x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz };
+            const neighborCell = cellAt(position);
+            if (neighborCell) {
+                const neighborSnapshot = snapshots[neighborCell.index];
+                if (!missingByKey.has(key(position)) && isSolidNonLiquid(neighborSnapshot)) return true;
+            } else if (isSolidNonLiquid(await snapshotAt(position))) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const queue = [];
+    const queued = new Set();
+    if (cellIndex !== null) {
+        const cell = plan.cells[cellIndex];
+        if (!schematicCellSatisfied(snapshots[cellIndex], cell)) {
+            if (await isAnchored(cell)) queue.push(cell.index);
+            else throw siteError('SCHEMATIC_SITE_CHANGED',
+                `Delicate placement cannot verify six-neighbor solid, non-liquid support at ${key(cell.position)}`,
+                createSchematicRejectionEvidence({ placementOrigin: plan.origin, reason: 'missing_support',
+                    observationPosition: cell.position, missingSupportCount: 1,
+                    clearing: 'does_not_resolve', destructive: 'does_not_resolve' }));
+        }
+        check();
+        return Object.freeze({ placementOrder: Object.freeze(queue), capabilities, reads });
+    }
+
+    for (const cell of missing) {
+        check();
+        if (await isAnchored(cell)) {
+            queue.push(cell.index);
+            queued.add(cell.index);
+        }
+    }
+    for (let cursor = 0; cursor < queue.length; cursor++) {
+        check();
+        const current = plan.cells[queue[cursor]];
+        if (traversable.get(current.index)) {
+            const adjacent = [];
+            for (const [dx, dy, dz] of PLACEMENT_SUPPORT_OFFSETS) {
+                const neighbor = missingByKey.get(key({ x: current.position.x + dx, y: current.position.y + dy,
+                    z: current.position.z + dz }));
+                if (neighbor && !queued.has(neighbor.index)) adjacent.push(neighbor.index);
+            }
+            adjacent.sort((a, b) => a - b);
+            for (const index of adjacent) {
+                queued.add(index);
+                queue.push(index);
+            }
+        }
+        if ((cursor + 1) % 128 === 0 && cursor + 1 < missing.length) {
             await yieldControl();
             check();
         }
     }
+    const disconnected = missing.filter((cell) => !queued.has(cell.index));
     check();
-    if (missingSupportCount) {
-        const errorCode = cellIndex === null ? 'SCHEMATIC_SITE_UNSAFE' : 'SCHEMATIC_SITE_CHANGED';
-        throw siteError(errorCode,
-            `Delicate placement cannot verify solid adjacent support for ${missingSupportCount} placement${missingSupportCount === 1 ? '' : 's'}`,
+    if (disconnected.length) {
+        const first = disconnected[0];
+        throw siteError('SCHEMATIC_SITE_UNSAFE',
+            `Grounded schematic has ${disconnected.length} disconnected unsupported cell${disconnected.length === 1 ? '' : 's'}; first at ${key(first.position)}. Add a solid anchor or choose another site.`,
             createSchematicRejectionEvidence({ placementOrigin: plan.origin, reason: 'missing_support',
-                observationPosition: firstMissingSupport, missingSupportCount,
+                observationPosition: first.position, missingSupportCount: disconnected.length,
                 clearing: 'does_not_resolve', destructive: 'does_not_resolve' }));
     }
+    return Object.freeze({ placementOrder: Object.freeze(queue), capabilities, reads });
 }
 
 /** Re-read the selected cells immediately before any later edit; this function never mutates the world. */

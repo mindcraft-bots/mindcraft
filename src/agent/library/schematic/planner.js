@@ -5,7 +5,7 @@ import { candidateOffsets, generateCandidateOrigins, generateSurfaceCandidateOri
 import { captureSchematicAttemptIdentity, assertSchematicAttemptCurrent,
     captureSchematicBlockState, isSafeClearingSiteMismatch, schematicCellMatches,
     createSchematicRejectionEvidence, isClearableSiteObstruction, selectedSchematicPosition,
-    snapshotSchematicPlan, verifiedSchematicDimensionBounds } from './site-validation.js';
+    snapshotSchematicPlan, verifiedSchematicDimensionBounds, applySchematicElevation } from './site-validation.js';
 import { createRaiseSiteEvaluator, raisePlannerLimits } from './raise-planner.js';
 
 const MAX_WORLD_READS = 250_000;
@@ -162,7 +162,11 @@ function translateSchematicToOrigin(schematic, origin) {
     const dx = origin.x - schematic.origin.x;
     const dy = origin.y - schematic.origin.y;
     const dz = origin.z - schematic.origin.z;
-    return Object.freeze({ ...schematic, origin: Object.freeze({ x: origin.x, y: origin.y, z: origin.z }),
+    const baseOrigin = schematic.baseOrigin
+        ? Object.freeze({ x: schematic.baseOrigin.x + dx, y: schematic.baseOrigin.y + dy, z: schematic.baseOrigin.z + dz })
+        : undefined;
+    return Object.freeze({ ...schematic, ...(baseOrigin ? { baseOrigin } : {}),
+        origin: Object.freeze({ x: origin.x, y: origin.y, z: origin.z }),
         cells: Object.freeze(schematic.cells.map((cell) => Object.freeze({ ...cell,
             position: Object.freeze({ x: cell.position.x + dx, y: cell.position.y + dy, z: cell.position.z + dz }) }))) });
 }
@@ -172,7 +176,7 @@ export async function planSchematicSite(bot, schematic, {
     policy, evaluate, search = false, radius = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.radius,
     strategy = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.strategy, step = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.step,
     bisectDepth = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.bisectDepth,
-    selection = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.selection, scanContext = null,
+    selection = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.selection, elevation = 0, scanContext = null,
     attemptIdentity = null, isInterrupted, now, yieldControl, maxWorldReads, maxDurationMs,
 } = {}) {
     if (!schematic?.origin || !Array.isArray(schematic.cells) || typeof evaluate !== 'function') {
@@ -191,7 +195,7 @@ export async function planSchematicSite(bot, schematic, {
         const sizeY = (schematic.size ?? schematic.dimensions)?.y;
         if (!Number.isSafeInteger(sizeY) || sizeY < 1) throw new TypeError('schematic height must be a positive safe integer');
         origins = [...generateSurfaceCandidateOrigins({ origin: schematic.origin, radius, strategy, step, bisectDepth,
-            minY: bounds.minY, maxY: bounds.maxYExclusive - sizeY })];
+            minY: bounds.minY - elevation, maxY: bounds.maxYExclusive - sizeY - elevation })];
     } else {
         origins = [...generateCandidateOrigins({ origin: schematic.origin, scopes: ['origin'], radius, strategy, step, bisectDepth })];
     }
@@ -215,7 +219,8 @@ export async function planSchematicSite(bot, schematic, {
             context.visitCandidate();
             candidatesVisited++;
             evaluationStarted = true;
-            const candidate = await evaluate(translateSchematicToOrigin(schematic, origin), context);
+            const elevatedCandidate = applySchematicElevation(translateSchematicToOrigin(schematic, origin), elevation);
+            const candidate = await evaluate(elevatedCandidate, context);
             evaluatedCandidates++;
             if (!candidate?.complete || candidate.site?.complete !== true || !candidate.site.plan) {
                 if (candidate?.evidence) {
@@ -225,7 +230,7 @@ export async function planSchematicSite(bot, schematic, {
                 continue;
             }
             const score = candidate.obstructions ?? candidate.site.grading?.editCount ?? 0;
-            const planned = Object.freeze({ ...candidate, dx: origin.dx, dy: origin.dy, dz: origin.dz,
+            const planned = Object.freeze({ ...candidate, dx: origin.dx, dy: origin.dy + elevation, dz: origin.dz,
                 search: Object.freeze({ ...candidate.search, reads: context.stats.reads, candidatesVisited,
                     candidatesTotal: origins.length, strategy, step, bisectDepth, selection }) });
             if (!incumbent || score < incumbent.score) incumbent = { candidate: planned, score };

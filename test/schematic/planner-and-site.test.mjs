@@ -10,6 +10,7 @@ import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS, resolveSchematicPlacementOptions }
     from '../../src/agent/library/schematic/placement-options.js';
 import { planDelicateSchematicSite, revalidateClearingSchematicSite, validateDelicatePlacementSupport }
     from '../../src/agent/library/schematic/site-validation.js';
+import { applySchematicElevation, resolveSchematicCapabilities } from '../../src/agent/library/schematic/site-validation.js';
 import { createRaiseSiteEvaluator, raisePlannerLimits, revalidateRaiseSchematicSite } from '../../src/agent/library/schematic/raise-planner.js';
 import { evaluateSchematicSite } from '../../src/agent/library/schematic/site-evaluators.js';
 import { executeSchematic } from '../../src/agent/library/schematic/executor.js';
@@ -79,7 +80,7 @@ class Vec3 {
 }
 
 const key = ({ x, y, z }) => `${x},${y},${z}`;
-const definitions = Object.fromEntries(['air', 'stone', 'poppy', 'chest', 'dirt', 'torch'].map((name, stateId) =>
+const definitions = Object.fromEntries(['air', 'stone', 'poppy', 'chest', 'dirt', 'torch', 'water'].map((name, stateId) =>
     [name, { name, stateId, boundingBox: name === 'air' ? 'empty' : 'block' }]));
 definitions.dirt.defaultState = definitions.dirt.stateId;
 const registry = {
@@ -111,6 +112,29 @@ function fixture(length = 1, values = new Map()) {
         cells: Array.from({ length }, (_, index) => ({ index, position: { x: index, y: 64, z: 0 },
             name: 'stone', stateId: definitions.stone.stateId, properties: {} })) };
     return { bot, schematic, reads, writes: () => writes };
+}
+
+function supportFixture(size, occupied, values = new Map()) {
+    const f = fixture(1, values);
+    const origin = { x: 0, y: 64, z: 0 };
+    const occupiedKeys = new Set(occupied.map(({ x, y, z }) => `${x},${y},${z}`));
+    const cells = [];
+    for (let y = 0; y < size.y; y++) {
+        for (let z = 0; z < size.z; z++) {
+            for (let x = 0; x < size.x; x++) {
+                const name = occupiedKeys.has(`${x},${y},${z}`) ? 'stone' : 'air';
+                cells.push({ index: cells.length, position: { x, y: origin.y + y, z },
+                    name, stateId: definitions[name].stateId, properties: {} });
+            }
+        }
+    }
+    f.schematic = { version: '1.21.6', origin, size, cells };
+    f.bot.blockAt = (position) => {
+        f.reads.push(key(position));
+        if (values.has(key(position))) return values.get(key(position));
+        return block('air');
+    };
+    return f;
 }
 
 function raiseFixture(size, occupied, values = new Map()) {
@@ -633,6 +657,18 @@ test('search-disabled policy planning evaluates only the exact requested origin'
     assert.deepEqual([result.dx, result.dy, result.dz], [0, 0, 0]);
 });
 
+test('site search applies elevation once after each candidate base origin', async () => {
+    const f = fixture();
+    const visited = [];
+    const result = await planSchematicSite(f.bot, f.schematic, { ...options(), policy: 'test', search: true,
+        radius: 0, strategy: 'all', elevation: 2, evaluate: (schematic) => {
+            visited.push({ origin: schematic.origin, baseOrigin: schematic.baseOrigin });
+            return completePlan();
+        } });
+    assert.deepEqual(visited, [{ origin: { x: 0, y: 66, z: 0 }, baseOrigin: { x: 0, y: 64, z: 0 } }]);
+    assert.deepEqual([result.dx, result.dy, result.dz], [0, 2, 0]);
+});
+
 test('raise terrain support and foundation columns follow sparse occupied base cells', async () => {
     const f = raiseFixture({ x: 3, y: 1, z: 3 }, [{ x: 0, y: 0, z: 0 }, { x: 2, y: 0, z: 2 }],
         raiseWorld([['0,63,0', 'stone'], ['2,63,2', 'stone']]));
@@ -821,6 +857,122 @@ test('delicate support evidence counts every completed unsupported placement', a
         assert.equal(error.evidence.remedy.destructive, 'does_not_resolve');
         return true;
     });
+});
+
+test('shared capability resolution recognizes creative representations, active flight, zero gravity, and trusted evidence', () => {
+    for (const bot of [
+        { game: { gameMode: 'creative' } },
+        { player: { gamemode: 1 } },
+        { entity: { isFlying: true } },
+        { physics: { gravity: 0 } },
+    ]) {
+        assert.equal(resolveSchematicCapabilities(bot).canPlaceMidAir, true);
+    }
+    assert.equal(resolveSchematicCapabilities({ game: { gameMode: 'survival' }, player: { gamemode: 0 } }).canPlaceMidAir, false);
+    assert.equal(resolveSchematicCapabilities({}).mode, 'grounded_survival');
+    const trusted = resolveSchematicCapabilities({}, { allowMidAir: true });
+    assert.equal(trusted.canPlaceMidAir, true);
+    const conflict = resolveSchematicCapabilities({ game: { gameMode: 'survival' }, player: { gamemode: 1 },
+        entity: { isFlying: false }, physics: { gravity: 0 } });
+    assert.equal(conflict.canPlaceMidAir, true);
+    assert.equal(conflict.warnings[0].code, 'SCHEMATIC_CAPABILITY_CONFLICT');
+    assert.deepEqual(conflict.warnings[0].positive, ['player.gamemode', 'physics.gravity']);
+    assert.deepEqual(conflict.warnings[0].negative, ['game.gameMode', 'entity.isFlying']);
+});
+
+test('mid-air support bypass needs positive current or trusted capability and performs no anchor reads', async () => {
+    for (const capability of [
+        { entity: { isFlying: true } },
+        { physics: { gravity: 0 } },
+        { allowMidAir: true },
+    ]) {
+        const f = fixture(1, new Map([['0,64,0', block('air')]]));
+        if (capability.entity) f.bot.entity = capability.entity;
+        if (capability.physics) f.bot.physics = capability.physics;
+        const candidate = await planDelicateSchematicSite(f.bot, f.schematic, options(capability.allowMidAir
+            ? { allowMidAir: true } : {}));
+        const result = await validateDelicatePlacementSupport(f.bot, candidate, candidate.site.snapshots,
+            options(capability.allowMidAir ? { allowMidAir: true } : {}));
+        assert.deepEqual(result.placementOrder, [0]);
+        assert.equal(result.reads, 0);
+        assert.deepEqual(f.reads, ['0,64,0']);
+    }
+});
+
+test('grounded support accepts one sparse side anchor and returns stable multi-source BFS order', async () => {
+    const side = supportFixture({ x: 3, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }],
+        new Map([['-1,64,0', block('stone')]]));
+    const candidate = await planDelicateSchematicSite(side.bot, side.schematic, options());
+    const sidePlan = await validateDelicatePlacementSupport(side.bot, candidate, candidate.site.snapshots, options());
+    assert.deepEqual(sidePlan.placementOrder, [0, 1, 2]);
+
+    const tied = supportFixture({ x: 3, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }],
+        new Map([['1,63,0', block('stone')]]));
+    const tiedCandidate = await planDelicateSchematicSite(tied.bot, tied.schematic, options());
+    const tiedPlan = await validateDelicatePlacementSupport(tied.bot, tiedCandidate, tiedCandidate.site.snapshots, options());
+    assert.deepEqual(tiedPlan.placementOrder, [1, 0, 2]);
+
+    const emptyLayers = supportFixture({ x: 1, y: 3, z: 1 }, [{ x: 0, y: 2, z: 0 }],
+        new Map([['1,66,0', block('stone')]]));
+    const elevated = await planDelicateSchematicSite(emptyLayers.bot, emptyLayers.schematic, options());
+    const emptyLayerPlan = await validateDelicatePlacementSupport(emptyLayers.bot, elevated, elevated.site.snapshots, options());
+    assert.deepEqual(emptyLayerPlan.placementOrder, [2]);
+});
+
+test('grounded support rejects disconnected, diagonal-only, and liquid anchors with actionable locations', async (t) => {
+    const disconnected = supportFixture({ x: 3, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }],
+        new Map([['-1,64,0', block('stone')]]));
+    const candidate = await planDelicateSchematicSite(disconnected.bot, disconnected.schematic, options());
+    await assert.rejects(validateDelicatePlacementSupport(disconnected.bot, candidate, candidate.site.snapshots, options()),
+        (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /2,64,0/.test(error.message) &&
+            /Add a solid anchor or choose another site/.test(error.message));
+
+    for (const [label, position, name] of [
+        ['diagonal', '1,63,0', 'stone'],
+        ['liquid', '0,63,0', 'water'],
+    ]) {
+        await t.test(`${label} contact does not anchor`, async () => {
+            const f = supportFixture({ x: 1, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }],
+                new Map([[position, block(name)]]));
+            const plan = await planDelicateSchematicSite(f.bot, f.schematic, options());
+            await assert.rejects(validateDelicatePlacementSupport(f.bot, plan, plan.site.snapshots, options()),
+                (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /0,64,0/.test(error.message) &&
+                    /Add a solid anchor or choose another site/.test(error.message));
+        });
+    }
+});
+
+test('elevation is applied once and complete declared grid bounds include empty layers and endpoints', async (t) => {
+    const f = fixture(1);
+    const elevated = applySchematicElevation(f.schematic, 2);
+    assert.deepEqual(elevated.origin, { x: 0, y: 66, z: 0 });
+    assert.deepEqual(applySchematicElevation(elevated, 2).origin, elevated.origin);
+    assert.deepEqual(elevated.baseOrigin, { x: 0, y: 64, z: 0 });
+
+    const makeGrid = (originY, names) => ({ ...f.schematic, origin: { x: 0, y: originY, z: 0 },
+        size: { x: 1, y: names.length, z: 1 },
+        cells: names.map((name, y) => ({ index: y, position: { x: 0, y: originY + y, z: 0 }, name,
+            stateId: definitions[name].stateId, properties: {} })) });
+    f.bot.game = { dimension: 'overworld', minY: 0, height: 4 };
+    f.bot.registry = { ...registry, dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: 4 } } };
+    for (const originY of [0, 2]) {
+        const grid = makeGrid(originY, ['stone', 'air']);
+        f.bot.blockAt = (position) => {
+            f.reads.push(key(position));
+            const cell = grid.cells.find((entry) => key(entry.position) === key(position));
+            return block(cell?.name ?? 'air');
+        };
+        await planDelicateSchematicSite(f.bot, grid, options());
+    }
+    for (const [name, grid] of [['below minimum', makeGrid(-1, ['stone'])],
+        ['above maximum in empty layer', makeGrid(3, ['stone', 'air'])]]) {
+        await t.test(name, async () => {
+            await assert.rejects(planDelicateSchematicSite(f.bot, grid, options()),
+                (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /dimension bounds/.test(error.message));
+        });
+    }
+    await assert.rejects(planDelicateSchematicSite(f.bot, makeGrid(2, ['stone']), options({ elevation: 2 })),
+        (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /dimension bounds/.test(error.message));
 });
 
 test('raise exact-origin planning and maximum upward displacement remain bounded', async () => {
