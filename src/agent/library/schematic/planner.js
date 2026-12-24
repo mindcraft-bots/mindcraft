@@ -263,7 +263,11 @@ export async function planRaiseSchematicSite(bot, schematic, options = {}) {
     });
     context.enableSnapshotReuse();
     const evaluator = createRaiseSiteEvaluator(bot, schematic, { ...options, scanContext: context });
-    const { origin, maxY } = evaluator;
+    const { origin } = evaluator;
+    const maxY = Math.min(evaluator.maxY, options.maxOriginY ?? evaluator.maxY);
+    if (!Number.isSafeInteger(maxY) || maxY < origin.y) {
+        throw planningError('SCHEMATIC_NO_SITE', 'No raise elevation fits within the original request displacement and verified dimension bounds');
+    }
     const candidatesTotal = maxY - origin.y + 1;
     const candidates = generateCandidateOrigins({ origin, scopes: ['origin', 'vertical'],
         minVerticalShift: 1, maxVerticalShift: maxY - origin.y, allowNegativeVertical: false,

@@ -1,4 +1,5 @@
-import { createSchematicScanContext, planClearingSchematicSite, planRaiseSchematicSite } from './planner.js';
+import { createSchematicScanContext, planClearingSchematicSite, planRaiseSchematicSite, planSchematicSite } from './planner.js';
+import { raisePlannerLimits } from './raise-planner.js';
 import { planDelicateSchematicSite, schematicAirNames, snapshotSchematicPlan,
     validateDelicatePlacementSupport } from './site-validation.js';
 
@@ -24,26 +25,62 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
     }
     scanContext.enableSnapshotReuse();
     const evaluation = { ...options, attemptIdentity: scanContext.identity, scanContext, policy };
+    const evaluateFixedSite = async (candidateSchematic, sharedContext) => {
+        const fixed = { ...evaluation, attemptIdentity: sharedContext.identity, scanContext: sharedContext,
+            search: false, horizontalSearch: false };
+        let candidate;
+        switch (policy) {
+        case 'delicate':
+            candidate = await planDelicateSchematicSite(bot, candidateSchematic, fixed);
+            await validateDelicatePlacementSupport(bot, candidate, candidate.site.snapshots, {
+                Vec3Class: options.Vec3Class,
+                isInterrupted: options.isInterrupted,
+                ...(options.now ? { now: options.now } : {}),
+                ...(options.yieldControl ? { yieldControl: options.yieldControl } : {}),
+                maxWorldReads: sharedContext.maxWorldReads ?? 250_000,
+                maxDurationMs: sharedContext.maxDurationMs ?? 2_000,
+                scanContext: sharedContext,
+            });
+            return candidate;
+        case 'clearing':
+            return planClearingSchematicSite(bot, candidateSchematic, fixed);
+        case 'raise':
+            return planRaiseSchematicSite(bot, candidateSchematic, {
+                ...fixed,
+                maxOriginY: schematic.origin.y + raisePlannerLimits.maxRise,
+            });
+        }
+    };
+
     let result;
-    switch (policy) {
-    case 'delicate':
-        result = await planDelicateSchematicSite(bot, schematic, evaluation);
-        await validateDelicatePlacementSupport(bot, result, result.site.snapshots, {
-            Vec3Class: options.Vec3Class,
-            isInterrupted: options.isInterrupted,
-            ...(options.now ? { now: options.now } : {}),
-            ...(options.yieldControl ? { yieldControl: options.yieldControl } : {}),
-            maxWorldReads: scanContext.maxWorldReads ?? 250_000,
-            maxDurationMs: scanContext.maxDurationMs ?? 2_000,
-            scanContext,
-        });
-        break;
-    case 'clearing':
-        result = await planClearingSchematicSite(bot, schematic, evaluation);
-        break;
-    case 'raise':
-        result = await planRaiseSchematicSite(bot, schematic, evaluation);
-        break;
+    if (options.search === true) {
+        result = await planSchematicSite(bot, schematic, { ...evaluation, search: true, evaluate: evaluateFixedSite });
+        // Candidate policy planners receive the already-shifted anchor. Keep their
+        // complete selected plan as the execution origin and avoid applying its X/Z
+        // displacement a second time during ownership checks and placement.
+        result = Object.freeze({ ...result, dx: 0, dz: 0,
+            dy: result.site.plan.origin.y - schematic.origin.y });
+    } else {
+        switch (policy) {
+        case 'delicate':
+            result = await planDelicateSchematicSite(bot, schematic, evaluation);
+            await validateDelicatePlacementSupport(bot, result, result.site.snapshots, {
+                Vec3Class: options.Vec3Class,
+                isInterrupted: options.isInterrupted,
+                ...(options.now ? { now: options.now } : {}),
+                ...(options.yieldControl ? { yieldControl: options.yieldControl } : {}),
+                maxWorldReads: scanContext.maxWorldReads ?? 250_000,
+                maxDurationMs: scanContext.maxDurationMs ?? 2_000,
+                scanContext,
+            });
+            break;
+        case 'clearing':
+            result = await planClearingSchematicSite(bot, schematic, evaluation);
+            break;
+        case 'raise':
+            result = await planRaiseSchematicSite(bot, schematic, evaluation);
+            break;
+        }
     }
     scanContext.check();
     const stats = scanContext.stats;

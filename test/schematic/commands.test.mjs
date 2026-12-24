@@ -29,6 +29,67 @@ function minimalSponge(state = 'stone') {
         byteArray('BlockData', [0])]);
 }
 
+async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 128,
+    botPosition = { x: 0.5, y: 64, z: 0.5 }, entityHeight = 1.8,
+    defaultBlock = 'air', onEquip = () => {} } = {}) {
+    const previousDirectory = process.env.SCHEMATICS_DIR;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-production-search-'));
+    process.env.SCHEMATICS_DIR = root;
+    t.after(async () => {
+        if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+        else process.env.SCHEMATICS_DIR = previousDirectory;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const asset = path.join(root, 'pack', 'house');
+    await fs.mkdir(asset, { recursive: true });
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge());
+
+    const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt'];
+    const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
+        name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
+        diggable: name !== 'air' && name !== 'water',
+        boundingBox: name === 'air' || name === 'water' ? 'empty' : 'block', tags: [],
+    }]));
+    const runtimeBlock = (name, position) => ({ ...definitions[name], stateId: definitions[name].stateId,
+        properties: {}, position: { ...position }, getProperties: () => ({}), entity: null, blockEntity: null, nbt: null });
+    const bot = new EventEmitter();
+    let placements = 0;
+    let digs = 0;
+    Object.assign(bot, {
+        version: '1.21.6', registry: { version: { dataVersion: 1234 }, blocksByName: definitions,
+            blocksByStateId: Object.fromEntries(Object.values(definitions).map((block) => [block.stateId, block])),
+            dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: dimensionHeight } } },
+        world: {}, game: { dimension: 'overworld', gameMode: 'survival', minY: 0, height: dimensionHeight },
+        _client: Object.assign(new EventEmitter(), { host: 'search.test', port: 25565 }),
+        entity: { position: { ...botPosition }, eyeHeight: 1.62, width: 0.6, height: entityHeight },
+        entities: {}, interrupt_code: false, health: 20,
+        blockAt(position) {
+            const key = `${position.x},${position.y},${position.z}`;
+            return runtimeBlock(world.get(key) ?? defaultBlock, position);
+        },
+        inventory: { items: () => [], findInventoryItem: (name) => ({ name }) },
+        equip: () => { onEquip({ bot, world }); return Promise.resolve(); },
+        lookAt: () => Promise.resolve(), stopDigging() {}, chat() {},
+        placeBlock(support, face) {
+            placements++;
+            world.set(`${support.position.x + face.x},${support.position.y + face.y},${support.position.z + face.z}`, 'stone');
+        },
+        dig() { digs++; throw new Error('delicate and planning must never dig'); },
+    });
+    bot.pathfinder = { setGoal() {} };
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const agent = { name: 'Andy', bot, _schematicCommandSource: 'Builder', schematicOperationMemory: memory,
+        requestSchematicContinuationConsent: () => true,
+        actions: { async runAction(_name, callback) {
+            await callback();
+            const message = bot.output;
+            bot.output = '';
+            return { message, interrupted: false, timedout: false };
+        } } };
+    return { agent, bot, world, counts: () => ({ placements, digs }),
+        setClearConsent(callback) { agent.requestSchematicClearConsent = callback; } };
+}
+
 function activeRegistrySponge(registry, state) {
     return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(registry.version.dataVersion)),
         tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
@@ -52,7 +113,7 @@ test('build metadata supports exact name or prefix, search, coordinates, and car
     assert.ok(['option', 'options', 'maxTier', 'gradingMaxCut', 'clearSite']
         .every((key) => !Object.hasOwn(build.params, key)));
     assert.match(build.params.radius.description, /default 12 with search enabled, otherwise 4/);
-    assert.match(build.params.search.description, /signed vertical snapping/);
+    assert.match(build.params.search.description, /signed surface snapping/);
     const parsed = parseSchematicRequest('Andy, build #04 from pack1 clearing facing west search=true at -2 64 8', { botName: 'Andy' });
     assert.deepEqual(parsed, {
         kind: 'request', commandName: '!buildSchematic',
@@ -61,6 +122,82 @@ test('build metadata supports exact name or prefix, search, coordinates, and car
     const validated = buildCommand(parsed.commandName, parsed.params);
     assert.equal(validated.error, undefined);
     assert.deepEqual(validated.params, parsed.params);
+});
+
+test('production dispatch relocates delicate builds without digging and preserves exact placement when search is off', async (t) => {
+    const world = new Map([['0,64,0', 'water'], ['1,63,0', 'stone']]);
+    const f = await productionBuildFixture(t, world);
+    const searched = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'delicate',
+        x: 0, y: 64, z: 0, search: true, radius: 1, strategy: 'all' });
+    assert.equal(searched.error, undefined);
+    const result = await executeCommand(f.agent, searched);
+    assert.match(result, /completed .* at 1,64,0/);
+    assert.equal(world.get('1,64,0'), 'stone');
+    assert.deepEqual(f.counts(), { placements: 1, digs: 0 }, 'delicate relocation never gains digging authority');
+
+    const exactWorld = new Map([['0,63,0', 'stone']]);
+    const exactFixture = await productionBuildFixture(t, exactWorld);
+    const exactSearch = await executeCommand(exactFixture.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'delicate', x: 0, y: 64, z: 0, search: true, radius: 0 }));
+    assert.match(exactSearch, /completed .* at 0,64,0/);
+    assert.equal(exactWorld.get('0,64,0'), 'stone', 'explicit zero radius preserves valid exact placement');
+
+    const exact = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'delicate', x: 0, y: 64, z: 0 }));
+    assert.match(exact, /Schematic build failed:/);
+    assert.match(exact, /Nearest evaluated candidate placement: 0,64,0/);
+    assert.equal(f.counts().placements, 1, 'search-disabled request does not relocate to the successful nearby site');
+});
+
+test('production search revalidates its selected owned site immediately before placement', async (t) => {
+    const world = new Map([['0,64,0', 'water'], ['1,63,0', 'stone']]);
+    const f = await productionBuildFixture(t, world, { onEquip: () => world.set('1,63,0', 'air') });
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'delicate', x: 0, y: 64, z: 0, search: true, radius: 1, strategy: 'all' }));
+    assert.match(result, /Schematic build failed:/);
+    assert.match(result, /changed support/);
+    assert.equal(world.get('1,64,0'), undefined);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 }, 'a stale selected site is rejected without mutation');
+});
+
+test('production clearing search keeps consent and protected-block boundaries and renders bounded diagnostics', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,64,0', 'chest']]), { defaultBlock: 'chest' });
+    let consentCalls = 0;
+    f.setClearConsent(() => { consentCalls++; return false; });
+    const request = (extra = {}) => buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'clearing',
+        x: 0, y: 64, z: 0, search: true, radius: 0, strategy: 'all', ...extra });
+
+    const protectedResult = await executeCommand(f.agent, request());
+    assert.match(protectedResult, /Schematic build failed:/);
+    assert.match(protectedResult, /Blocker: chest at 0,64,0/);
+    assert.match(protectedResult, /Clearing cannot resolve this protected or non-allowlisted obstruction/);
+    assert.match(protectedResult, /destructive mode is unavailable through this command/);
+    assert.equal(consentCalls, 0, 'protected blocks are rejected before consent is requested');
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+
+    f.world.set('0,64,0', 'poppy');
+    const consentResult = await executeCommand(f.agent, request());
+    assert.match(consentResult, /Schematic build failed: Fresh clearing consent was declined or invalidated/);
+    assert.equal(consentCalls, 1, 'allowlisted vegetation still needs per-operation consent');
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 }, 'declined consent causes no edit');
+});
+
+test('production raise search accepts signed surface anchors but enforces request-relative rise bounds', async (t) => {
+    const negative = await productionBuildFixture(t,
+        new Map([['0,62,0', 'stone'], ['0,63,0', 'stone'], ['0,64,0', 'chest']]),
+        { botPosition: { x: 0.5, y: 100, z: 0.5 } });
+    const result = await executeCommand(negative.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'raise', x: 0, y: 64, z: 0, search: true, radius: 0, strategy: 'all' }));
+    assert.match(result, /completed .* at 0,63,0/);
+    assert.equal(negative.world.get('0,63,0'), 'stone');
+    assert.deepEqual(negative.counts(), { placements: 0, digs: 0 }, 'negative signed anchor is selected without an unnecessary edit');
+
+    const bounded = await productionBuildFixture(t, new Map([['0,96,0', 'stone'], ['0,97,0', 'air']]),
+        { botPosition: { x: 0.5, y: 120, z: 0.5 }, defaultBlock: 'chest' });
+    const boundedResult = await executeCommand(bounded.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'raise', x: 0, y: 64, z: 0, search: true, radius: 0, strategy: 'all' }));
+    assert.match(boundedResult, /Schematic build failed:/);
+    assert.deepEqual(bounded.counts(), { placements: 0, digs: 0 }, 'signed anchor does not bypass verified dimension or original-rise bounds');
 });
 
 test('schematic search radius resolves explicit, configured, and conditional fallback values', () => {

@@ -86,7 +86,7 @@ const options = (extra = {}) => ({ Vec3Class: Vec3, now: () => 0, yieldControl: 
 const completePlan = (obstructions = 0) => ({ complete: true, obstructions,
     site: { complete: true, plan: { obstructions } } });
 
-async function runPolicySearch(f, extra, evaluate) {
+function runPolicySearch(f, extra, evaluate) {
     return planSchematicSite(f.bot, f.schematic, { ...options(), policy: 'test', search: true, ...extra, evaluate });
 }
 
@@ -327,7 +327,7 @@ test('budgets cannot be raised above the hard runtime maxima', async () => {
 test('shared search ranks same-height distance before signed surface offsets and accepts both endpoints', async () => {
     const f = fixture();
     const visited = [];
-    const selected = await runPolicySearch(f, { radius: 1, strategy: 'all' }, async (schematic) => {
+    const selected = await runPolicySearch(f, { radius: 1, strategy: 'all' }, (schematic) => {
         visited.push({ ...schematic.origin });
         const { x, y, z } = schematic.origin;
         return (x === -1 && y === 64 && z === 0) || (x === 0 && y === 63 && z === 0)
@@ -339,7 +339,7 @@ test('shared search ranks same-height distance before signed surface offsets and
 
     const endpoint = fixture();
     const endpointVisited = [];
-    const negativeEndpoint = await runPolicySearch(endpoint, { radius: 0, strategy: 'all' }, async (schematic) => {
+    const negativeEndpoint = await runPolicySearch(endpoint, { radius: 0, strategy: 'all' }, (schematic) => {
         endpointVisited.push(schematic.origin.y);
         return schematic.origin.y === 61 ? completePlan() : { complete: false };
     });
@@ -354,7 +354,7 @@ test('search preserves stepped and bisect sampling and exhaustive score/tie comp
     ]) {
         const f = fixture();
         const visited = [];
-        const result = await runPolicySearch(f, { ...sampling, selection: 'exhaustive' }, async (schematic) => {
+        const result = await runPolicySearch(f, { ...sampling, selection: 'exhaustive' }, (schematic) => {
             visited.push(schematic.origin);
             return completePlan(schematic.origin.y === 63 ? 1 : 2);
         });
@@ -367,7 +367,7 @@ test('search preserves stepped and bisect sampling and exhaustive score/tie comp
     }
 
     const tied = fixture();
-    const tie = await runPolicySearch(tied, { radius: 0, strategy: 'all', selection: 'exhaustive' }, async (schematic) =>
+    const tie = await runPolicySearch(tied, { radius: 0, strategy: 'all', selection: 'exhaustive' }, (schematic) =>
         schematic.origin.y === 63 || schematic.origin.y === 65 ? completePlan(1) : { complete: false });
     assert.equal(tie.dy, -1);
 });
@@ -379,7 +379,7 @@ test('surface search applies verified dimension limits before evaluation and sha
     bounded.bot.game.height = 2;
     bounded.schematic = { ...bounded.schematic, size: { x: 1, y: 2, z: 1 } };
     const visited = [];
-    await assert.rejects(runPolicySearch(bounded, { radius: 0, strategy: 'all' }, async (schematic) => {
+    await assert.rejects(runPolicySearch(bounded, { radius: 0, strategy: 'all' }, (schematic) => {
         visited.push(schematic.origin.y);
         return { complete: false };
     }), { code: 'SCHEMATIC_NO_SITE' });
@@ -534,7 +534,7 @@ test('search-disabled policy planning evaluates only the exact requested origin'
     f.bot.game.height = undefined;
     const visited = [];
     const result = await planSchematicSite(f.bot, f.schematic, { ...options(), policy: 'test', search: false,
-        radius: 4, evaluate: async (schematic) => {
+        radius: 4, evaluate: (schematic) => {
             visited.push(schematic.origin);
             return completePlan();
         } });

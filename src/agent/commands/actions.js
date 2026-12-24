@@ -399,6 +399,41 @@ function resolveTargetOrigin(bot, coordinates) {
     return Object.freeze({ x: Math.floor(target[0]), y: Math.floor(target[1]), z: Math.floor(target[2]) });
 }
 
+function formatSchematicSearchEvidence(error) {
+    const evidence = error?.evidence;
+    if (!evidence || typeof evidence !== 'object') return '';
+    const coordinate = (point) => point && ['x', 'y', 'z'].every((axis) => Number.isSafeInteger(point[axis]))
+        ? `${point.x},${point.y},${point.z}` : null;
+    const requested = coordinate(evidence.requestedOrigin);
+    const placement = coordinate(evidence.placementOrigin);
+    const lines = [];
+    if (placement) lines.push(`Nearest evaluated candidate placement: ${placement}.`);
+    else if (requested) lines.push(`Requested placement: ${requested}.`);
+    if (evidence.reason === 'obstruction' && typeof evidence.blocker?.name === 'string') {
+        const blockerPosition = coordinate(evidence.blocker.position);
+        lines.push(`Blocker: ${evidence.blocker.name}${blockerPosition ? ` at ${blockerPosition}` : ''}.`);
+        if (evidence.remedy?.clearing === 'could_help_with_consent') {
+            lines.push('Clearing could address this obstruction only with explicit consent and complete revalidation; it does not guarantee the whole site will pass.');
+        } else if (evidence.remedy?.clearing === 'cannot_help') {
+            lines.push('Clearing cannot resolve this protected or non-allowlisted obstruction; a destructive mode is unavailable through this command.');
+        } else {
+            lines.push('A remedy is unproven; no destructive mode is available through this command.');
+        }
+    } else if (evidence.reason === 'missing_support' && Number.isSafeInteger(evidence.missingSupportCount)) {
+        lines.push(`Completed support inspection found ${evidence.missingSupportCount} unsupported placement${evidence.missingSupportCount === 1 ? '' : 's'}; clearing or destructive removal cannot supply support.`);
+    } else if (evidence.reason === 'bounds') {
+        lines.push('No candidate could be evaluated within the verified dimension bounds.');
+    } else if (evidence.reason === 'unavailable') {
+        const observation = coordinate(evidence.observationPosition);
+        lines.push(`Required world observations were unavailable${observation ? ` at ${observation}` : ''}; no blocker or support count is inferred.`);
+    }
+    if (evidence.searchStopped === true) {
+        const count = Number.isSafeInteger(evidence.evaluatedCandidates) ? evidence.evaluatedCandidates : 0;
+        lines.push(`Search stopped before completion; evidence covers only ${count} fully evaluated candidate${count === 1 ? '' : 's'}.`);
+    }
+    return lines.length ? `\n${lines.join('\n')}` : '';
+}
+
 function readInventorySnapshot(agent) {
     const items = typeof agent.bot.inventory?.items === 'function' ? agent.bot.inventory.items() : null;
     if (items !== null && !Array.isArray(items)) throw new Error('connected bot inventory stack API returned an invalid snapshot');
@@ -502,7 +537,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
             skills.log(agent.bot, `Schematic ${build.pack}/${build.name}@${build.version} completed (${result.completedWork.length} confirmed cells) at ${result.origin.x},${result.origin.y},${result.origin.z} (${build.orientation}, ${result.mode}).`);
         }
     } catch (error) {
-        const message = `Schematic build failed: ${error.message}`;
+        const message = `Schematic build failed: ${error.message}${formatSchematicSearchEvidence(error)}`;
         skills.log(agent.bot, message);
         return message;
     } finally {
@@ -1091,7 +1126,7 @@ export const actionsList = [
     },
     {
         name: '!buildSchematic',
-        description: 'Build one exact compiled schematic at the bot position or explicit finite coordinates; supports delicate, raise, or clearing policies and cardinal orientation.',
+        description: 'Build one exact compiled schematic at the bot position or explicit finite coordinates; optional search relocates the selected policy without changing its mutation, consent, or protection rules.',
         params: {
             'pack': { type: 'string', description: 'Exact pack directory name shown by listSchematics.' },
             'name': { type: 'string', description: 'Exact schematic name; provide name or numeric prefix, but not both.', optional: true },
@@ -1108,7 +1143,7 @@ export const actionsList = [
             'step': { type: 'int', description: 'Stepped candidate sampling interval, 1–16.', optional: true },
             'selection': { type: 'string', description: 'Candidate selection policy: first_valid or exhaustive.', optional: true },
             'bisectDepth': { type: 'int', description: 'Candidate bisection sampling depth, 0–3.', optional: true },
-            'search': { type: 'boolean', description: 'Enable bounded horizontal search and signed vertical snapping up to three blocks.', optional: true, default: false },
+            'search': { type: 'boolean', description: 'Enable bounded horizontal search plus signed surface snapping at offsets 0 and ±1–3; delicate never digs, and clearing still requires consent.', optional: true, default: false },
         },
         perform: runAsAction((agent, pack, name, prefix, format, mode, orientation, x, y, z,
             radius, threshold, strategy, step, selection, bisectDepth, search = false) =>

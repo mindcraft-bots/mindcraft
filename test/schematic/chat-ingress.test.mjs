@@ -19,6 +19,21 @@ test('addressed and bang build ingress normalize to the shared named command', (
     assert.deepEqual(buildCommand(addressed.commandName, addressed.params).params, expected.params);
 });
 
+test('natural-language defaults keep coordinates omitted and do not manufacture search consent', () => {
+    const defaulted = parse('Andy, build pack1/hall');
+    assert.deepEqual(defaulted, { kind: 'request', commandName: '!buildSchematic',
+        params: { pack: 'pack1', name: 'hall' } });
+    assert.equal(buildCommand(defaulted.commandName, defaulted.params).error, undefined);
+
+    const nearby = parse('Andy, build pack1/hall nearby');
+    assert.deepEqual(nearby, { kind: 'request', commandName: '!buildSchematic',
+        params: { pack: 'pack1', name: 'hall', search: true } });
+    assert.equal(buildCommand(nearby.commandName, nearby.params).error, undefined);
+    for (const partial of ['at 1 2', 'x=1 y=2', 'at x=1 y=2']) {
+        assert.equal(parse(`Andy, build pack1/hall ${partial}`).kind, 'error', partial);
+    }
+});
+
 test('documented continuation bang command is recognized case-insensitively', () => {
     for (const message of ['!continueSchematic', '!continueschematic', '!CONTINUESCHEMATIC']) {
         assert.deepEqual(parse(message), { kind: 'request', commandName: '!continueSchematic', params: {} }, message);

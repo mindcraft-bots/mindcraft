@@ -316,8 +316,13 @@ export function executeSchematic(bot, schematic, { placementOptions = {}, config
         resolved = resolveSchematicPlacementOptions(placementOptions, config);
     }
     if (resolved.mode === 'raise') verifiedSchematicDimensionBounds(bot);
-    const planOptions = { ...executionOptions.planOptions, radius: resolved.radius, threshold: resolved.threshold,
-        strategy: resolved.strategy, step: resolved.step, selection: resolved.selection, bisectDepth: resolved.bisectDepth };
+    const planOptions = { ...executionOptions.planOptions, radius: resolved.radius, threshold: resolved.threshold, strategy: resolved.strategy,
+        step: resolved.step, selection: resolved.selection, bisectDepth: resolved.bisectDepth };
+    if (Object.hasOwn(planOptions, 'search') || Object.hasOwn(planOptions, 'horizontalSearch')) {
+        const search = planOptions.search === true || planOptions.horizontalSearch === true;
+        planOptions.search = search;
+        planOptions.horizontalSearch = search;
+    }
     return executeMode(bot, schematic, { ...executionOptions, planOptions }, resolved.mode);
 }
 
