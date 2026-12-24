@@ -19,4 +19,4 @@ test-all:
 	npm run test:all
 
 test-schematic:
-	node --test test/schematic/config.test.mjs
+	node --test test/schematic/core-formats.test.mjs
