@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { strictFormat } from '../utils/text.js';
+import { normalizeUsage } from '../utils/usage.js';
 import { getKey } from '../utils/keys.js';
 
 export class Claude {
@@ -48,6 +49,7 @@ export class Claude {
                 resp = await request();
             }
 
+            this.usage = normalizeUsage(resp.usage);
             console.log('Received.')
             if (resp.stop_reason === 'max_tokens') {
                 console.warn(`Response was cut off at max_tokens (${this.params.max_tokens}). Raise it with params.max_tokens in the profile.`);

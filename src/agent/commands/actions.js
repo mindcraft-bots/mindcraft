@@ -4,13 +4,13 @@ import { serverProxy } from '../mindserver_proxy.js';
 import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USED_ON, DESTINATION, LOOKED_AT, FOLLOWED } from './target.js';
 
 function runAsAction (actionFn, resume = false, timeout = -1) {
-    let actionLabel = null;  // Will be set on first use
-    
+    let actionLabel = null;  // 首次使用时才设置
+
     const wrappedAction = async function (agent, ...args) {
-        // Set actionLabel only once, when the action is first created
+        // 只在动作首次创建时设置一次 actionLabel
         if (!actionLabel) {
             const actionObj = actionsList.find(a => a.perform === wrappedAction);
-            actionLabel = actionObj.name.substring(1); // Remove the ! prefix
+            actionLabel = actionObj.name.substring(1); // 去掉 ! 前缀
         }
 
         const actionFnWithAgent = async () => {
@@ -25,7 +25,7 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
     return wrappedAction;
 }
 
-/** Runs fn for each item of an items-and-counts param, one after another, until interrupted. */
+/** 对物品及数量参数里的每一项依次运行 fn，直到被打断。 */
 async function forEachItem(agent, items, fn) {
     for (const [item_name, num] of Object.entries(items)) {
         if (agent.bot.interrupt_code) break;
@@ -36,12 +36,12 @@ async function forEachItem(agent, items, fn) {
 export const actionsList = [
     {
         name: '!newAction',
-        description: 'Perform new and unknown custom behaviors that are not available as a command.', 
+        description: '执行命令中无法覆盖的、新的或未知的自定义行为。',
         params: {
-            'prompt': { type: 'string', description: 'A short, simple description for the desired action. ' }
+            'prompt': { type: 'string', description: '对所需动作的简短描述。' }
         },
         perform: async function(agent, prompt) {
-            // just ignore prompt - it is now in context in chat history
+            // 直接忽略 prompt —— 它现在已经存在于聊天历史的上下文中了
             if (!settings.allow_insecure_coding) { 
                 agent.openChat('newAction is disabled. Enable with allow_insecure_coding=true in settings.js');
                 return "newAction not allowed! Code writing is disabled in settings. Notify the user.";
@@ -60,7 +60,7 @@ export const actionsList = [
     },
     {
         name: '!stop',
-        description: 'Force stop all actions and commands that are currently executing.',
+        description: '强制停止当前正在执行的所有动作和命令。',
         perform: async function (agent) {
             await agent.actions.stop();
             agent.clearBotLogs();
@@ -75,7 +75,7 @@ export const actionsList = [
     {
         name: '!stfu',
         operatorOnly: true,
-        description: 'Stop all chatting and self prompting, but continue current action.',
+        description: '停止所有聊天和自我提示，但继续当前动作。',
         perform: async function (agent) {
             agent.openChat('Shutting up.');
             agent.shutUp();
@@ -85,7 +85,7 @@ export const actionsList = [
     {
         name: '!restart',
         operatorOnly: true,
-        description: 'Restart the agent process.',
+        description: '重启 agent 进程。',
         perform: async function (agent) {
             agent.cleanKill();
         }
@@ -93,7 +93,7 @@ export const actionsList = [
     {
         name: '!clearChat',
         operatorOnly: true,
-        description: 'Clear the chat history.',
+        description: '清空聊天历史。',
         perform: async function (agent) {
             agent.history.clear();
             return agent.name + "'s chat history was cleared, starting new conversation from scratch.";
@@ -101,21 +101,21 @@ export const actionsList = [
     },
     {
         name: '!goTo',
-        description: 'Go to a target: a player, the nearest entity or block of a type, one entity by its id, or the block at a position.',
+        description: '前往一个目标：一名玩家、最近的某种实体或方块、按 ID 指定的实体，或某个坐标处的方块。',
         params: {
             'target': DESTINATION,
-            'closeness': {type: 'float', description: 'How close to get to it.', domain: [0, Infinity], optional: true, default: 3},
-            'search_range': { type: 'float', description: 'How far to look for the nearest entity or block of a type.', domain: [10, 512, '[]'], optional: true, default: 64 }
+            'closeness': {type: 'float', description: '要接近到多近。', domain: [0, Infinity], optional: true, default: 3},
+            'search_range': { type: 'float', description: '寻找最近的某种实体或方块的搜索范围。', domain: [10, 512, '[]'], optional: true, default: 64 }
         },
         perform: runAsAction(async (agent, target, closeness, range) => {
             const bot = agent.bot;
             if (target.player) return await skills.goToPlayer(bot, target.player, closeness);
             if (target.block_type) return await skills.goToNearestBlock(bot, target.block_type, closeness, range);
             if (target.entity_type) return await skills.goToNearestEntity(bot, target.entity_type, closeness, range);
-            // a position is gone to as it is: the block there may be too far away to see yet
+            // 坐标会按原样前往：那里的方块可能还太远，看不到
             if (target.block_loc) {
                 const [x, y, z] = target.block_loc;
-                return await skills.goToPosition(bot, x + 0.5, y, z + 0.5, closeness); // the middle of the block
+                return await skills.goToPosition(bot, x + 0.5, y, z + 0.5, closeness); // 方块的中心
             }
             const found = findTarget(agent, target, DESTINATION);
             if (!found) return;
@@ -126,18 +126,18 @@ export const actionsList = [
     },
     {
         name: '!follow',
-        description: 'Follow a player or an entity for a number of seconds. Being interrupted ends it, when you defend yourself for one: give the command again to go on following.',
+        description: '跟随一名玩家或实体若干秒。被打断会结束跟随；当你为自卫而打断时，再次发出该命令可继续跟随。',
         params: {
             'target': FOLLOWED,
-            'seconds': { type: 'int', description: 'The number of seconds to follow for. -1 for until interrupted.', domain: [-1, Number.MAX_SAFE_INTEGER] },
-            'follow_dist': {type: 'float', description: 'The distance to follow from.', domain: [0, Infinity], optional: true, default: 4}
+            'seconds': { type: 'int', description: '跟随的秒数。-1 表示直到被打断。', domain: [-1, Number.MAX_SAFE_INTEGER] },
+            'follow_dist': {type: 'float', description: '跟随时保持的距离。', domain: [0, Infinity], optional: true, default: 4}
         },
         perform: runAsAction(async (agent, target, seconds, follow_dist) => {
             const bot = agent.bot;
             if (target.player) return await skills.followPlayer(bot, target.player, follow_dist, seconds);
             const first = findTarget(agent, target, FOLLOWED);
             if (!first) return;
-            // one entity by its id is followed until it is gone. The nearest of a type: when that one is lost, the nearest again
+            // 按 ID 跟随一个实体直到它消失。最近的某种类型：当那个丢失时，再次跟随最近的
             let entity = first.entity;
             const find = () => {
                 if (bot.entities[entity.id] === entity) return entity;
@@ -152,18 +152,18 @@ export const actionsList = [
     },
     {
         name: '!moveAway',
-        description: 'Move away from the current location in any direction by a given distance.',
-        params: {'distance': { type: 'float', description: 'The distance to move away.', domain: [0, Infinity] }},
+        description: '向任意方向移动离开当前位置一段给定距离。',
+        params: {'distance': { type: 'float', description: '要移动离开的距离。', domain: [0, Infinity] }},
         perform: runAsAction(async (agent, distance) => {
             await skills.moveAway(agent.bot, distance);
         })
     },
     {
         name: '!givePlayer',
-        description: 'Give items to the given player.',
+        description: '把物品交给指定的玩家。',
         params: {
-            'player_name': { type: 'string', description: 'The name of the player to give the items to.' },
-            'items': { type: 'ItemCounts', description: 'The items to give and how many of each, like {"stone": 10, "stick": 2}.' }
+            'player_name': { type: 'string', description: '接收物品的玩家名字。' },
+            'items': { type: 'ItemCounts', description: '要给出的物品及各自数量，例如 {"stone": 10, "stick": 2}。' }
         },
         perform: runAsAction(async (agent, player_name, items) => {
             await forEachItem(agent, items, (item_name, num) => skills.giveToPlayer(agent.bot, item_name, player_name, num));
@@ -171,25 +171,25 @@ export const actionsList = [
     },
     {
         name: '!consume',
-        description: 'Eat/drink the given item.',
-        params: {'item_name': { type: 'ItemName', description: 'The name of the item to consume.' }},
+        description: '吃掉/喝掉指定物品。',
+        params: {'item_name': { type: 'ItemName', description: '要食用的物品名称。' }},
         perform: runAsAction(async (agent, item_name) => {
             await skills.consume(agent.bot, item_name);
         })
     },
     {
         name: '!equip',
-        description: 'Equip the given item.',
-        params: {'item_name': { type: 'ItemName', description: 'The name of the item to equip.' }},
+        description: '装备指定物品。',
+        params: {'item_name': { type: 'ItemName', description: '要装备的物品名称。' }},
         perform: runAsAction(async (agent, item_name) => {
             await skills.equip(agent.bot, item_name);
         })
     },
     {
         name: '!putInChest',
-        description: 'Put items in a chest: the nearest, or the one given.',
+        description: '把物品放进箱子：最近的或指定的箱子。',
         params: {
-            'items': { type: 'ItemCounts', description: 'The items to put in the chest and how many of each, like {"cobblestone": 64, "coal": 12}.' },
+            'items': { type: 'ItemCounts', description: '要放入箱子的物品及各自数量，例如 {"cobblestone": 64, "coal": 12}。' },
             'chest': CHEST,
         },
         perform: runAsAction(async (agent, items, chest) => {
@@ -200,9 +200,9 @@ export const actionsList = [
     },
     {
         name: '!takeFromChest',
-        description: 'Take items from a chest: the nearest, or the one given.',
+        description: '从箱子取出物品：最近的或指定的箱子。',
         params: {
-            'items': { type: 'ItemCounts', description: 'The items to take and how many of each, like {"iron_ingot": 3, "bread": 5}.' },
+            'items': { type: 'ItemCounts', description: '要取出的物品及各自数量，例如 {"iron_ingot": 3, "bread": 5}。' },
             'chest': CHEST,
         },
         perform: runAsAction(async (agent, items, chest) => {
@@ -213,7 +213,7 @@ export const actionsList = [
     },
     {
         name: '!viewChest',
-        description: 'View the items/counts of a chest: the nearest, or the one given.',
+        description: '查看箱子里的物品/数量：最近的或指定的箱子。',
         params: { 'chest': CHEST },
         perform: runAsAction(async (agent, chest) => {
             const found = chest ? findTarget(agent, chest, CHEST) : {};
@@ -223,9 +223,9 @@ export const actionsList = [
     },
     {
         name: '!discard',
-        description: 'Discard items from the inventory.',
+        description: '从背包丢弃物品。',
         params: {
-            'items': { type: 'ItemCounts', description: 'The items to discard and how many of each, like {"dirt": 64, "rotten_flesh": 3}.' }
+            'items': { type: 'ItemCounts', description: '要丢弃的物品及各自数量，例如 {"dirt": 64, "rotten_flesh": 3}。' }
         },
         perform: runAsAction(async (agent, items) => {
             const start_loc = agent.bot.entity.position;
@@ -236,21 +236,21 @@ export const actionsList = [
     },
     {
         name: '!collectBlocks',
-        description: 'Collect the nearest blocks of a given type.',
+        description: '采集/挖掘最近的指定类型方块，例如挖石头、挖煤、砍木头、挖泥土、挖铁矿。',
         params: {
-            'type': { type: 'BlockName', description: 'The block type to collect.' },
-            'num': { type: 'int', description: 'The number of blocks to collect.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
+            'type': { type: 'BlockName', description: '要收集的方块类型。' },
+            'num': { type: 'int', description: '要收集的方块数量。', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
         },
         perform: runAsAction(async (agent, type, num) => {
             await skills.collectBlock(agent.bot, type, num);
-        }, false, 10) // 10 minute timeout
+        }, false, 10) // 10 分钟超时
     },
     {
         name: '!craftRecipe',
-        description: 'Craft the given recipe a given number of times.',
+        description: '按配方合成/制作物品指定次数，例如做床、做工具、做木板、做武器、做装备。',
         params: {
-            'recipe_name': { type: 'ItemName', description: 'The name of the output item to craft.' },
-            'num': { type: 'int', description: 'The number of times to craft the recipe. This is NOT the number of output items, as it may craft many more items depending on the recipe.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
+            'recipe_name': { type: 'ItemName', description: '要合成的输出物品名称。' },
+            'num': { type: 'int', description: '合成该配方的次数。注意这不是输出物品的数量，因为根据配方不同，一次可能合成出更多物品。', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
         },
         perform: runAsAction(async (agent, recipe_name, num) => {
             await skills.craftRecipe(agent.bot, recipe_name, num);
@@ -258,10 +258,10 @@ export const actionsList = [
     },
     {
         name: '!smeltItem',
-        description: 'Smelt the given item the given number of times, in the nearest furnace or the one given. Places a furnace you carry if there is none near.',
+        description: '在最近的或指定的熔炉中，将指定物品熔炼给定次数。如果附近没有熔炉，会放置身上携带的熔炉。',
         params: {
-            'item_name': { type: 'ItemName', description: 'The name of the input item to smelt.' },
-            'num': { type: 'int', description: 'The number of times to smelt the item.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 },
+            'item_name': { type: 'ItemName', description: '要熔炼的输入物品名称。' },
+            'num': { type: 'int', description: '熔炼该物品的次数。', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 },
             'furnace': FURNACE
         },
         perform: runAsAction(async (agent, item_name, num, furnace) => {
@@ -272,7 +272,7 @@ export const actionsList = [
     },
     {
         name: '!clearFurnace',
-        description: 'Take all items out of a furnace: the nearest, or the one given.',
+        description: '取出熔炉中的所有物品：最近的或指定的熔炉。',
         params: { 'furnace': FURNACE },
         perform: runAsAction(async (agent, furnace) => {
             const found = furnace ? findTarget(agent, furnace, FURNACE) : {};
@@ -282,8 +282,8 @@ export const actionsList = [
     },
         {
         name: '!placeHere',
-        description: 'Place a given block in the current location. Do NOT use to build structures, only use for single blocks/torches.',
-        params: {'type': { type: 'BlockOrItemName', description: 'The block type to place.' }},
+        description: '在当前位置放置指定方块。不要用它来建造建筑，只用于放置单个方块/火把。',
+        params: {'type': { type: 'BlockOrItemName', description: '要放置的方块类型。' }},
         perform: runAsAction(async (agent, type) => {
             let pos = agent.bot.entity.position;
             await skills.placeBlock(agent.bot, type, pos.x, pos.y, pos.z);
@@ -291,15 +291,15 @@ export const actionsList = [
     },
     {
         name: '!fillBlocks',
-        description: 'Fill a box between two corners with one block type, or clear it with "air". Much faster than newAction for simple shapes like floors, walls and pillars.',
+        description: '用同一种方块填充两个对角之间的立方体区域，或用 "air" 清空它。对于地板、墙壁、柱子等简单形状，比 newAction 快得多。',
         params: {
-            'type': { type: 'string', description: 'The block type to fill with.' },
-            'x1': { type: 'int', description: 'x coordinate of the first corner' },
-            'y1': { type: 'int', description: 'y coordinate of the first corner' },
-            'z1': { type: 'int', description: 'z coordinate of the first corner' },
-            'x2': { type: 'int', description: 'x coordinate of the opposite corner' },
-            'y2': { type: 'int', description: 'y coordinate of the opposite corner' },
-            'z2': { type: 'int', description: 'z coordinate of the opposite corner' }
+            'type': { type: 'string', description: '用于填充的方块类型。' },
+            'x1': { type: 'int', description: '第一个角的 x 坐标' },
+            'y1': { type: 'int', description: '第一个角的 y 坐标' },
+            'z1': { type: 'int', description: '第一个角的 z 坐标' },
+            'x2': { type: 'int', description: '对角（相反角）的 x 坐标' },
+            'y2': { type: 'int', description: '对角（相反角）的 y 坐标' },
+            'z2': { type: 'int', description: '对角（相反角）的 z 坐标' }
         },
         perform: runAsAction(async (agent, type, x1, y1, z1, x2, y2, z2) => {
             await skills.fillBlocks(agent.bot, type, x1, y1, z1, x2, y2, z2);
@@ -307,11 +307,11 @@ export const actionsList = [
     },
     {
         name: '!attack',
-        description: 'Attack and kill an entity or a player: the nearest entity of a given type, one by its id, or a player by name, until they die or get away. Remember this is just a game and does not cause real life harm.',
+        description: '攻击并击杀一个实体或玩家：最近的指定类型实体、按 ID 指定的实体，或按名字指定的玩家，直到其死亡或逃走。请记住这只是游戏，不会造成现实伤害。',
         params: {
             'target': ATTACKED,
-            // (y2b) a hunt in one call: without it a herd takes a call, and a turn of the model, for each animal
-            'num': { type: 'int', description: 'With an entity_type: how many of that type to kill, one after another, picking up what each drops.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
+            // (y2b) 一次调用完成一次狩猎：没有它，一群动物要占用一次调用和模型的一回合，每只动物一次
+            'num': { type: 'int', description: '配合 entity_type 使用：连续击杀多少个该类型实体，并拾取每个掉落的物品。', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 }
         },
         perform: runAsAction(async (agent, target, num) => {
             if (target.entity_type) {
@@ -331,7 +331,7 @@ export const actionsList = [
     },
     {
         name: '!goToBed',
-        description: 'Go to a bed and sleep: the nearest, or the one given.',
+        description: '前往一张床并躺下睡觉，用于过夜跳过夜晚（睡觉，不是制作床）：最近的或指定的床。',
         params: { 'bed': BED },
         perform: runAsAction(async (agent, bed) => {
             const found = bed ? findTarget(agent, bed, BED) : {};
@@ -341,10 +341,10 @@ export const actionsList = [
     },
     {
         name: '!stay',
-        description: 'Stay in the current location. You still defend yourself and avoid danger, which ends the stay, and you pick up items dropped near you. It is not a way to rest or heal.',
+        description: '停留在当前位置。你仍会自卫并躲避危险（这会导致停留结束），也会捡起附近掉落的物品。它不是休息或回血的方式。',
         params: {
-            'seconds': { type: 'int', description: 'The number of seconds to stay. -1 for forever.', domain: [-1, Number.MAX_SAFE_INTEGER] },
-            'strict': { type: 'boolean', description: 'Stay no matter what: pauses all modes, so you will not defend yourself, avoid danger or pick anything up. Only somewhere safe.', optional: true, default: false },
+            'seconds': { type: 'int', description: '停留的秒数。-1 表示永远。', domain: [-1, Number.MAX_SAFE_INTEGER] },
+            'strict': { type: 'boolean', description: '无论如何都停留：暂停所有模式，因此你不会自卫、躲避危险或捡起任何东西。只在安全的地方使用。', optional: true, default: false },
         },
         perform: runAsAction(async (agent, seconds, strict) => {
             await skills.stay(agent.bot, seconds, strict);
@@ -352,10 +352,10 @@ export const actionsList = [
     },
     {
         name: '!setMode',
-        description: 'Set a mode to on or off. A mode is an automatic behavior that constantly checks and responds to the environment.',
+        description: '开启或关闭某个模式。模式是一种持续检查并响应环境的自动行为。',
         params: {
-            'mode_name': { type: 'string', description: 'The name of the mode to enable.' },
-            'on': { type: 'boolean', description: 'Whether to enable or disable the mode.' }
+            'mode_name': { type: 'string', description: '要开启的模式名称。' },
+            'on': { type: 'boolean', description: '是开启还是关闭该模式。' }
         },
         perform: async function (agent, mode_name, on) {
             const modes = agent.bot.modes;
@@ -364,15 +364,15 @@ export const actionsList = [
             if (modes.isOn(mode_name) === on)
             return `Mode ${mode_name} is already ${on ? 'on' : 'off'}.`;
             modes.setOn(mode_name, on);
-            serverProxy.reportModes(modes.getList()); // kept by the MindServer: a restart starts from it
+            serverProxy.reportModes(modes.getList()); // 由 MindServer 保存：重启后从它开始
             return `Mode ${mode_name} is now ${on ? 'on' : 'off'}.`;
         }
     },
     {
         name: '!goal',
-        description: 'Set a goal prompt to endlessly work towards with continuous self-prompting.',
+        description: '设置一个目标提示，通过持续自我提示无限地为之努力。',
         params: {
-            'prompt': { type: 'string', description: 'The goal prompt.' },
+            'prompt': { type: 'string', description: '目标提示。' },
         },
         perform: async function (agent, prompt) {
             agent.self_prompter.start(prompt);
@@ -380,7 +380,7 @@ export const actionsList = [
     },
     {
         name: '!endGoal',
-        description: 'Call when you have accomplished your goal. It will stop self-prompting and the current action. ',
+        description: '当你完成目标时调用。它会停止自我提示和当前动作。',
         perform: async function (agent) {
             agent.self_prompter.stop();
             return 'Self-prompting stopped.';
@@ -388,7 +388,7 @@ export const actionsList = [
     },
     {
         name: '!showVillagerTrades',
-        description: 'Show trades of a specified villager.',
+        description: '显示指定村民的交易。',
         params: {'villager': VILLAGER},
         perform: runAsAction(async (agent, villager) => {
             const found = findTarget(agent, villager, VILLAGER);
@@ -398,11 +398,11 @@ export const actionsList = [
     },
     {
         name: '!tradeWithVillager',
-        description: 'Trade with a specified villager.',
+        description: '与指定村民交易。',
         params: {
             'villager': VILLAGER,
-            'index': { type: 'int', description: 'The index of the trade you want executed (1-indexed).', domain: [1, Number.MAX_SAFE_INTEGER] },
-            'num': { type: 'int', description: 'How many times that trade should be executed.', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 },
+            'index': { type: 'int', description: '要执行的交易的索引（从 1 开始）。', domain: [1, Number.MAX_SAFE_INTEGER] },
+            'num': { type: 'int', description: '该交易应执行的次数。', domain: [1, Number.MAX_SAFE_INTEGER], optional: true, default: 1 },
         },
         perform: runAsAction(async (agent, villager, index, count) => {
             const found = findTarget(agent, villager, VILLAGER);
@@ -412,11 +412,11 @@ export const actionsList = [
     },
     {
         name: '!messageBot',
-        description: 'Send a message to another bot, or to all bots. This is the only way to talk to a bot: they do not hear what you say in chat. The message is shown to them with their next prompt, and no reply is owed.',
+        description: '向另一个机器人或所有机器人发送消息。这是与机器人交流的唯一方式：它们听不到你在聊天里说的话。消息会在它们下一次提示时显示给它们，且不要求回复。',
         params: {
-            'recipient': { type: 'string', description: 'The name of the bot, or * for all bots.' },
-            'message': { type: 'string', description: 'The message to send.' },
-            'interrupt': { type: 'boolean', description: 'Wake the bot to read the message now, whatever it is doing. Use sparingly, when the message cannot wait.', optional: true, default: false },
+            'recipient': { type: 'string', description: '机器人的名字，或 * 表示所有机器人。' },
+            'message': { type: 'string', description: '要发送的消息。' },
+            'interrupt': { type: 'boolean', description: '无论机器人正在做什么，立即唤醒它读取消息。仅在消息不能等待时谨慎使用。', optional: true, default: false },
         },
         perform: async function (agent, target, message, interrupt) {
             target = target.trim();
@@ -428,7 +428,7 @@ export const actionsList = [
             if (res.error) return `Message not sent: ${res.error}`;
             if (res.recipients.length === 0) return 'Message not sent: there are no other bots in the game.';
             if (res.recipients.length > 1) {
-                // to several bots: one short line for each state they are in, not a sentence for each bot
+                // 发给多个机器人时：为它们各自的状态给出一行简短说明，而不是每个机器人都写一句
                 const groups = new Map();
                 for (const { name, status, action, refused } of res.recipients) {
                     let state;
@@ -450,7 +450,7 @@ export const actionsList = [
                 if (status === 'offline' || status === 'no answer') return `${name} is not in the game and did not get it`;
                 const doing = status === 'acting' ? `busy (${action})` : status;
                 if (interrupt && !refused) return `${name} was ${doing} and is reading it now`;
-                // an interrupt the bot refused is delivered like a message without one, and the sender is told why
+                // 机器人拒绝的打断会像不带打断的消息一样送达，并告知发送者原因
                 let not_woken = '';
                 if (refused === 'quiet') not_woken = `${name} was not interrupted: they have been told to be quiet and take no interrupts. `;
                 else if (refused === 'turn') not_woken = `${name} was not interrupted, since they have not taken a turn since your last interrupt. `;
@@ -465,10 +465,10 @@ export const actionsList = [
     },
     {
         name: '!setTimer',
-        description: 'Start a timer. When it runs out you are prompted with your message, whatever you are doing then. Use it to come back to something later: to check on a furnace or a crop, to wait for another bot, to do something at a set time. Up to 3 timers can run at once.',
+        description: '启动一个定时器。到时无论你在做什么，都会用你的消息提示你。用它来稍后回来处理某事：查看熔炉或作物、等待另一个机器人、在设定时间做某事。最多同时运行 3 个定时器。',
         params: {
-            'seconds': { type: 'int', description: 'How many seconds until the timer runs out.', domain: [1, 86400, '[]'] },
-            'message': { type: 'string', description: 'What to be reminded of when it runs out.' },
+            'seconds': { type: 'int', description: '定时器到时的秒数。', domain: [1, 86400, '[]'] },
+            'message': { type: 'string', description: '到时提醒你的内容。' },
         },
         perform: async function (agent, seconds, message) {
             const res = agent.setTimer(seconds, message);
@@ -479,7 +479,7 @@ export const actionsList = [
     },
     {
         name: '!lookAt',
-        description: 'Look at a target and get a description of what you see.',
+        description: '看向一个目标并获得你所见内容的描述。',
         params: { 'target': LOOKED_AT },
         perform: async function(agent, target) {
             let result = "";
@@ -493,15 +493,15 @@ export const actionsList = [
     },
     {
         name: '!digDown',
-        description: 'Digs down a specified distance. Will stop if it reaches lava, water, or a fall of >=4 blocks below the bot.',
-        params: {'distance': { type: 'int', description: 'Distance to dig down', domain: [1, Number.MAX_SAFE_INTEGER] }},
+        description: '向下挖掘指定距离。如果遇到熔岩、水，或机器人下方有 >=4 方块高的落差，会停止。',
+        params: {'distance': { type: 'int', description: '向下挖掘的距离', domain: [1, Number.MAX_SAFE_INTEGER] }},
         perform: runAsAction(async (agent, distance) => {
             await skills.digDown(agent.bot, distance)
         })
     },
     {
         name: '!goToSurface',
-        description: 'Moves the bot to the highest block above it (usually the surface).',
+        description: '把机器人移动到其上方最高的方块处（通常是地表）。',
         params: {},
         perform: runAsAction(async (agent) => {
             await skills.goToSurface(agent.bot);
@@ -509,13 +509,13 @@ export const actionsList = [
     },
     {
         name: '!useOn',
-        description: 'Use (right click) the given tool on a target, or on nothing.',
+        description: '在目标上（或不针对任何目标）使用（右键）指定工具。',
         params: {
-            'tool_name': { type: 'string', description: 'Name of the tool to use, or "hand" for no tool.' },
+            'tool_name': { type: 'string', description: '要使用的工具名称，或 "hand" 表示空手。' },
             'target': USED_ON,
         },
         perform: runAsAction(async (agent, tool_name, target) => {
-            // the nearest of a type is found by the skill, which knows to take a liquid from its source
+            // 某种类型的最近一个由技能查找，技能知道要从源头取液体
             const type = target?.entity_type ?? target?.block_type;
             if (!target || type) return await skills.useToolOn(agent.bot, tool_name, type ?? 'nothing');
             const found = findTarget(agent, target, USED_ON);

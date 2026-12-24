@@ -1,5 +1,6 @@
 import Groq from 'groq-sdk'
 import { getKey } from '../utils/keys.js';
+import { normalizeUsage } from '../utils/usage.js';
 
 // THIS API IS NOT TO BE CONFUSED WITH GROK!
 // Go to grok.js for that. :)
@@ -57,6 +58,7 @@ export class GroqCloudAPI {
             });
 
             res = completion.choices[0].message.content;
+            this.usage = normalizeUsage(completion.usage);
 
             res = res.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
         }

@@ -1,6 +1,7 @@
 import OpenAIApi from 'openai';
 import { getKey } from '../utils/keys.js';
 import { strictFormat } from '../utils/text.js';
+import { normalizeUsage } from '../utils/usage.js';
 
 // llama, mistral
 export class Novita {
@@ -40,6 +41,7 @@ export class Novita {
               throw new Error('Context length exceeded'); 
           console.log('Received.')
           res = completion.choices[0].message.content;
+          this.usage = normalizeUsage(completion.usage);
       }
       catch (err) {
           if ((err.message == 'Context length exceeded' || err.code == 'context_length_exceeded') && turns.length > 1) {
