@@ -234,8 +234,16 @@ test('a read-budget stop inside a later candidate refuses the earlier incumbent 
     const context = createSchematicScanContext(f.bot, options({ maxWorldReads: 3 }));
     await assert.rejects(planClearingSchematicSite(f.bot, f.schematic,
         options({ radius: 1, strategy: 'all', threshold: 3, selection: 'exhaustive', scanContext: context })),
-    { code: 'SCHEMATIC_SITE_BUDGET' });
+    (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_BUDGET');
+        assert.equal(error.evidence.searchStopped, true);
+        assert.equal(error.evidence.truncationReason, 'read_budget');
+        assert.equal(error.evidence.evaluatedCandidates, 1);
+        assert.equal(error.evidence.blocker, null);
+        return true;
+    });
     assert.equal(context.stats.reads, 3);
+    assert.equal(context.stats.candidatesVisited, 2);
     assert.equal(f.writes(), 0);
 });
 
@@ -388,6 +396,137 @@ test('surface search applies verified dimension limits before evaluation and sha
     assert.equal(context.stats.candidatesVisited, 2);
 });
 
+test('unavailable observations retain only bounded evidence from the closest evaluated candidate', async () => {
+    const f = fixture();
+    const read = f.bot.blockAt.bind(f.bot);
+    f.bot.blockAt = (position) => {
+        f.reads.push(key(position));
+        return position.y === 64 ? null : read(position);
+    };
+    await assert.rejects(runPolicySearch(f, { radius: 0, strategy: 'all' }, async (schematic, scan) => {
+        await scan.readSnapshot(Vec3, schematic.origin);
+        return { complete: false };
+    }), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_NO_SITE');
+        assert.deepEqual(error.evidence.requestedOrigin, { x: 0, y: 64, z: 0 });
+        assert.deepEqual(error.evidence.placementOrigin, { x: 0, y: 64, z: 0 });
+        assert.equal(error.evidence.reason, 'unavailable');
+        assert.deepEqual(error.evidence.observationPosition, { x: 0, y: 64, z: 0 });
+        assert.equal(error.evidence.blocker, null);
+        assert.equal(error.evidence.missingSupportCount, null);
+        assert.equal(error.evidence.candidateDistanceSquared, 0);
+        return true;
+    });
+});
+
+test('nearest rejection evidence uses squared three-dimensional distance then candidate rank', async () => {
+    const f = fixture();
+    await assert.rejects(runPolicySearch(f, { radius: 1, strategy: 'all' }, (schematic) => {
+        const { x, y, z } = schematic.origin;
+        if (x === -1 && y === 64 && z === 0 || x === 0 && y === 63 && z === 0) {
+            return { complete: false, evidence: { reason: 'obstruction',
+                blocker: { name: 'chest', position: { x, y, z } },
+                remedy: { clearing: 'cannot_help', destructive: 'unavailable' } } };
+        }
+        return { complete: false };
+    }), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_NO_SITE');
+        assert.deepEqual(error.evidence.placementOrigin, { x: -1, y: 64, z: 0 });
+        assert.equal(error.evidence.candidateDistanceSquared, 1);
+        assert.equal(error.evidence.candidateRank, 1);
+        assert.deepEqual(error.evidence.blocker, { name: 'chest', position: { x: -1, y: 64, z: 0 } });
+        assert.equal(error.evidence.remedy.clearing, 'cannot_help');
+        assert.equal(error.evidence.remedy.destructive, 'unavailable');
+        return true;
+    });
+});
+
+test('budget-truncated search preserves its budget code and marks evaluated-only evidence', async () => {
+    const f = fixture();
+    const context = createSchematicScanContext(f.bot, options({ maxWorldReads: 2 }));
+    await assert.rejects(runPolicySearch(f, { radius: 0, strategy: 'all', scanContext: context }, async (schematic, scan) => {
+        await scan.readBlock(Vec3, schematic.origin);
+        return { complete: false, evidence: { reason: 'policy_rejection' } };
+    }), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_BUDGET');
+        assert.match(error.message, /world-read budget/);
+        assert.equal(error.evidence.searchStopped, true);
+        assert.equal(error.evidence.truncationReason, 'read_budget');
+        assert.equal(error.evidence.evaluatedCandidates, 2);
+        assert.equal(error.evidence.candidateDistanceSquared, 0);
+        assert.equal(error.evidence.blocker, null);
+        assert.equal(error.evidence.missingSupportCount, null);
+        return true;
+    });
+    assert.equal(context.stats.reads, 2);
+});
+
+test('budget evidence excludes an interrupted first candidate and does not select an earlier policy incumbent', async () => {
+    const partial = fixture();
+    const firstContext = createSchematicScanContext(partial.bot, options({ maxWorldReads: 1 }));
+    await assert.rejects(runPolicySearch(partial, { radius: 0, scanContext: firstContext }, async (schematic, scan) => {
+        await scan.readBlock(Vec3, schematic.origin);
+        await scan.readBlock(Vec3, { ...schematic.origin, x: schematic.origin.x + 1 });
+        return { complete: false };
+    }), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_BUDGET');
+        assert.equal(error.evidence.evaluatedCandidates, 0);
+        assert.deepEqual(error.evidence.requestedOrigin, partial.schematic.origin);
+        assert.equal(error.evidence.blocker, null);
+        assert.equal(error.evidence.missingSupportCount, null);
+        return true;
+    });
+    assert.equal(firstContext.stats.candidatesVisited, 1);
+    assert.equal(firstContext.stats.reads, 1);
+
+    const later = fixture();
+    const laterContext = createSchematicScanContext(later.bot, options({ maxWorldReads: 1 }));
+    await assert.rejects(runPolicySearch(later, { radius: 0, selection: 'exhaustive', scanContext: laterContext },
+        async (schematic, scan) => {
+            await scan.readBlock(Vec3, schematic.origin);
+            return completePlan(1);
+        }), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_BUDGET');
+        assert.equal(error.evidence.evaluatedCandidates, 1);
+        assert.equal(error.evidence.truncationReason, 'read_budget');
+        return true;
+    });
+    assert.equal(laterContext.stats.candidatesVisited, 2);
+    assert.equal(laterContext.stats.reads, 1);
+    assert.equal(later.writes(), 0);
+});
+
+test('deadline between candidates reports completed rejections without counting the next candidate', async () => {
+    const f = fixture();
+    let time = 0;
+    const context = createSchematicScanContext(f.bot, options({ now: () => time, maxDurationMs: 1,
+        yieldControl: () => { time = 1; return Promise.resolve(); } }));
+    await assert.rejects(runPolicySearch(f, { radius: 0, scanContext: context }, (schematic) => {
+        throw Object.assign(new Error('unsafe site'), { code: 'SCHEMATIC_SITE_UNSAFE',
+            evidence: { reason: 'obstruction', blocker: { name: 'chest', position: schematic.origin } } });
+    }), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_BUDGET');
+        assert.equal(error.evidence.truncationReason, 'deadline');
+        assert.equal(error.evidence.evaluatedCandidates, 1);
+        assert.equal(error.evidence.blocker.name, 'chest');
+        return true;
+    });
+    assert.equal(context.stats.candidatesVisited, 1);
+});
+
+test('clearing rejection evidence distinguishes consented vegetation from unavailable destructive removal', async () => {
+    const f = fixture(1, new Map([['0,64,0', block('poppy')]]));
+    await assert.rejects(planClearingSchematicSite(f.bot, f.schematic, options({ radius: 0, threshold: 1 })), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_NO_SITE');
+        assert.equal(error.evidence.reason, 'obstruction');
+        assert.deepEqual(error.evidence.placementOrigin, { x: 0, y: 64, z: 0 });
+        assert.deepEqual(error.evidence.blocker, { name: 'poppy', position: { x: 0, y: 64, z: 0 } });
+        assert.equal(error.evidence.remedy.clearing, 'could_help_with_consent');
+        assert.equal(error.evidence.remedy.destructive, 'unavailable');
+        return true;
+    });
+});
+
 test('search-disabled policy planning evaluates only the exact requested origin', async () => {
     const f = fixture();
     f.bot.registry = { ...registry, dimensionsByName: undefined };
@@ -460,6 +599,25 @@ test('delicate attachment support remains six-directional without a blanket floo
     await validateDelicatePlacementSupport(f.bot, candidate, candidate.site.snapshots, options());
     assert.ok(!f.reads.includes('0,63,0'));
     assert.equal(f.writes(), 0);
+});
+
+test('delicate support evidence counts every completed unsupported placement', async () => {
+    const f = fixture(2, new Map([['0,64,0', block('air')], ['1,64,0', block('air')]]));
+    f.bot.blockAt = (position) => {
+        f.reads.push(key(position));
+        return block('air');
+    };
+    f.schematic = { ...f.schematic, cells: f.schematic.cells.map((cell) => ({ ...cell,
+        name: 'torch', stateId: definitions.torch.stateId })) };
+    const candidate = await planDelicateSchematicSite(f.bot, f.schematic, options());
+    await assert.rejects(validateDelicatePlacementSupport(f.bot, candidate, candidate.site.snapshots, options()), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_UNSAFE');
+        assert.equal(error.evidence.reason, 'missing_support');
+        assert.equal(error.evidence.missingSupportCount, 2);
+        assert.equal(error.evidence.remedy.clearing, 'does_not_resolve');
+        assert.equal(error.evidence.remedy.destructive, 'does_not_resolve');
+        return true;
+    });
 });
 
 test('raise exact-origin planning and maximum upward displacement remain bounded', async () => {

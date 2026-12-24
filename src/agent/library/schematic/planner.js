@@ -4,7 +4,8 @@ import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS } from './placement-options.js';
 import { candidateOffsets, generateCandidateOrigins, generateSurfaceCandidateOrigins } from './candidate-generator.js';
 import { captureSchematicAttemptIdentity, assertSchematicAttemptCurrent,
     captureSchematicBlockState, isSafeClearingSiteMismatch, schematicCellMatches,
-    selectedSchematicPosition, snapshotSchematicPlan, verifiedSchematicDimensionBounds } from './site-validation.js';
+    createSchematicRejectionEvidence, isClearableSiteObstruction, selectedSchematicPosition,
+    snapshotSchematicPlan, verifiedSchematicDimensionBounds } from './site-validation.js';
 import { createRaiseSiteEvaluator, raisePlannerLimits } from './raise-planner.js';
 
 const MAX_WORLD_READS = 250_000;
@@ -13,6 +14,34 @@ const MAX_THRESHOLD = 4_097;
 const MAX_VOLUME = 1_000_000;
 const planningError = (code, message) => Object.assign(new Error(message), { code });
 const defaultYield = () => yieldToEvents();
+
+function rankedRejection(requestedOrigin, placementOrigin, evidence, rank) {
+    const dx = placementOrigin.x - requestedOrigin.x;
+    const dy = placementOrigin.y - requestedOrigin.y;
+    const dz = placementOrigin.z - requestedOrigin.z;
+    return Object.freeze({ ...createSchematicRejectionEvidence({
+        requestedOrigin,
+        placementOrigin,
+        reason: evidence?.reason,
+        blocker: evidence?.blocker,
+        observationPosition: evidence?.observationPosition,
+        missingSupportCount: evidence?.missingSupportCount,
+        clearing: evidence?.remedy?.clearing,
+        destructive: evidence?.remedy?.destructive,
+    }), candidateDistanceSquared: dx * dx + dy * dy + dz * dz, candidateRank: rank });
+}
+
+function closerRejection(candidate, incumbent) {
+    return !incumbent || candidate.candidateDistanceSquared < incumbent.candidateDistanceSquared ||
+        (candidate.candidateDistanceSquared === incumbent.candidateDistanceSquared && candidate.candidateRank < incumbent.candidateRank);
+}
+
+function searchStopEvidence(best, requestedOrigin, evaluatedCandidates, truncationReason) {
+    const base = best ?? createSchematicRejectionEvidence({ requestedOrigin, reason: 'unavailable',
+        clearing: 'unproven', destructive: 'unavailable' });
+    return Object.freeze({ ...base, searchStopped: true, evaluatedCandidates,
+        truncationReason });
+}
 
 /** Deterministic circular offsets for the selected strategy, with stable distance/X/Z ties. */
 export function clearingCandidateOffsets({
@@ -165,15 +194,33 @@ export async function planSchematicSite(bot, schematic, {
     }
     let incumbent = null;
     let candidatesVisited = 0;
+    let evaluatedCandidates = 0;
     let truncation = null;
-    for (const origin of origins) {
-        if (candidatesVisited) await context.betweenCandidates();
-        context.check();
-        context.visitCandidate();
-        candidatesVisited++;
+    let nearestRejection = null;
+    if (search && origins.length === 0) {
+        const error = planningError('SCHEMATIC_NO_SITE', `No valid ${policy ?? 'schematic'} site fits within the verified dimension bounds`);
+        error.evidence = createSchematicRejectionEvidence({ requestedOrigin: schematic.origin, reason: 'bounds',
+            clearing: 'unproven', destructive: 'unavailable' });
+        throw error;
+    }
+    for (let rank = 0; rank < origins.length; rank++) {
+        const origin = origins[rank];
+        let evaluationStarted = false;
         try {
+            if (candidatesVisited) await context.betweenCandidates();
+            context.check();
+            context.visitCandidate();
+            candidatesVisited++;
+            evaluationStarted = true;
             const candidate = await evaluate(translateSchematicToOrigin(schematic, origin), context);
-            if (!candidate?.complete || candidate.site?.complete !== true || !candidate.site.plan) continue;
+            evaluatedCandidates++;
+            if (!candidate?.complete || candidate.site?.complete !== true || !candidate.site.plan) {
+                if (candidate?.evidence) {
+                    const rejection = rankedRejection(schematic.origin, origin, candidate.evidence, rank);
+                    if (closerRejection(rejection, nearestRejection)) nearestRejection = rejection;
+                }
+                continue;
+            }
             const score = candidate.obstructions ?? candidate.site.grading?.editCount ?? 0;
             const planned = Object.freeze({ ...candidate, dx: origin.dx, dy: origin.dy, dz: origin.dz,
                 search: Object.freeze({ ...candidate.search, reads: context.stats.reads, candidatesVisited,
@@ -184,16 +231,28 @@ export async function planSchematicSite(bot, schematic, {
             if (error?.code === 'SCHEMATIC_SITE_BUDGET') {
                 truncation = Object.freeze({ code: error.code, reason: /time budget|timed out/i.test(error.message)
                     ? 'deadline' : 'read_budget', message: error.message, reads: context.stats.reads });
-                break;
+            } else if (error?.code === 'SCHEMATIC_SITE_UNSAFE' || error?.code === 'SCHEMATIC_NO_SITE') {
+                if (evaluationStarted) evaluatedCandidates++;
+                const rejection = rankedRejection(schematic.origin, origin, error.evidence, rank);
+                if (closerRejection(rejection, nearestRejection)) nearestRejection = rejection;
+            } else {
+                throw error;
             }
-            if (error?.code !== 'SCHEMATIC_SITE_UNSAFE' && error?.code !== 'SCHEMATIC_NO_SITE') throw error;
         }
+        if (truncation) break;
+    }
+    if (truncation) {
+        const error = planningError('SCHEMATIC_SITE_BUDGET', truncation.message);
+        error.evidence = searchStopEvidence(nearestRejection, schematic.origin, evaluatedCandidates, truncation.reason);
+        throw error;
     }
     if (incumbent) return Object.freeze({ ...incumbent.candidate,
         search: Object.freeze({ ...incumbent.candidate.search, reads: context.stats.reads,
             candidatesVisited, candidatesTotal: origins.length, truncation }) });
-    if (truncation) throw planningError('SCHEMATIC_SITE_BUDGET', truncation.message);
-    throw planningError('SCHEMATIC_NO_SITE', `No valid ${policy ?? 'schematic'} site was found in the requested search scope`);
+    const error = planningError('SCHEMATIC_NO_SITE', `No valid ${policy ?? 'schematic'} site was found in the requested search scope`);
+    error.evidence = nearestRejection ?? createSchematicRejectionEvidence({ requestedOrigin: schematic.origin,
+        reason: 'unavailable', clearing: 'unproven', destructive: 'unavailable' });
+    throw error;
 }
 
 /** Search bounded upward origins using the same context and one-origin raise evaluator. */
@@ -270,24 +329,49 @@ export async function planClearingSchematicSite(bot, schematic, {
     let firstUnsafe;
     let incumbent = null;
     let candidatesVisited = 0;
+    let evaluatedCandidates = 0;
+    let nearestRejection = null;
+    let truncation = null;
 
+    let candidateRank = 0;
     for (const candidateOrigin of candidates) {
-        context.check();
+        const currentRank = candidateRank++;
+        const placementOrigin = { x: plan.origin.x + candidateOrigin.dx, y: plan.origin.y,
+            z: plan.origin.z + candidateOrigin.dz };
+        try { context.check(); }
+        catch (error) {
+            if (error?.code !== 'SCHEMATIC_SITE_BUDGET') throw error;
+            truncation = error;
+            break;
+        }
         context.visitCandidate();
         candidatesVisited++;
         const snapshots = [];
         let obstructions = 0;
         let rejected = false;
+        let rejectionEvidence = null;
 
         for (let index = 0; index < plan.cells.length; index++) {
-            context.check();
+            try { context.check(); }
+            catch (error) {
+                if (error?.code !== 'SCHEMATIC_SITE_BUDGET') throw error;
+                truncation = error;
+                rejected = true;
+                break;
+            }
             const cell = plan.cells[index];
             const position = selectedSchematicPosition(cell.position, candidateOrigin);
             let observed;
             try { observed = await context.readSnapshot(Vec3Class, position); }
             catch (error) {
+                if (error?.code === 'SCHEMATIC_SITE_BUDGET') {
+                    truncation = error;
+                    rejected = true;
+                    break;
+                }
                 if (error?.code !== 'SCHEMATIC_SITE_UNSAFE') throw error;
                 firstUnsafe ??= error.message;
+                rejectionEvidence = rankedRejection(plan.origin, placementOrigin, error.evidence, currentRank);
                 rejected = true;
                 break;
             }
@@ -296,21 +380,35 @@ export async function planClearingSchematicSite(bot, schematic, {
                 obstructions++;
                 if (!isSafeClearingSiteMismatch(observed, cell)) {
                     firstUnsafe ??= `Unclassified, protected, or non-clearable obstruction at ${position.x},${position.y},${position.z}`;
+                    rejectionEvidence = rankedRejection(plan.origin, placementOrigin,
+                        createSchematicRejectionEvidence({ reason: 'obstruction', blocker: { name: observed.name, position },
+                            clearing: 'cannot_help', destructive: 'unavailable' }), currentRank);
                     rejected = true;
                     break;
                 }
                 // A partial score can only be pruned if the strict threshold or incumbent is unreachable.
                 if (obstructions >= threshold || (effectiveSelection === 'exhaustive' && incumbent &&
                     obstructions >= incumbent.obstructions)) {
+                    rejectionEvidence = rankedRejection(plan.origin, placementOrigin,
+                        createSchematicRejectionEvidence({ reason: 'obstruction', blocker: { name: observed.name, position },
+                            clearing: isClearableSiteObstruction(observed) ? 'could_help_with_consent' : 'unproven',
+                            destructive: 'unavailable' }), currentRank);
                     rejected = true;
                     break;
                 }
             }
         }
 
+        if (!truncation) evaluatedCandidates++;
+        if (rejectionEvidence && closerRejection(rejectionEvidence, nearestRejection)) nearestRejection = rejectionEvidence;
         // Partial, rejected or otherwise incomplete evidence is never returned as a site.
         if (!rejected && snapshots.length === plan.cells.length && obstructions < threshold) {
-            context.check();
+            try { context.check(); }
+            catch (error) {
+                if (error?.code !== 'SCHEMATIC_SITE_BUDGET') throw error;
+                truncation = error;
+                break;
+            }
             const site = Object.freeze({ plan, attemptIdentity: identity, snapshots: Object.freeze(snapshots), complete: true });
             const candidate = { dx: candidateOrigin.dx, dz: candidateOrigin.dz, obstructions, complete: true, site };
             if (!incumbent || candidate.obstructions < incumbent.obstructions) incumbent = candidate;
@@ -321,14 +419,36 @@ export async function planClearingSchematicSite(bot, schematic, {
                     selection: effectiveSelection }) });
             }
         }
-        if (candidatesVisited < candidatesTotal) await context.betweenCandidates();
+        if (truncation) break;
+        if (candidatesVisited < candidatesTotal) {
+            try { await context.betweenCandidates(); }
+            catch (error) {
+                if (error?.code !== 'SCHEMATIC_SITE_BUDGET') throw error;
+                truncation = error;
+                break;
+            }
+        }
     }
 
     const stats = context.stats;
+    if (truncation) {
+        const error = planningError('SCHEMATIC_SITE_BUDGET', truncation.message);
+        error.evidence = searchStopEvidence(nearestRejection, plan.origin, evaluatedCandidates,
+            /time budget|timed out/i.test(truncation.message) ? 'deadline' : 'read_budget');
+        throw error;
+    }
     if (incumbent) return Object.freeze({ ...incumbent, search: Object.freeze({ reads: stats.reads,
         candidatesVisited, candidatesTotal, strategy, step, bisectDepth, selection: effectiveSelection }) });
-    if (firstUnsafe) throw planningError('SCHEMATIC_SITE_UNSAFE', `No threshold-eligible clearing candidate passed site inspection: ${firstUnsafe}`);
-    throw planningError('SCHEMATIC_NO_SITE', 'No fully inspected clearing candidate met the strict obstruction threshold');
+    if (firstUnsafe) {
+        const error = planningError('SCHEMATIC_SITE_UNSAFE', `No threshold-eligible clearing candidate passed site inspection: ${firstUnsafe}`);
+        error.evidence = nearestRejection ?? createSchematicRejectionEvidence({ requestedOrigin: plan.origin,
+            reason: 'unavailable', clearing: 'unproven', destructive: 'unavailable' });
+        throw error;
+    }
+    const error = planningError('SCHEMATIC_NO_SITE', 'No fully inspected clearing candidate met the strict obstruction threshold');
+    error.evidence = nearestRejection ?? createSchematicRejectionEvidence({ requestedOrigin: plan.origin,
+        reason: 'unavailable', clearing: 'unproven', destructive: 'unavailable' });
+    throw error;
 }
 
 export const clearingPlannerLimits = Object.freeze({ maxWorldReads: MAX_WORLD_READS, maxDurationMs: MAX_DURATION_MS });

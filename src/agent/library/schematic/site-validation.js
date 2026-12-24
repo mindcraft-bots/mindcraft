@@ -25,8 +25,48 @@ const CLEARABLE_SITE_OBSTRUCTIONS = new Set([
 ]);
 const PROTECTED_NAME = /(?:chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|beacon|ore|ancient_debris|diamond_block|emerald_block|netherite_block|gold_block|iron_block|copper_block|amethyst|structure|command_block|bedrock|obsidian|planks|bricks|stone|deepslate|concrete|terracotta|glass|wool|banner|sign|door|trapdoor|fence|wall|stairs|slab|anvil|enchanting_table|brewing_stand|crafting_table|bookshelf|lectern|bell|jukebox|note_block|redstone|rail|torch|lantern|campfire|candle|pot|decorated_pot|head|skull|bed|button|lever|pressure_plate)/;
 
-function siteError(code, message) {
-    return Object.assign(new Error(message), { code });
+function siteError(code, message, evidence = null) {
+    return Object.assign(new Error(message), { code, ...(evidence ? { evidence } : {}) });
+}
+
+function evidencePosition(position) {
+    return position && ['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))
+        ? Object.freeze({ x: position.x, y: position.y, z: position.z }) : null;
+}
+
+/** Retain only bounded diagnostic primitives; world snapshots and arbitrary error data never escape. */
+export function createSchematicRejectionEvidence({
+    requestedOrigin = null, placementOrigin = null, reason = 'policy_rejection', blocker = null,
+    observationPosition = null, missingSupportCount = null, clearing = 'unproven', destructive = 'unproven',
+} = {}) {
+    const allowedReasons = new Set(['obstruction', 'missing_support', 'unavailable', 'bounds', 'policy_rejection']);
+    const allowedRemedies = new Set(['could_help_with_consent', 'cannot_help', 'unproven', 'does_not_resolve', 'unavailable']);
+    const safeBlocker = blocker && typeof blocker.name === 'string'
+        ? Object.freeze({ name: blocker.name.slice(0, 128), position: evidencePosition(blocker.position) }) : null;
+    return Object.freeze({
+        requestedOrigin: evidencePosition(requestedOrigin),
+        placementOrigin: evidencePosition(placementOrigin),
+        reason: allowedReasons.has(reason) ? reason : 'policy_rejection',
+        blocker: safeBlocker,
+        observationPosition: evidencePosition(observationPosition),
+        missingSupportCount: Number.isSafeInteger(missingSupportCount) && missingSupportCount >= 0 ? missingSupportCount : null,
+        remedy: Object.freeze({
+            clearing: allowedRemedies.has(clearing) ? clearing : 'unproven',
+            destructive: allowedRemedies.has(destructive) ? destructive : 'unproven',
+        }),
+    });
+}
+
+function unavailableEvidence(position) {
+    return createSchematicRejectionEvidence({ reason: 'unavailable', observationPosition: position,
+        clearing: 'unproven', destructive: 'unavailable' });
+}
+
+function obstructionEvidence(placementOrigin, position, snapshot) {
+    const clearable = isClearableSiteObstruction(snapshot);
+    return createSchematicRejectionEvidence({ placementOrigin, reason: 'obstruction',
+        blocker: snapshot?.name ? { name: snapshot.name, position } : null,
+        clearing: clearable ? 'could_help_with_consent' : 'cannot_help', destructive: 'unavailable' });
 }
 
 function plainProperties(value, label) {
@@ -131,15 +171,18 @@ function blockProperties(block, position) {
     try {
         value = typeof block.getProperties === 'function' ? block.getProperties() : (block._properties ?? block.properties);
     } catch {
-        throw siteError('SCHEMATIC_SITE_UNSAFE', `Block properties are unavailable at ${position.x},${position.y},${position.z}`);
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Block properties are unavailable at ${position.x},${position.y},${position.z}`,
+            unavailableEvidence(position));
     }
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        throw siteError('SCHEMATIC_SITE_UNSAFE', `Block properties are unavailable at ${position.x},${position.y},${position.z}`);
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Block properties are unavailable at ${position.x},${position.y},${position.z}`,
+            unavailableEvidence(position));
     }
     try {
         return plainProperties(value, 'world block properties');
     } catch (error) {
-        throw siteError('SCHEMATIC_SITE_UNSAFE', `Block properties are uncertain at ${position.x},${position.y},${position.z}: ${error.message}`);
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Block properties are uncertain at ${position.x},${position.y},${position.z}: ${error.message}`,
+            unavailableEvidence(position));
     }
 }
 
@@ -180,16 +223,19 @@ function registeredBlockTags(bot, block) {
 export function captureSchematicBlockState(bot, block, position) {
     if (!block || typeof block.name !== 'string' || !/^[a-z0-9_]+$/.test(block.name) ||
         !Number.isSafeInteger(block.stateId) || block.stateId < 0 || !blockDefinition(bot, block)) {
-        throw siteError('SCHEMATIC_SITE_UNSAFE', `Unknown or unloaded block state at ${position.x},${position.y},${position.z}`);
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Unknown or unloaded block state at ${position.x},${position.y},${position.z}`,
+            unavailableEvidence(position));
     }
     let attached;
     try {
         attached = JSON.stringify([block.entity ?? null, block.blockEntity ?? null, block._blockEntity ?? null, block.nbt ?? null]);
     } catch {
-        throw siteError('SCHEMATIC_SITE_UNSAFE', `Attached block data is unreadable at ${position.x},${position.y},${position.z}`);
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Attached block data is unreadable at ${position.x},${position.y},${position.z}`,
+            unavailableEvidence(position));
     }
     if (typeof attached !== 'string') {
-        throw siteError('SCHEMATIC_SITE_UNSAFE', `Attached block data is unreadable at ${position.x},${position.y},${position.z}`);
+        throw siteError('SCHEMATIC_SITE_UNSAFE', `Attached block data is unreadable at ${position.x},${position.y},${position.z}`,
+            unavailableEvidence(position));
     }
     return Object.freeze({ position: frozenPosition(position, 'world block position'), name: block.name,
         stateId: block.stateId, properties: blockProperties(block, position), attached,
@@ -390,7 +436,8 @@ export async function planDelicateSchematicSite(bot, schematic, {
         if (!schematicCellSatisfied(observed, cell)) {
             if (AIR_NAMES.has(cell.name) || !AIR_NAMES.has(observed.name)) {
                 throw siteError('SCHEMATIC_SITE_UNSAFE',
-                    `Delicate placement requires air or the exact target state at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    `Delicate placement requires air or the exact target state at ${cell.position.x},${cell.position.y},${cell.position.z}`,
+                    obstructionEvidence(plan.origin, cell.position, observed));
             }
             missing++;
         }
@@ -476,6 +523,8 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
     let reads = 0;
     const simulated = new Map();
     const outside = new Map();
+    let missingSupportCount = 0;
+    let firstMissingSupport = null;
     const key = (position) => `${position.x},${position.y},${position.z}`;
     const check = () => {
         scanContext?.check?.();
@@ -513,8 +562,9 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
                 if (neighbor.boundingBox === 'block' && !AIR_NAMES.has(neighbor.name)) { supported = true; break; }
             }
             if (!supported) {
-                throw siteError(cellIndex === null ? 'SCHEMATIC_SITE_UNSAFE' : 'SCHEMATIC_SITE_CHANGED',
-                    `Delicate placement cannot verify solid adjacent support at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                missingSupportCount++;
+                firstMissingSupport ??= cell.position;
+                continue;
             }
             if (cellIndex === null) simulated.set(key(cell.position), { name: cell.name, boundingBox: definition.boundingBox });
         }
@@ -524,6 +574,14 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
         }
     }
     check();
+    if (missingSupportCount) {
+        const errorCode = cellIndex === null ? 'SCHEMATIC_SITE_UNSAFE' : 'SCHEMATIC_SITE_CHANGED';
+        throw siteError(errorCode,
+            `Delicate placement cannot verify solid adjacent support for ${missingSupportCount} placement${missingSupportCount === 1 ? '' : 's'}`,
+            createSchematicRejectionEvidence({ placementOrigin: plan.origin, reason: 'missing_support',
+                observationPosition: firstMissingSupport, missingSupportCount,
+                clearing: 'does_not_resolve', destructive: 'does_not_resolve' }));
+    }
 }
 
 /** Re-read the selected cells immediately before any later edit; this function never mutates the world. */
@@ -563,7 +621,8 @@ export async function revalidateClearingSchematicSite(bot, candidate, {
             throw siteError('SCHEMATIC_SITE_CHANGED', `Selected site changed at ${position.x},${position.y},${position.z}`);
         }
         if (!isSafeClearingSiteMismatch(snapshot, cell)) {
-            throw siteError('SCHEMATIC_SITE_UNSAFE', `Unclassified, protected, or non-clearable obstruction at ${position.x},${position.y},${position.z}`);
+            throw siteError('SCHEMATIC_SITE_UNSAFE', `Unclassified, protected, or non-clearable obstruction at ${position.x},${position.y},${position.z}`,
+                obstructionEvidence(site.plan.origin, position, snapshot));
         }
         current.push(snapshot);
         if ((index + 1) % 128 === 0 && index + 1 < site.plan.cells.length) {
