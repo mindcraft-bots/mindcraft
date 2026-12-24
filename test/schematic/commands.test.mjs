@@ -11,6 +11,7 @@ import { buildCommand, executeCommand, getCommand, getCommandSpec } from '../../
 import { assertExactSchematicInterpretation, discoverCommandSchematics, readSchematicFile } from '../../src/agent/commands/actions.js';
 import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
+import { resolveSchematicPlacementOptions } from '../../src/agent/library/schematic/placement-options.js';
 
 const concat = (...parts) => Buffer.concat(parts);
 const byte = (value) => Buffer.from([value & 0xff]);
@@ -50,6 +51,8 @@ test('build metadata supports exact name or prefix, search, coordinates, and car
         .every((key) => Object.hasOwn(build.params, key)));
     assert.ok(['option', 'options', 'maxTier', 'gradingMaxCut', 'clearSite']
         .every((key) => !Object.hasOwn(build.params, key)));
+    assert.match(build.params.radius.description, /default 12 with search enabled, otherwise 4/);
+    assert.match(build.params.search.description, /signed vertical snapping/);
     const parsed = parseSchematicRequest('Andy, build #04 from pack1 clearing facing west search=true at -2 64 8', { botName: 'Andy' });
     assert.deepEqual(parsed, {
         kind: 'request', commandName: '!buildSchematic',
@@ -58,6 +61,26 @@ test('build metadata supports exact name or prefix, search, coordinates, and car
     const validated = buildCommand(parsed.commandName, parsed.params);
     assert.equal(validated.error, undefined);
     assert.deepEqual(validated.params, parsed.params);
+});
+
+test('schematic search radius resolves explicit, configured, and conditional fallback values', () => {
+    const resolve = (args, config, search) => resolveSchematicPlacementOptions(args, config, { search });
+
+    assert.equal(resolve({}, {}, false).radius, 4, 'search-disabled fallback remains unchanged');
+    assert.equal(resolve({}, {}, true).radius, 12, 'search-enabled fallback is bounded at the supported radius');
+    assert.equal(resolve({ radius: 6 }, { schematic_search_radius: 3 }, true).radius, 6,
+        'explicit values override local settings');
+    assert.equal(resolve({}, { schematic_search_radius: 7 }, true).radius, 7,
+        'local settings override the conditional fallback');
+    assert.equal(resolve({ radius: 0 }, { schematic_search_radius: 7 }, true).radius, 0,
+        'explicit zero is meaningful');
+    assert.equal(resolve({}, { schematic_search_radius: 0 }, true).radius, 0,
+        'configured zero is meaningful');
+
+    assert.throws(() => resolve({ radius: -1 }, {}, true),
+        (error) => error.code === 'SCHEMATIC_INVALID_OPTION' && error.field === 'radius');
+    assert.throws(() => resolve({}, { schematic_search_radius: 17 }, true),
+        (error) => error.code === 'SCHEMATIC_INVALID_CONFIG' && error.field === 'radius');
 });
 
 test('named validation rejects omitted finder, option/tier, and grading/destructive parameters', () => {

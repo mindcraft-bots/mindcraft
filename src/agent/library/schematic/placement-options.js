@@ -1,5 +1,8 @@
 import settings from '../../settings.js';
 
+const MAX_SEARCH_RADIUS = 16;
+const SEARCH_ENABLED_DEFAULT_RADIUS = 12;
+
 export const DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS = Object.freeze({
     mode: 'delicate',
     radius: 4,
@@ -55,7 +58,7 @@ function validateValue(argument, value, source) {
     }
 
     const valid = {
-        radius: () => Number.isSafeInteger(value) && value >= 0 && value <= 16,
+        radius: () => Number.isSafeInteger(value) && value >= 0 && value <= MAX_SEARCH_RADIUS,
         threshold: () => Number.isSafeInteger(value) && value >= 1 && value <= 4097,
         strategy: () => ['all', 'stepped', 'bisect'].includes(value),
         step: () => Number.isSafeInteger(value) && value >= 1 && value <= 16,
@@ -64,7 +67,7 @@ function validateValue(argument, value, source) {
     }[argument]();
     if (!valid) {
         const ranges = {
-            radius: 'an integer from 0 to 16',
+            radius: `an integer from 0 to ${MAX_SEARCH_RADIUS}`,
             threshold: 'an integer from 1 to 4097',
             strategy: 'all, stepped, or bisect',
             step: 'an integer from 1 to 16',
@@ -100,7 +103,7 @@ function rejectUnsupportedParameters(namedArgs, config) {
 }
 
 /** Resolve command options over local settings over built-ins, validating every configured value first. */
-export function resolveSchematicPlacementOptions(namedArgs = {}, config = settings) {
+export function resolveSchematicPlacementOptions(namedArgs = {}, config = settings, { search = false } = {}) {
     requireObject(namedArgs, 'named schematic options');
     requireObject(config, 'schematic settings');
     rejectUnsupportedParameters(namedArgs, config);
@@ -126,7 +129,9 @@ export function resolveSchematicPlacementOptions(namedArgs = {}, config = settin
             resolved[argument] = configuredValue;
             sources[argument] = 'settings';
         } else {
-            resolved[argument] = DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS[fallback];
+            resolved[argument] = argument === 'radius' && search === true
+                ? Math.min(SEARCH_ENABLED_DEFAULT_RADIUS, MAX_SEARCH_RADIUS)
+                : DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS[fallback];
             sources[argument] = 'default';
         }
     }

@@ -425,9 +425,9 @@ function renderSurvivalMaterialPreview(agent, build, preview, inventoryItems) {
 }
 
 async function prepareSchematicBuild(agent, pack, name, format, { placementOptions = {}, orientation: requestedOrientation,
-    coordinates = [undefined, undefined, undefined], prefix } = {}) {
+    coordinates = [undefined, undefined, undefined], prefix, search = false } = {}) {
     if (!pack || Boolean(name) === Boolean(prefix)) throw new Error('A schematic build requires an exact pack and exactly one of name or numeric prefix.');
-    const resolvedPlacement = resolveSchematicPlacementOptions(placementOptions);
+    const resolvedPlacement = resolveSchematicPlacementOptions(placementOptions, settings, { search: search === true });
     const bot = agent.bot;
     const version = bot.version;
     const origin = resolveTargetOrigin(bot, coordinates);
@@ -454,7 +454,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
     try {
         build = await prepareSchematicBuild(agent, pack, name, format, {
             placementOptions: { mode, radius, threshold, strategy, step, selection, bisectDepth },
-            orientation, coordinates: [x, y, z], prefix,
+            orientation, coordinates: [x, y, z], prefix, search: search === true,
         });
         for (const warning of [...build.catalogWarnings, ...build.readerWarnings]) {
             skills.log(agent.bot, `Warning [${warning.code}]: ${warning.message}`);
@@ -1102,13 +1102,13 @@ export const actionsList = [
             'x': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target X; supply x, y, and z together.', optional: true },
             'y': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target Y; supply x, y, and z together.', optional: true },
             'z': { type: 'float', finite: true, allOrNoneGroup: 'coordinate', description: 'Optional finite target Z; supply x, y, and z together.', optional: true },
-            'radius': { type: 'int', description: 'Horizontal candidate search radius, 0–16.', optional: true },
+            'radius': { type: 'int', description: 'Horizontal candidate search radius, 0–16 (default 12 with search enabled, otherwise 4).', optional: true },
             'threshold': { type: 'int', description: 'Maximum candidate mismatch threshold.', optional: true },
             'strategy': { type: 'string', description: 'Candidate sampling strategy: all, stepped, or bisect.', optional: true },
             'step': { type: 'int', description: 'Stepped candidate sampling interval, 1–16.', optional: true },
             'selection': { type: 'string', description: 'Candidate selection policy: first_valid or exhaustive.', optional: true },
             'bisectDepth': { type: 'int', description: 'Candidate bisection sampling depth, 0–3.', optional: true },
-            'search': { type: 'boolean', description: 'Enable bounded horizontal candidate search.', optional: true, default: false },
+            'search': { type: 'boolean', description: 'Enable bounded horizontal search and signed vertical snapping up to three blocks.', optional: true, default: false },
         },
         perform: runAsAction((agent, pack, name, prefix, format, mode, orientation, x, y, z,
             radius, threshold, strategy, step, selection, bisectDepth, search = false) =>
