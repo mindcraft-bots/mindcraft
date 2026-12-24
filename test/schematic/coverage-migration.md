@@ -262,7 +262,7 @@ fixtures remain in place.
 2. **natural-language defaults keep coordinates omitted and do not manufacture search consent** — defaults, nearby search consent, and incomplete coordinate refusal.
 3. **documented continuation bang command is recognized case-insensitively** — canonical command normalization across casing.
 4. **prefix selection, coordinates, and cardinal orientation are supported without option selection** — prefix/orientation/coordinate parsing and malformed coordinate or option rejection.
-5. **finder, option/tier, grading, and destructive requests are terminal refusals** — terminal refusal of disabled or unsupported command intent.
+5. **finder, option/tier, grading, and destructive requests are terminal refusals** — original behavior identity retained for migration accounting; its valid-finder refusal assertion is intentionally changed as specified under Task 2.5, while unsupported option/tier, grading, and destructive intent remain terminal refusals.
 6. **local addressed ingress dispatches only normalized core requests and rejects before world work** — normalized dispatch, refusal without world access, response routing, and other-bot address isolation.
 7. **model command blocks remain on the existing named-parameter validation path** — command-block normalization and rejection of unsupported named parameters.
 
@@ -287,14 +287,80 @@ finder requests, uppercase matching, assignment aliases, inclusive numeric
 bounds, conflicts, malformed and missing values, token boundaries, and unchanged
 selector/coordinate/raise/unrelated-chat behavior.
 
-**Intentional expectation change:** the former parser-level terminal refusal for
-valid addressed finder requests is replaced by normalized `!findSchematicSite`
-requests. This is required by the active core-integration
-contract, which explicitly replaces the finder refusal and gives finder the
-same parser options as build; unsupported option/tier, grading, and destructive
-requests remain refusals. The finder handler and public registration remain a
-later integration task, so this parser change does not claim a live or mutating
-finder implementation.
+**Intentional expectation change:** the former terminal refusal for valid
+addressed finder requests is replaced by normalized `!findSchematicSite`
+requests. The active core-integration contract explicitly replaces that refusal
+and gives finder the same canonical options as build. Task 3.1 now completes the
+registration and shared-planner handler; valid finder requests return a
+read-only feasibility preview, while unsupported option/tier, grading, and
+destructive requests remain refusals. The refusal change does not grant world
+edit, inventory-reservation, journal, cleanup, or flight authority to finder.
 
 **Verification:** `npm run test:schematic` passed (247 tests, 0 failures), and
 `git diff --check` passed.
+
+## Task 3.2 — User guidance, public-surface agreement, and final migration record
+
+The historical-source inventory above is complete: all 173 original test and
+subtest identities are enumerated in their source-suite sections (45 from Task
+1.1, 73 from Task 1.2, 47 from Task 1.3, and 8 from Task 1.4). The original
+cases move to `core-formats.test.mjs`, `planner-and-site.test.mjs`,
+`executor-and-recovery.test.mjs`, or `commands.test.mjs` as recorded above.
+Existing assertions were retained except for the single valid-finder refusal
+described under Task 2.5; no instrumentation percentage or unmeasured coverage
+claim is made. Task 1.4's exact four-suite inventory and stale-runner assertion
+remain in `commands.test.mjs`.
+
+### New scenario inventory after the historical migration
+
+These are additions, not replacements for old source cases:
+
+- **Options and journal bounds (Tasks 1.6 and 2.4):** canonical `elevation`/`lift`
+  validation and conflict/error bounds; version-2 exact-field, identity,
+  duplicate-position, 128-entry and 64 KiB validation; legacy 4 KiB compatibility;
+  persistence failure stops edits.
+- **Capability and grounded connectivity (Task 2.1):** creative representations,
+  active flight, observed zero gravity, trusted evidence, unknown fallback,
+  support-only bypass without anchor reads, sparse side anchors, stable
+  multi-source BFS, and disconnected, diagonal-only, liquid, or unknown-anchor
+  rejection before edits.
+- **Elevation and pillar planning (Task 2.2):** one-time origin translation and
+  full declared-grid/dimension endpoints; exact grounded pillar geometry and
+  independent schematic-material reservations; no pillar/shaft inspection for
+  flight; ineligible liquid, gravity, special, reserved, or protected inventory;
+  missing anchors, blocked shafts, shortages, height ceiling, final-block
+  dependencies, and shared search feasibility.
+- **Execution and recovery (Tasks 2.3–2.4):** confirmed bottom-to-top pillar
+  placement, connected schematic work, top-to-bottom cleanup, fresh capability,
+  inventory and shaft preflight, capability loss, contention, partial writes,
+  access-hook limit/journaling, cancel/interrupt cleanup, write-ahead persistence,
+  post-edit state changes, stale world/dimension, ambiguous or replaced blocks,
+  dependency protection, already-air idempotence, crash during teardown, and
+  resume without double elevation. Unresolved obligations remain diagnostic and
+  are not reported as clean completion.
+- **Parser and public integration (Tasks 2.5 and 3.1):** all eight English and
+  six Ukrainian phrases on build and finder; aliases, boundaries, malformed,
+  conflicting and out-of-range values; unchanged names, coordinates, raise, and
+  unrelated chat; build/finder metadata and handler parity; effective origin;
+  read-only finder world/inventory/journal/cleanup effects; live-observation
+  capability authority and actionable survival resource diagnostics.
+- **Documentation/public-surface contract (Task 3.2):** the guide's two public
+  commands, elevation aliases and numeric range, complete phrase list, dimension
+  limits, mode differences, anchor/pillar and inventory constraints, connected
+  placement, cleanup/recovery warnings, and separate raise policy are checked
+  against command metadata and parser acceptance for every phrase on both
+  surfaces.
+
+### Offline and live verification boundary
+
+The schematic suite exercises deterministic offline fixtures and mocked bot,
+world, inventory, command-dispatch, and journal interfaces; registry-backed tests
+use the installed `minecraft-data` package where applicable. These checks do not
+connect to a Minecraft server and do not establish real server physics,
+movement/pathfinder reachability, placement timing, permissions, or live
+inventory/world race behavior. The guide's verification statement preserves
+this limitation. No live-server validation is claimed.
+
+**Task 3.2 verification:** `npm run test:schematic` passed (252 tests, 0
+failures), and `git diff --check` passed. No product code or task checklist is
+changed by this documentation batch.

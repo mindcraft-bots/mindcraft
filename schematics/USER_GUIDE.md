@@ -23,6 +23,7 @@ The runtime registers these player-facing commands:
 | `!listSchematics` | List safely discovered versioned content and its pack, name, release, format, and dimensions. Read-only. |
 | `!previewSchematicMaterials` | Show a material preview for one exact pack and schematic, interpreted against the connected bot's registry. Read-only. |
 | `!buildSchematic` | Plan and execute one selected schematic with a placement policy, cardinal orientation, and optional bounded search. |
+| `!findSchematicSite` | Preview a feasible site with the shared build planner. Read-only: no block edits, inventory reservation or consumption, journal writes, or cleanup; survival feasibility may read current inventory. |
 | `!continueSchematic` | Explicitly analyze and, if allowed, continue the latest remembered operation after fresh validation. |
 
 List content with `!listSchematics`. Preview a named entry with the legacy player command form `!previewSchematicMaterials("pack", "schematic")`; when needed, add a third comma-separated quoted argument, as in `!previewSchematicMaterials("pack", "schematic", "sponge")` or `!previewSchematicMaterials("pack", "schematic", "mcedit")`. The legacy form requires parentheses and comma-separated arguments; whitespace-separated preview arguments are not accepted. Model-issued commands use the normal command block and named `params`, for example:
@@ -37,9 +38,11 @@ Build requests identify one exact pack and either a schematic name or a numeric 
 !buildSchematic demo house
 !buildSchematic demo prefix=02 mode=delicate orientation=east
 !buildSchematic demo house clearing search at 120 64 -30
+!buildSchematic demo house elevation=4
+!findSchematicSite demo house lift=4 at 120 64 -30
 ```
 
-The first example uses the bot's current position and configured default policy. The second selects a numeric prefix in the `demo` pack and applies an explicit policy and orientation. The third asks for bounded horizontal search around the supplied coordinates. Coordinates are all-or-none (`x`, `y`, and `z`); supported orientations are `north`, `east`, `south`, and `west`. A prefix may also be expressed in addressed chat as `BotName, build #02 from demo`. Named command invocations accept the registered fields, including `pack`, exactly one of `name` or `prefix`, `mode`, `orientation`, `x`/`y`/`z`, and bounded search options.
+The first example uses the bot's current position and configured default policy. The second selects a numeric prefix in the `demo` pack and applies an explicit policy and orientation. The third asks for bounded horizontal search around the supplied coordinates. Coordinates are all-or-none (`x`, `y`, and `z`); supported orientations are `north`, `east`, `south`, and `west`. A prefix may also be expressed in addressed chat as `BotName, build #02 from demo`. Named command invocations accept the registered fields, including `pack`, exactly one of `name` or `prefix`, `mode`, `orientation`, `elevation` or its `lift` alias, `x`/`y`/`z`, and bounded search options. The finder accepts the same selection and planning fields as build but never performs the build.
 
 Search is a modifier of the selected placement policy, not a separate policy. The catalogue never silently substitutes a different pack or schematic. If a selection is absent or ambiguous, inspect the listed variants and make the selection exact; where variants differ only by format, provide `format` as a named command parameter.
 
@@ -51,15 +54,19 @@ Notation: `<required>` is required, `[optional]` is optional, and `a|b` means ch
 !listSchematics
 !previewSchematicMaterials("<pack>", "<name>")
 !previewSchematicMaterials("<pack>", "<name>", "<sponge|mcedit>")
-!buildSchematic <pack> <name> [mode=<delicate|raise|clearing>] [orientation=<direction>] [search=true|false] [x=<x> y=<y> z=<z>]
-!buildSchematic <pack> prefix=<digits> [mode=<delicate|raise|clearing>] [orientation=<direction>] [search=true|false] [x=<x> y=<y> z=<z>]
+!buildSchematic <pack> <name> [mode=<delicate|raise|clearing>] [orientation=<direction>] [elevation=<0..128>|lift=<0..128>] [search=true|false] [x=<x> y=<y> z=<z>]
+!buildSchematic <pack> prefix=<digits> [mode=<delicate|raise|clearing>] [orientation=<direction>] [elevation=<0..128>|lift=<0..128>] [search=true|false] [x=<x> y=<y> z=<z>]
+!findSchematicSite <pack> <name> [mode=<delicate|raise|clearing>] [orientation=<direction>] [elevation=<0..128>|lift=<0..128>] [search=true|false] [x=<x> y=<y> z=<z>]
+!findSchematicSite <pack> prefix=<digits> [mode=<delicate|raise|clearing>] [orientation=<direction>] [elevation=<0..128>|lift=<0..128>] [search=true|false] [x=<x> y=<y> z=<z>]
 !continueSchematic
 <bot>, build <pack>/<name> [<delicate|raise|clearing>] [facing|rotated <direction>] [nearby|search] [at <x> <y> <z>]
 <bot>, build [#]<digits> <of|from> <pack> [<delicate|raise|clearing>] [facing|rotated <direction>] [nearby|search] [at <x> <y> <z>]
+<bot>, where can you build <pack>/<name> [elevation phrase] [at <x> <y> <z>]
+<bot>, find a spot for <pack>/<name> [elevation phrase] [at <x> <y> <z>]
 <bot>, continue building
 ```
 
-The addressed-chat parser also accepts `build <pack> <name>` and `build <pack> prefix=<digits>`. Prefix selectors in addressed chat use `[#]<digits> of <pack>` or `[#]<digits> from <pack>`. Coordinates may be three positional values after `at`, three labeled values in `x`, `y`, `z` order, or an all-three assignment group. A partial or mixed coordinate group is rejected. `facing` and `rotated` take one cardinal direction; a bare cardinal direction is also accepted. `nearby` and `search` request bounded search.
+The addressed-chat parser also accepts `build <pack> <name>` and `build <pack> prefix=<digits>`. Prefix selectors in addressed chat use `[#]<digits> of <pack>` or `[#]<digits> from <pack>`. Coordinates may be three positional values after `at`, three labeled values in `x`, `y`, `z` order, or an all-three assignment group. A partial or mixed coordinate group is rejected. `facing` and `rotated` take one cardinal direction; a bare cardinal direction is also accepted. `nearby` and `search` request bounded search. Finder requests are addressed as `where can you build <pack>/<name>` or `find a spot for <pack>/<name>` and use the same options without granting build authority.
 
 Supported placement policies in this runtime are `delicate`, `raise`, and `clearing`. The parser also accepts `please`, `the`, and `schematic` as filler in addressed build requests. List and preview use the explicit bang commands above, not the phrases `list schematics` or `preview materials`. Unknown or trailing words, malformed selectors, invalid values, and partial coordinate groups fail closed.
 
@@ -74,6 +81,27 @@ Each placement policy has a distinct safety boundary:
 | `raise` | `raise` | Uses bounded upward placement with verified supports and entity clearance. |
 
 All policies use bounded planning and validate the world again immediately before each edit. Containers and block entities, liquids, portals, hazards, unsafe support, stale observations, and unsupported states remain protected. A changed world, interruption, failed check, or lost operation ownership stops further edits. Placement orientation preserves supported directional state mappings and the complete declared schematic volume; unsupported transforms are rejected rather than approximated.
+
+## Elevation, lift, and support modes
+
+`elevation` is a non-negative integer vertical offset from the resolved base origin; it defaults to `0` and accepts at most `128`. `lift` is an alias. If both are supplied, they must be the same integer. Fractions, negative values, malformed numbers, conflicts, and values above `128` are rejected rather than rounded or clamped. The complete translated schematic grid (including declared air cells) and every temporary block must remain inside the active dimension's verified vertical bounds. The finder reports the effective origin and feasibility; a later build rechecks world, capability, shaft, and inventory state.
+
+Addressed build and finder requests recognize these bounded, case-insensitive phrases, each followed by an integer `N`:
+
+- English: `at height N`; `lift N`; `elevate N`; `elevation N`; `altitude N`; `N blocks high`; `N blocks above ground`; `in the air N`.
+- Ukrainian: `на висоті N`; `підніми на N`; `підняти на N`; `висота N`; `на N блоків вгору`; `у повітрі на N`.
+
+Conflicting or malformed phrases fail closed. These phrases set only numeric elevation; they cannot grant flight capability or change a placement policy. `raise` remains a separate existing policy: it searches upward for a supported base within its existing 32-block limit. Elevation offsets the base selected by the ordinary policy exactly once and does not expand that raise limit.
+
+Support requirements depend on positively observed capability:
+
+- Creative mode, active flight, observed zero gravity, or a trusted explicit mid-air capability bypasses terrain-support-only checks. No pillar is planned in these modes. Collision, ownership, material, world-boundary, placement, and post-edit protections still apply. A request cannot grant this capability by setting an option or including natural-language text.
+- Missing or unknown capability evidence uses grounded-survival rules. At zero elevation, each occupied schematic component must have a six-directionally connected build path from a verified solid, non-liquid world anchor. Diagonal contact, liquid, air, or unknown snapshots are not anchors. All missing occupied cells must be reachable in connected placement order; disconnected unanchored components are rejected before edits. This does not bypass block-specific attachment constraints.
+- At positive elevation without flight capability, the lowest eligible occupied contact needs a verified solid ground anchor directly below its unlifted position. The bot requires a clear, verified shaft from that anchor to the elevated contact, collision/protection-safe space, and enough disposable pillar blocks for the requested elevation. It checks the shaft and inventory again immediately before edits. A blocked or unknown shaft, missing anchor, unsafe height, or shortage prevents edits and reports the obstruction or required and available counts.
+
+Pillar inventory is separate from schematic materials. Eligible disposable blocks must be known ordinary full solid blocks that are non-liquid, non-gravity, non-interactive, non-block-entity, and have no special placement behavior. Falling blocks (including sand and gravel), liquids, containers, torches and other special blocks, schematic-material reservations, and protected ownership reservations are ineligible. Unknown eligibility is rejected. The aggregate temporary-block limit, including any bounded access scaffolding, is `128`; safe access that would exceed it stops before the extra edit.
+
+Temporary support is journaled before edits and confirmed after each placement. The pillar is placed bottom-to-top, then the connected schematic work is built from confirmed support. Completion, cancellation, interruption, and resume use the same cleanup path, removing only recorded temporary blocks top-to-bottom; the ground anchor and final schematic are never cleanup targets. If a temporary block is changed, replaced, belongs to another world/dimension, has ambiguous ownership after a crash, or its removal could damage a dependent final block, recovery preserves it and retains the cleanup obligation. The diagnostic identifies the unresolved location for manual review; the guide does not promise clean completion while unresolved obligations remain. Already-air entries are reconciled idempotently. Resume reconciles old temporary state before replanning and does not apply elevation twice.
 
 When a clearing build encounters allowlisted vegetation, the bot asks the requesting player by private message whether to clear only those reviewed plants. Reply `yes` or `no` within 30 seconds. Declining, timing out, interruption, or a world-state change stops or refuses the operation. Approval is specific to that operation and current site; it is never saved for later or applied to other blocks. Exact block state is checked again after approval and immediately before removal.
 

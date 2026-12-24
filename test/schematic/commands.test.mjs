@@ -776,9 +776,9 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
 
         assert.ok(section, 'usage reference section exists');
         for (const token of [
-            '!listSchematics', '!previewSchematicMaterials', '!buildSchematic', '!continueSchematic',
+            '!listSchematics', '!previewSchematicMaterials', '!buildSchematic', '!findSchematicSite', '!continueSchematic',
             '<pack>/<name>', '[#]<digits> <of|from> <pack>', 'prefix=<digits>', 'facing|rotated',
-            'at <x> <y> <z>', 'nearby|search', 'delicate', 'clearing', 'raise',
+            'at <x> <y> <z>', 'nearby|search', 'elevation=<0..128>|lift=<0..128>', 'delicate', 'clearing', 'raise',
             'continue building', 'list schematics', 'preview materials', 'mode=<delicate|raise|clearing>',
             'Unknown or trailing words',
         ]) assert.ok(section.includes(token), `usage reference includes ${token}`);
@@ -789,6 +789,55 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         assert.ok(guide.includes('Supported placement policies in this runtime are `delicate`, `raise`, and `clearing`.'));
         assert.ok(guide.includes('Each placement policy has a distinct safety boundary:'));
         assert.ok(guide.includes('The offline runtime checks are `npm test`, `npm run test:schematic`, and `npm run test:ownership`.'));
+    });
+
+    test('guide elevation aliases, phrase grammar, mode rules, limits, and finder contract match public commands', async () => {
+        const guide = await fs.readFile(new URL('../../schematics/USER_GUIDE.md', import.meta.url), 'utf8');
+        const phrases = [
+            'at height N', 'lift N', 'elevate N', 'elevation N', 'altitude N', 'N blocks high',
+            'N blocks above ground', 'in the air N', 'на висоті N', 'підніми на N', 'підняти на N',
+            'висота N', 'на N блоків вгору', 'у повітрі на N',
+        ];
+        const commands = ['buildSchematic', 'findSchematicSite'];
+
+        assert.match(guide, /defaults to `0` and accepts at most `128`/);
+        assert.match(guide, /complete translated schematic grid \(including declared air cells\).*active dimension's verified vertical bounds/);
+        assert.match(guide, /`elevation` is a non-negative integer.*`lift` is an alias/);
+        assert.match(guide, /`!findSchematicSite`.*Read-only/);
+        assert.match(guide, /Creative mode, active flight, observed zero gravity, or a trusted explicit mid-air capability/);
+        assert.match(guide, /Missing or unknown capability evidence uses grounded-survival rules/);
+        assert.match(guide, /six-directionally connected build path/);
+        assert.match(guide, /clear, verified shaft/);
+        assert.match(guide, /ordinary full solid blocks that are non-liquid, non-gravity, non-interactive, non-block-entity/);
+        assert.match(guide, /connected schematic work is built from confirmed support/);
+        assert.match(guide, /removing only recorded temporary blocks top-to-bottom/);
+        assert.match(guide, /diagnostic identifies the unresolved location/);
+        assert.match(guide, /`raise` remains a separate existing policy.*existing 32-block limit/);
+
+        for (const phrase of phrases) {
+            assert.ok(guide.includes(`\`${phrase}\``), `guide documents ${phrase}`);
+            for (const commandName of commands) {
+                const text = commandName === 'buildSchematic'
+                    ? `Andy, build pack/house ${phrase.replace('N', '3')}`
+                    : `Andy, where can you build pack/house ${phrase.replace('N', '3')}`;
+                assert.deepEqual(parseSchematicRequest(text, { botName: 'Andy' }), {
+                    kind: 'request', commandName: `!${commandName}`,
+                    params: { pack: 'pack', name: 'house', elevation: 3 },
+                }, `${commandName} accepts ${phrase}`);
+            }
+        }
+
+        for (const commandName of commands) {
+            const command = getCommand(commandName);
+            assert.ok(Object.hasOwn(command.params, 'elevation'), `${commandName} exposes elevation`);
+            assert.ok(Object.hasOwn(command.params, 'lift'), `${commandName} exposes lift`);
+            assert.equal(buildCommand(commandName, { pack: 'pack', name: 'house', elevation: 0 }).error, undefined);
+            assert.equal(buildCommand(commandName, { pack: 'pack', name: 'house', lift: 128 }).error, undefined);
+            assert.equal(Object.hasOwn(command.params, 'allowMidAir'), false,
+                `${commandName} cannot accept request-supplied flight authority`);
+        }
+        assert.throws(() => resolveSchematicPlacementOptions({ elevation: 129 }, {}),
+            (error) => error.field === 'elevation', 'the shared public option validator rejects values above 128');
     });
 }
 
