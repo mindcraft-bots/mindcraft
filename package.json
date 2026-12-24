@@ -43,7 +43,7 @@
         "postinstall": "patch-package",
         "start": "node main.js",
         "test": "node --test \"tests/unit/*.test.js\" && npm run test:schematic",
-        "test:schematic": "node --test test/schematic/core-formats.test.mjs test/schematic/planner-and-site.test.mjs test/schematic/executor-and-recovery.test.mjs test/schematic/chat-ingress.test.mjs test/schematic/commands.test.mjs test/schematic/user-guide.test.mjs",
+        "test:schematic": "node --test test/schematic/core-formats.test.mjs test/schematic/planner-and-site.test.mjs test/schematic/executor-and-recovery.test.mjs test/schematic/commands.test.mjs",
         "test:ownership": "node --test test/schematic/executor-and-recovery.test.mjs test/ownership.test.mjs",
         "test:agent": "node tests/agent/run.js",
         "test:all": "node --test \"tests/unit/*.test.js\" && node tests/agent/run.js",

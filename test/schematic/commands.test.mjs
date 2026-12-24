@@ -8,11 +8,14 @@ import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import test from 'node:test';
 import minecraftData from 'minecraft-data';
+import { Agent } from '../../src/agent/agent.js';
 import { buildCommand, executeCommand, getCommand, getCommandSpec } from '../../src/agent/commands/index.js';
+import { parseCommandBlock } from '../../src/agent/commands/index.js';
 import { assertExactSchematicInterpretation, discoverCommandSchematics, readSchematicFile } from '../../src/agent/commands/actions.js';
 import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 import { resolveSchematicPlacementOptions } from '../../src/agent/library/schematic/placement-options.js';
+import { serverProxy } from '../../src/agent/mindserver_proxy.js';
 
 const concat = (...parts) => Buffer.concat(parts);
 const byte = (value) => Buffer.from([value & 0xff]);
@@ -578,4 +581,159 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         warnings: [{ code: 'legacy-metadata-zero-fallback', uncertainCells: 1 }],
     }), /inexact ID\/zero-metadata state fallback/);
     assert.doesNotThrow(() => assertExactSchematicInterpretation({ warnings: [] }));
+});
+
+{
+    const parse = (message, options = { botName: 'Andy', knownBotNames: ['Alex'] }) => parseSchematicRequest(message, options);
+
+    test('addressed and bang build ingress normalize to the shared named command', () => {
+        const addressed = parse('Andy, build pack1/hall clearing facing east search=true at 1 64 -2');
+        const bang = parse('!buildSchematic pack1 hall mode=clearing orientation=east search=true x=1 y=64 z=-2');
+        const expected = {
+            kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', name: 'hall', mode: 'clearing', orientation: 'east', search: true, x: 1, y: 64, z: -2 },
+        };
+        assert.deepEqual(addressed, expected);
+        assert.deepEqual(bang, expected);
+        assert.deepEqual(buildCommand(addressed.commandName, addressed.params).params, expected.params);
+    });
+
+    test('natural-language defaults keep coordinates omitted and do not manufacture search consent', () => {
+        const defaulted = parse('Andy, build pack1/hall');
+        assert.deepEqual(defaulted, { kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', name: 'hall' } });
+        assert.equal(buildCommand(defaulted.commandName, defaulted.params).error, undefined);
+
+        const nearby = parse('Andy, build pack1/hall nearby');
+        assert.deepEqual(nearby, { kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', name: 'hall', search: true } });
+        assert.equal(buildCommand(nearby.commandName, nearby.params).error, undefined);
+        for (const partial of ['at 1 2', 'x=1 y=2', 'at x=1 y=2']) {
+            assert.equal(parse(`Andy, build pack1/hall ${partial}`).kind, 'error', partial);
+        }
+    });
+
+    test('documented continuation bang command is recognized case-insensitively', () => {
+        for (const message of ['!continueSchematic', '!continueschematic', '!CONTINUESCHEMATIC']) {
+            assert.deepEqual(parse(message), { kind: 'request', commandName: '!continueSchematic', params: {} }, message);
+        }
+    });
+
+    test('prefix selection, coordinates, and cardinal orientation are supported without option selection', () => {
+        assert.deepEqual(parse('Andy, build #02 from pack1 rotated south at x=-4 y=70 z=9'), {
+            kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', prefix: '02', orientation: 'south', x: -4, y: 70, z: 9 },
+        });
+        assert.equal(parse('Andy, build pack1/hall option=1').kind, 'error');
+        assert.equal(parse('!buildSchematic pack1 hall maxTier=raise').kind, 'error');
+        for (const coordinates of [
+            'at x=1 y=2', 'at x=1 y=2 z=NaN', 'at x=1 y=2 z=3=4',
+            'at y=2 x=1 z=3', 'at x=1 2 z=3', 'x=1 at x=1 y=2 z=3',
+        ]) assert.equal(parse(`Andy, build pack1/hall ${coordinates}`).kind, 'error', coordinates);
+    });
+
+    test('finder, option/tier, grading, and destructive requests are terminal refusals', () => {
+        for (const message of [
+            'Andy, where can you build pack1/hall',
+            '!findSchematicSite pack1 hall',
+            'Andy, build pack1/hall option 2',
+            'Andy, build pack1/hall tier=raise',
+            'Andy, build pack1/hall grading',
+            '!buildSchematic pack1 hall mode=destructive',
+            'Andy, build pack1/hall demolish and rebuild',
+        ]) assert.equal(parse(message).kind, 'error', message);
+    });
+
+    test('local addressed ingress dispatches only normalized core requests and rejects before world work', async (t) => {
+        const previousAgents = serverProxy.agents;
+        serverProxy.agents = [{ name: 'Alex', in_game: true }];
+        t.after(() => { serverProxy.agents = previousAgents; });
+        const dispatches = [];
+        const responses = [];
+        const agent = Object.create(Agent.prototype, Object.getOwnPropertyDescriptors({
+            name: 'Andy', shut_up: false,
+            routeResponse: (...args) => responses.push(args),
+            runUserCommand: (...args) => dispatches.push(args),
+            get bot() { assert.fail('rejected requests must not access world state'); return undefined; },
+        }));
+
+        assert.equal(await agent.handleMessage('player', 'Andy, build pack1/hall east'), true);
+        assert.equal(dispatches.length, 1);
+        assert.deepEqual(dispatches[0][1].params, { pack: 'pack1', name: 'hall', orientation: 'east' });
+
+        for (const message of [
+            'Andy, find a spot for pack1/hall',
+            'Andy, build pack1/hall option=2',
+            'Andy, build pack1/hall grading',
+            '!findSchematicSite pack1 hall',
+        ]) assert.equal(await agent.handleMessage('player', message), false, message);
+        assert.equal(dispatches.length, 1);
+        assert.equal(responses.length, 4);
+        assert.ok(responses.every(([, text]) => /Schematic request refused/.test(text)));
+
+        assert.equal(await agent.handleMessage('player', 'Alex, build pack1/hall'), false);
+        assert.equal(dispatches.length, 1, 'another bot address is not handled locally');
+    });
+
+    test('model command blocks remain on the existing named-parameter validation path', () => {
+        const parsed = parseCommandBlock('```command\n{"name":"buildSchematic","params":{"pack":"pack1","name":"hall","orientation":"west","search":true}}\n```');
+        assert.equal(parsed.commandName, '!buildSchematic');
+        assert.equal(parsed.error, undefined);
+        assert.deepEqual(parsed.params, { pack: 'pack1', name: 'hall', orientation: 'west', search: true });
+        assert.match(buildCommand(parsed.commandName, { ...parsed.params, maxTier: 'destructive' }).error, /no param/);
+    });
+
+    test('user guide has a concise exact-token usage grammar reference', async () => {
+        const guide = await fs.readFile(new URL('../../schematics/USER_GUIDE.md', import.meta.url), 'utf8');
+        const heading = '## CLI-style Usage & Keyword Grammar Reference';
+        const start = guide.indexOf(`${heading}\n`);
+        const nextHeading = guide.indexOf('\n## ', start + heading.length);
+        const section = start < 0 ? '' : guide.slice(start, nextHeading < 0 ? guide.length : nextHeading);
+
+        assert.ok(section, 'usage reference section exists');
+        for (const token of [
+            '!listSchematics', '!previewSchematicMaterials', '!buildSchematic', '!continueSchematic',
+            '<pack>/<name>', '[#]<digits> <of|from> <pack>', 'prefix=<digits>', 'facing|rotated',
+            'at <x> <y> <z>', 'nearby|search', 'delicate', 'clearing', 'raise',
+            'continue building', 'list schematics', 'preview materials', 'mode=<delicate|raise|clearing>',
+            'Unknown or trailing words',
+        ]) assert.ok(section.includes(token), `usage reference includes ${token}`);
+
+        assert.doesNotMatch(guide, /Verification limitation|task 3\.3/i);
+        assert.match(guide, /\| Policy \| Accepted token or phrase \|/);
+        assert.match(guide, /\| Setting \| Built-in default \| Accepted values \|/);
+        assert.ok(guide.includes('Supported placement policies in this runtime are `delicate`, `raise`, and `clearing`.'));
+        assert.ok(guide.includes('Each placement policy has a distinct safety boundary:'));
+        assert.ok(guide.includes('The offline runtime checks are `npm test`, `npm run test:schematic`, and `npm run test:ownership`.'));
+    });
+}
+
+test('schematic suite inventory and npm runners contain only current destinations', async () => {
+    const expectedSuites = [
+        'commands.test.mjs', 'core-formats.test.mjs', 'executor-and-recovery.test.mjs', 'planner-and-site.test.mjs',
+    ];
+    const suiteFiles = (await fs.readdir(new URL('.', import.meta.url)))
+        .filter((filename) => filename.endsWith('.test.mjs')).sort();
+    assert.deepEqual(suiteFiles, expectedSuites);
+
+    const manifest = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+    const runnerSuites = [
+        'core-formats.test.mjs', 'planner-and-site.test.mjs', 'executor-and-recovery.test.mjs', 'commands.test.mjs',
+    ];
+    const expectedRunner = `node --test ${runnerSuites.map((filename) => `test/schematic/${filename}`).join(' ')}`;
+    assert.equal(manifest.scripts['test:schematic'], expectedRunner);
+
+    const supersededSuites = [
+        'anchor-placement.test.mjs', 'candidate-generator.test.mjs', 'catalog.test.mjs', 'chat-ingress.test.mjs',
+        'compiler-shopping-list.test.mjs', 'config.test.mjs', 'continuation.test.mjs', 'formats.test.mjs',
+        'modes.test.mjs', 'nbt.test.mjs', 'operation-memory.test.mjs', 'ownership.test.mjs',
+        'placement-options.test.mjs', 'planner.test.mjs', 'raise.test.mjs', 'registry.test.mjs',
+        'transforms.test.mjs', 'user-guide.test.mjs',
+    ];
+    for (const [scriptName, script] of Object.entries(manifest.scripts)) {
+        for (const suite of supersededSuites) {
+            assert.doesNotMatch(script, new RegExp(`test/schematic/${suite.replaceAll('.', '\\.')}(?=\\s|$)`),
+                `${scriptName} must not reference removed test/schematic/${suite}`);
+        }
+    }
 });

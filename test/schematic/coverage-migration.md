@@ -246,3 +246,34 @@ thematic suite, [`executor-and-recovery.test.mjs`](executor-and-recovery.test.mj
 all 47 cases; `npm run test:schematic` passed (191 tests, 0 failures),
 `npm run test:ownership` passed (50 tests, 0 failures), and `git diff --check`
 passed after the runner update and source removals.
+
+## Task 1.4 — Chat ingress, user guide, and final suite inventory
+
+The source test identities and behavior are recorded here before their files are
+removed. The chat ingress cases move unchanged into the commands destination,
+retaining the module-local parser helper and restoration of `serverProxy.agents`
+after the dispatch-isolation test. The guide check keeps its file read and
+exact-token/API assertions unchanged. Existing command cases and their local
+fixtures remain in place.
+
+### [`chat-ingress.test.mjs`](chat-ingress.test.mjs) → [`commands.test.mjs`](commands.test.mjs)
+
+1. **addressed and bang build ingress normalize to the shared named command** — equivalent normalized requests and named command validation.
+2. **natural-language defaults keep coordinates omitted and do not manufacture search consent** — defaults, nearby search consent, and incomplete coordinate refusal.
+3. **documented continuation bang command is recognized case-insensitively** — canonical command normalization across casing.
+4. **prefix selection, coordinates, and cardinal orientation are supported without option selection** — prefix/orientation/coordinate parsing and malformed coordinate or option rejection.
+5. **finder, option/tier, grading, and destructive requests are terminal refusals** — terminal refusal of disabled or unsupported command intent.
+6. **local addressed ingress dispatches only normalized core requests and rejects before world work** — normalized dispatch, refusal without world access, response routing, and other-bot address isolation.
+7. **model command blocks remain on the existing named-parameter validation path** — command-block normalization and rejection of unsupported named parameters.
+
+### [`user-guide.test.mjs`](user-guide.test.mjs) → [`commands.test.mjs`](commands.test.mjs)
+
+1. **user guide has a concise exact-token usage grammar reference** — documented command tokens, placement policies, setting table, safety boundaries, and offline verification reference.
+
+**Recorded test identities:** 8 across two suites. **Destination:**
+[`commands.test.mjs`](commands.test.mjs), with existing command cases retained.
+**Expectation changes:** none. The npm schematic runner now enumerates exactly
+the four final suites; the destination also asserts the on-disk suite inventory
+and rejects package runner references to every removed schematic suite.
+**Verification:** `npm run test:schematic` passed (192 tests, 0 failures), and
+`git diff --check` passed.
