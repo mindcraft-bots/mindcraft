@@ -21,7 +21,8 @@ import { analyzeSchematicContinuation, continueRememberedSchematic, reconstructS
 import { createSchematicOperationMemory, SCHEMATIC_OPERATION_MEMORY_MAX_BYTES,
     SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS, SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES,
     validateSchematicOperationRecord } from '../../src/agent/library/schematic/operation-memory.js';
-import { executeSchematic, executeSchematicContinuation } from '../../src/agent/library/schematic/executor.js';
+import { cancelSchematicExecution, executeSchematic, executeSchematicContinuation,
+    reconcileSchematicTemporaryBlocks } from '../../src/agent/library/schematic/executor.js';
 import { evaluateSchematicSite, schematicSiteEvaluatorPolicies } from '../../src/agent/library/schematic/site-evaluators.js';
 
 // Migrated from anchor-placement.test.mjs; block scope preserves that module's fixture isolation.
@@ -849,39 +850,269 @@ test('version 2 temporary-block records require exact fields, stable identity, a
     })), { kind: 'corrupt' });
 });
 
-test('version 2 recovery is refused before analysis or execution and preserves the journal', async (t) => {
+function configureRecoveryDimension(bot) {
+    bot.game.minY = -64;
+    bot.game.height = 384;
+    bot.registry.dimensionsByName = { overworld: { name: 'overworld', minY: -64, height: 384 } };
+}
+
+function recoveryPlan(position = { x: 0, y: 68, z: 0 }, name = 'stone') {
+    return { origin: position, cells: [{ position, name, stateId: name === 'sand' ? 5 : 1, properties: {} }] };
+}
+
+function recoveryContinuationFixture() {
+    const definitions = {};
+    for (const [stateId, name] of ['air', 'stone', 'dirt'].entries()) {
+        definitions[name] = { name, stateId, defaultState: stateId, schematicStates: [{ stateId, properties: {} }],
+            boundingBox: name === 'air' ? 'empty' : 'block', diggable: true };
+    }
+    const registry = { blocksByName: definitions,
+        blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])) };
+    const block = (name) => ({ ...definitions[name], getProperties: () => ({}), entity: null, blockEntity: null, nbt: null });
+    const world = new Map();
+    const bot = new EventEmitter();
+    Object.assign(bot, { world: {}, game: { dimension: 'overworld', minY: -64, height: 384 }, _client: new EventEmitter(),
+        entity: {}, version: '1.21.6', registry, health: 20, interrupt_code: false,
+        blockAt: (position) => world.get(pointKey(position)) ?? block('air'), pathfinder: { setGoal() {} }, stopDigging() {} });
+    registry.dimensionsByName = { overworld: { name: 'overworld', minY: -64, height: 384 } };
+    const schematic = { version: '1.21.6', size: { x: 2, y: 1, z: 2 }, offset: { x: 5, y: 0, z: -3 },
+        anchor: { x: 1, y: 0, z: 0 }, cells: ['stone', 'air', 'stone', 'stone'].map((name) => ({
+            name, stateId: definitions[name].stateId, properties: {},
+        })) };
+    const record = { schemaVersion: 1, pack: 'local', name: 'test', release: '1.21.6', format: 'sponge',
+        origin: { x: 10, y: 64, z: 20 }, orientation: 'north', mode: 'delicate' };
+    const loaded = { schematic, registry: createActiveRegistryAdapter(bot), sourceIdentity: 'reloaded-source' };
+    return { bot, world, block, record, loaded, loadSchematic: () => loaded };
+}
+
+async function persistedRecovery(t, fixture, overrides = {}) {
     const root = await temporaryRoot(t);
     const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
-    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
-    const fixture = executionFixture();
-    let sideEffects = 0;
-    const touch = () => { sideEffects++; };
-    fixture.bot.blockAt = touch;
-    const guardedMemory = { read: () => memory.read(), isCurrent: () => { touch(); return true; },
-        delete: touch, beginOperation: touch, update: touch };
-    const error = { code: 'SCHEMATIC_RECOVERY_UNAVAILABLE' };
-    for (const phase of ['execution', 'cleanup']) {
-        for (const status of [null, 'planned', 'placement_pending', 'confirmed_placed', 'removal_pending', 'removed']) {
-            const saved = version2Record({ phase, temporaryBlocks: status ? [temporaryBlock(1, { status })] : [] });
-            assert.equal(await memory.update(memory.beginOperation(), saved), true);
-            const before = await fs.readFile(journal);
-            assert.deepEqual((await memory.read()).record, validateSchematicOperationRecord(saved));
-            for (const policy of ['allow', 'ask']) {
-                await assert.rejects(continueRememberedSchematic({ bot: fixture.bot, memory: guardedMemory,
-                    explicitRequest: true, explicitPolicy: policy, requestConfirmation: touch, onSelection: touch,
-                    isInterrupted: () => true, loadSchematic: touch, Vec3Class: Vec3, placeCell: touch }), error);
-            }
-            await assert.rejects(analyzeSchematicContinuation({ bot: fixture.bot, record: saved,
-                loadSchematic: touch, Vec3Class: Vec3 }), error);
-            await assert.rejects(executeSchematic(fixture.bot, fixture.schematic, { config: {},
-                operationMemory: guardedMemory, operationRecord: saved, Vec3Class: Vec3, placeCell: touch }), error);
-            await assert.rejects(executeSchematicContinuation(fixture.bot, { complete: true,
-                site: { complete: true, plan: fixture.schematic } }, { operationRecord: saved,
-                Vec3Class: Vec3, placeCell: touch }), error);
-            assert.deepEqual(await fs.readFile(journal), before);
+    const saved = version2Record({ temporaryBlocks: [temporaryBlock(0, { position: { x: 0, y: 64, z: 0 },
+        status: 'confirmed_placed' })], ...overrides });
+    const writer = memory.beginOperation();
+    assert.equal(await memory.update(writer, saved), true);
+    const selection = await memory.read();
+    return { memory, identity: selection.identity, record: selection.record };
+}
+
+test('v2 raise continuation refuses before cleanup or execution recovery', async (t) => {
+    for (const phase of ['cleanup', 'execution']) {
+        for (const hasTemporaryBlock of [true, false]) {
+            await t.test(`${phase}, temporary block ${hasTemporaryBlock ? 'present' : 'absent'}`, async (t2) => {
+                const fixture = recoveryContinuationFixture();
+                const temporaryBlocks = hasTemporaryBlock ? [temporaryBlock(0, {
+                    position: { x: 0, y: 64, z: 0 }, status: 'confirmed_placed',
+                })] : [];
+                const { memory, record: saved } = await persistedRecovery(t2, fixture, { mode: 'raise', phase, temporaryBlocks });
+                fixture.world.set('0,64,0', fixture.block('stone'));
+                const calls = [];
+                const blockAt = fixture.bot.blockAt;
+                fixture.bot.blockAt = (position) => { calls.push('world read'); return blockAt(position); };
+                await assert.rejects(continueRememberedSchematic({ bot: fixture.bot, memory, explicitRequest: true,
+                    explicitPolicy: 'ask', requestConfirmation: () => { calls.push('confirmation'); return true; },
+                    loadSchematic: () => { calls.push('load'); return fixture.loaded; }, Vec3Class: Vec3,
+                    validateRecoveryContext: () => { calls.push('recovery'); return true; },
+                    verifyTemporaryOwnership: () => { calls.push('ownership'); return true; },
+                    removeTemporaryBlock: ({ position }) => {
+                        calls.push('remove'); fixture.world.set(pointKey(position), fixture.block('air'));
+                    }, placeCell: () => { calls.push('place'); }, settle: async () => {}, cleanup: async () => {},
+                    now: () => 0, yieldControl: async () => {} }),
+                { code: 'SCHEMATIC_CONTINUATION_FOUNDATION_UNVERIFIABLE' });
+                assert.deepEqual(calls, []);
+                assert.equal(fixture.world.get('0,64,0').name, 'stone');
+                assert.deepEqual((await memory.read()).record, saved);
+            });
         }
     }
-    assert.equal(sideEffects, 0);
+});
+
+test('v2 cleanup-phase continuation reconciles temporary state without applying elevation twice', async (t) => {
+    const fixture = recoveryContinuationFixture();
+    const saved = { ...fixture.record, schemaVersion: 2, origin: { x: 10, y: 68, z: 20 },
+        baseOrigin: { x: 10, y: 64, z: 20 }, elevation: 4, operationId: 'recovery-cleanup', phase: 'cleanup',
+        owner: 'Builder', worldIdentity: 'a'.repeat(64), dimension: 'overworld', contentFingerprint: 'b'.repeat(64),
+        temporaryBlocks: [{ position: { x: 10, y: 64, z: 20 }, priorState: 'minecraft:air',
+            expectedState: 'minecraft:stone', status: 'removal_pending' }] };
+    fixture.world.set('10,64,20', fixture.block('stone'));
+    fixture.world.set('10,68,20', fixture.block('stone'));
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const token = memory.beginOperation();
+    assert.equal(await memory.update(token, saved), true);
+    const selection = await memory.read();
+    let asks = 0;
+    let removals = 0;
+    const result = await continueRememberedSchematic({ bot: fixture.bot, memory, explicitRequest: true,
+        explicitPolicy: 'ask', requestConfirmation: () => { asks++; return true; }, loadSchematic: fixture.loadSchematic,
+        Vec3Class: Vec3, removeTemporaryBlock: ({ position }) => {
+            removals++;
+            fixture.world.set(pointKey(position), fixture.block('air'));
+        }, verifyTemporaryOwnership: () => true, settle: async () => {}, cleanup: async () => {},
+        validateRecoveryContext: () => true,
+        now: () => 0, yieldControl: async () => {} });
+    assert.equal(selection.record.origin.y, 68);
+    assert.equal(result.status, 'cleaned');
+    assert.equal(asks, 0, 'cleanup-only recovery does not ask permission to remove recorded temporary state');
+    assert.equal(removals, 1);
+    assert.equal(fixture.world.get('10,64,20').name, 'air');
+    assert.equal(fixture.world.get('10,68,20').name, 'stone', 'final blocks survive recovery');
+    assert.equal((await memory.read()).record.temporaryBlocks[0].status, 'removed');
+});
+
+test('v2 execution resume cleans prior supports before continuing at the saved effective origin', async (t) => {
+    const fixture = recoveryContinuationFixture();
+    const saved = { ...fixture.record, schemaVersion: 2, origin: { x: 10, y: 68, z: 20 },
+        baseOrigin: { x: 10, y: 64, z: 20 }, elevation: 4, operationId: 'recovery-execution', phase: 'execution',
+        owner: 'Builder', worldIdentity: 'a'.repeat(64), dimension: 'overworld', contentFingerprint: 'b'.repeat(64),
+        temporaryBlocks: [{ position: { x: 10, y: 64, z: 20 }, priorState: 'minecraft:air',
+            expectedState: 'minecraft:stone', status: 'confirmed_placed' }] };
+    const plan = reconstructSchematicGridMinimum(fixture.loaded.schematic, saved, fixture.loaded.registry);
+    fixture.world.set(pointKey(plan.cells[0].position), fixture.block('stone'));
+    fixture.world.set('10,64,20', fixture.block('stone'));
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const token = memory.beginOperation();
+    assert.equal(await memory.update(token, saved), true);
+    const placements = [];
+    const removals = [];
+    const result = await continueRememberedSchematic({ bot: fixture.bot, memory, explicitRequest: true,
+        explicitPolicy: 'allow', loadSchematic: fixture.loadSchematic, Vec3Class: Vec3,
+        validateRecoveryContext: () => true, verifyTemporaryOwnership: () => true,
+        removeTemporaryBlock: ({ position }) => {
+            removals.push(pointKey(position));
+            fixture.world.set(pointKey(position), fixture.block('air'));
+        },
+        validateContinuationSupport: () => true,
+        placeCell: ({ cell, position }) => {
+            placements.push({ index: cell.index, y: position.y });
+            fixture.world.set(pointKey(position), fixture.block(cell.name));
+        }, settle: async () => {}, cleanup: async () => {}, now: () => 0, yieldControl: async () => {} });
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(removals, ['10,64,20'], 'old supports are reconciled before resumed construction');
+    assert.ok(placements.length > 0);
+    assert.ok(placements.every(({ y }) => y === 68), 'resume retains the effective origin and never applies elevation again');
+});
+
+test('v2 recovery refuses stale world/dimension and retains changed or ambiguous entries', async (t) => {
+    const scenarios = [
+        ['stale dimension', async (f, saved, args) => {
+            f.bot.game.dimension = 'the_nether';
+            await assert.rejects(reconcileSchematicTemporaryBlocks(args), { code: 'SCHEMATIC_CLEANUP_IDENTITY' });
+        }],
+        ['stale world context', async (_f, _saved, args) => {
+            await assert.rejects(reconcileSchematicTemporaryBlocks({ ...args, validateRecoveryContext: () => false }),
+                { code: 'SCHEMATIC_CLEANUP_IDENTITY' });
+        }],
+        ['changed block', async (f, saved, args) => {
+            f.world.set('0,64,0', f.block('chest'));
+            await assert.rejects(reconcileSchematicTemporaryBlocks(args), (error) =>
+                error.code === 'SCHEMATIC_CLEANUP_UNRESOLVED' && error.message.includes('0,64,0'));
+            assert.equal((await args.memory.read()).record.temporaryBlocks[0].status, saved.temporaryBlocks[0].status);
+        }],
+        ['placement-pending ambiguity', async (f, _saved, args) => {
+            const pending = { ...args, record: validateSchematicOperationRecord({ ...args.record,
+                temporaryBlocks: [{ ...args.record.temporaryBlocks[0], status: 'placement_pending' }] }) };
+            assert.equal(await args.memory.update(args.memoryIdentity, pending.record), true);
+            f.world.set('0,64,0', f.block('stone'));
+            await assert.rejects(reconcileSchematicTemporaryBlocks(pending), (error) =>
+                error.code === 'SCHEMATIC_CLEANUP_UNRESOLVED' && /ambiguous/.test(error.message));
+        }],
+    ];
+    for (const [label, run] of scenarios) {
+        await t.test(label, async (t2) => {
+            const fixture = executionFixture();
+            configureRecoveryDimension(fixture.bot);
+            fixture.world.set('0,64,0', fixture.block('stone'));
+            const { memory, identity, record } = await persistedRecovery(t2, fixture);
+            const args = { bot: fixture.bot, memory, memoryIdentity: identity, record, Vec3Class: Vec3,
+                finalPlan: recoveryPlan(), removeTemporaryBlock: ({ position }) => {
+                    fixture.world.set(pointKey(position), fixture.block('air'));
+                }, verifyTemporaryOwnership: () => true, validateRecoveryContext: () => true };
+            await run(fixture, record, args);
+        });
+    }
+});
+
+test('v2 recovery preserves anchors, final cells, dependencies, and unresolved diagnostics', async (t) => {
+    const fixture = executionFixture();
+    configureRecoveryDimension(fixture.bot);
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const token = memory.beginOperation();
+    const entries = [
+        temporaryBlock(0, { position: { x: 0, y: 63, z: 0 }, status: 'confirmed_placed' }),
+        temporaryBlock(1, { position: { x: 1, y: 68, z: 0 }, status: 'confirmed_placed' }),
+        temporaryBlock(2, { position: { x: 2, y: 64, z: 0 }, status: 'confirmed_placed' }),
+    ];
+    const saved = version2Record({ origin: { x: 0, y: 68, z: 0 }, baseOrigin: { x: 0, y: 64, z: 0 },
+        temporaryBlocks: entries });
+    assert.equal(await memory.update(token, saved), true);
+    const identity = (await memory.read()).identity;
+    for (const [key, name] of [['0,63,0', 'stone'], ['1,68,0', 'stone'], ['2,64,0', 'stone']]) {
+        fixture.world.set(key, fixture.block(name));
+    }
+    fixture.bot.registry.blocksByName.sand = { name: 'sand', stateId: 5, gravity: true, boundingBox: 'block' };
+    fixture.bot.registry.blocksByStateId[5] = fixture.bot.registry.blocksByName.sand;
+    const removed = [];
+    await assert.rejects(reconcileSchematicTemporaryBlocks({ bot: fixture.bot, memory, memoryIdentity: identity,
+        record: saved, Vec3Class: Vec3, finalPlan: { origin: { x: 0, y: 64, z: 0 }, cells: [
+            { position: { x: 1, y: 68, z: 0 }, name: 'stone', stateId: 1, properties: {} },
+            { position: { x: 2, y: 65, z: 0 }, name: 'sand', stateId: 5, properties: {} },
+        ] }, removeTemporaryBlock: ({ position }) => { removed.push(pointKey(position)); },
+        verifyTemporaryOwnership: () => true, validateRecoveryContext: () => true }),
+    (error) => error.code === 'SCHEMATIC_CLEANUP_UNRESOLVED' &&
+        error.unresolved.length === 3 && /anchor/.test(error.message) && /final schematic/.test(error.message) && /dependent final/.test(error.message));
+    assert.deepEqual(removed, [], 'anchor, final block, and support dependency are never deleted');
+    const unresolved = (await memory.read()).record.temporaryBlocks;
+    assert.deepEqual(unresolved.map(({ status }) => status), ['confirmed_placed', 'confirmed_placed', 'confirmed_placed']);
+});
+
+test('already-air removal is idempotent and a crash during teardown is recoverable', async (t) => {
+    const fixture = executionFixture();
+    configureRecoveryDimension(fixture.bot);
+    const { memory, identity, record } = await persistedRecovery(t, fixture, {
+        temporaryBlocks: [temporaryBlock(0, { position: { x: 0, y: 64, z: 0 }, status: 'removal_pending' })],
+    });
+    const common = { bot: fixture.bot, memory, memoryIdentity: identity, record, Vec3Class: Vec3,
+        finalPlan: recoveryPlan(), verifyTemporaryOwnership: () => true, validateRecoveryContext: () => true };
+    const first = await reconcileSchematicTemporaryBlocks({ ...common,
+        removeTemporaryBlock: () => { throw new Error('must not remove already-air block'); } });
+    assert.equal(first.status, 'cleaned');
+    assert.equal((await memory.read()).record.temporaryBlocks[0].status, 'removed');
+
+    const secondFixture = executionFixture();
+    configureRecoveryDimension(secondFixture.bot);
+    secondFixture.world.set('0,64,0', secondFixture.block('stone'));
+    const second = await persistedRecovery(t, secondFixture, {
+        temporaryBlocks: [temporaryBlock(0, { position: { x: 0, y: 64, z: 0 }, status: 'confirmed_placed' })],
+    });
+    const retryArgs = { bot: secondFixture.bot, memory: second.memory, memoryIdentity: second.identity,
+        record: second.record, Vec3Class: Vec3, finalPlan: recoveryPlan(), verifyTemporaryOwnership: () => true,
+        validateRecoveryContext: () => true };
+    await assert.rejects(reconcileSchematicTemporaryBlocks({ ...retryArgs, removeTemporaryBlock: ({ position }) => {
+        secondFixture.world.set(pointKey(position), secondFixture.block('air'));
+        throw new Error('simulated crash after world removal');
+    } }), /simulated crash/);
+    assert.equal((await second.memory.read()).record.temporaryBlocks[0].status, 'removal_pending');
+    const recovered = await reconcileSchematicTemporaryBlocks({ ...retryArgs,
+        removeTemporaryBlock: () => { throw new Error('already-air retry must be a no-op'); } });
+    assert.equal(recovered.status, 'cleaned');
+    assert.equal((await second.memory.read()).record.temporaryBlocks[0].status, 'removed');
+});
+
+test('legacy continuation remains compatible and ordinary execution cannot overwrite an unresolved v2 journal', async (t) => {
+    const f = recoveryContinuationFixture();
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const token = memory.beginOperation();
+    assert.equal(await memory.update(token, record), true);
+    const legacy = await memory.read();
+    assert.equal(legacy.record.schemaVersion, 1);
+    const current = executionFixture();
+    const savedV2 = version2Record({ temporaryBlocks: [temporaryBlock(1, { status: 'confirmed_placed' })] });
+    await assert.rejects(executeSchematic(current.bot, current.schematic, { config: {}, operationMemory: memory,
+        operationRecord: savedV2, Vec3Class: Vec3, placeCell: () => {} }), { code: 'SCHEMATIC_RECOVERY_UNAVAILABLE' });
 });
 
 test('legacy journals retain 4 KiB decoding while version 2 persists up to the 64 KiB bound', async (t) => {
@@ -1398,6 +1629,7 @@ test('elevated execution journals, confirms bottom-to-top pillar placement, buil
             edits.push(`remove:${position.y}`);
             f.world.set(pointKey(position), f.block('air'));
         },
+        verifyTemporaryOwnership: () => true,
     });
 
     assert.equal(result.status, 'completed');
@@ -1494,12 +1726,69 @@ test('partial pillar placement cleans confirmed entries and retains an unconfirm
             f.world.set(pointKey(position), f.block(cell.name));
         },
         removeTemporaryBlock: ({ position }) => { removals++; f.world.set(pointKey(position), f.block('air')); },
+        verifyTemporaryOwnership: () => true,
     }));
     const saved = (await memory.read()).record;
     assert.deepEqual(saved.temporaryBlocks.map(({ status }) => status), ['removed', 'placement_pending']);
     assert.equal(removals, 1);
     assert.equal(f.world.get('0,64,0').name, 'air');
     assert.equal(f.world.get('0,65,0')?.name ?? 'air', 'air');
+});
+
+test('cancel and interrupt still run bounded cleanup without deleting an ambiguous pending placement', async (t) => {
+    await t.test('cancellation retains the unconfirmed intent and removes previously confirmed support', async (t2) => {
+        const f = elevatedExecutionFixture();
+        const root = await temporaryRoot(t2);
+        const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+        const removals = [];
+        await assert.rejects(executeSchematic(f.bot, f.schematic, {
+            Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+            placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+            operationRecord: testOperationRecord('cancel-recovery'),
+            placeCell: ({ cell, position, temporary }) => {
+                if (temporary && position.y === 65) {
+                    cancelSchematicExecution(f.bot, 'test-cancel');
+                    return;
+                }
+                f.world.set(pointKey(position), f.block(cell.name));
+            },
+            removeTemporaryBlock: ({ position }) => {
+                removals.push(position.y);
+                f.world.set(pointKey(position), f.block('air'));
+            },
+            verifyTemporaryOwnership: () => true,
+        }), (error) => error.code === 'SCHEMATIC_CLEANUP_UNRESOLVED' ||
+            error.errors?.some((nested) => nested.code === 'SCHEMATIC_CLEANUP_UNRESOLVED'));
+        assert.deepEqual(removals, [64]);
+        assert.deepEqual((await memory.read()).record.temporaryBlocks.map(({ status }) => status),
+            ['removed', 'placement_pending']);
+    });
+
+    await t.test('interrupt after pillar confirmation does not block cleanup', async (t2) => {
+        const f = elevatedExecutionFixture();
+        const root = await temporaryRoot(t2);
+        const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+        const removals = [];
+        await assert.rejects(executeSchematic(f.bot, f.schematic, {
+            Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+            placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+            operationRecord: testOperationRecord('interrupt-recovery'),
+            placeCell: ({ bot, cell, position, temporary }) => {
+                if (!temporary) {
+                    bot.interrupt_code = true;
+                    return;
+                }
+                f.world.set(pointKey(position), f.block(cell.name));
+            },
+            removeTemporaryBlock: ({ position }) => {
+                removals.push(position.y);
+                f.world.set(pointKey(position), f.block('air'));
+            },
+            verifyTemporaryOwnership: () => true,
+        }), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+        assert.deepEqual(removals, [65, 64]);
+        assert.deepEqual((await memory.read()).record.temporaryBlocks.map(({ status }) => status), ['removed', 'removed']);
+    });
 });
 
 test('access hooks are bounded and route temporary scaffolding through the shared journal and cleanup', async (t) => {
@@ -1523,6 +1812,7 @@ test('access hooks are bounded and route temporary scaffolding through the share
             timeline.push(`remove:${position.y}`);
             f.world.set(pointKey(position), f.block('air'));
         },
+        verifyTemporaryOwnership: () => true,
     }), { code: 'SCHEMATIC_ACCESS_FAILED' });
     assert.deepEqual(timeline, ['place:temporary', 'place:temporary', 'place:temporary', 'remove:66', 'remove:65', 'remove:64']);
     const saved = (await memory.read()).record;

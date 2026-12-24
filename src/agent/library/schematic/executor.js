@@ -5,7 +5,8 @@ import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchemati
 import { revalidateRaiseCompletedSite, revalidateRaiseEdit, revalidateRaiseSchematicSite } from './raise-planner.js';
 import { evaluateSchematicSite } from './site-evaluators.js';
 import { resolveSchematicPlacementOptions } from './placement-options.js';
-import { assertSchematicOperationRecoverySupported, SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from './operation-memory.js';
+import { assertSchematicOperationRecoverySupported, validateSchematicOperationRecord,
+    SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from './operation-memory.js';
 
 const activeOperations = new WeakMap();
 const sameProperties = (left = {}, right = {}) => {
@@ -61,6 +62,160 @@ function persistedStateName(state) {
 
 function temporaryStateMatches(snapshot, state) {
     return Boolean(snapshot && snapshot.name === persistedStateName(state));
+}
+
+function temporaryBlockSupportsSensitiveFinalCell(bot, position, plan) {
+    return plan.cells.some((cell) => {
+        if (schematicAirNames.has(cell.name) || Math.abs(cell.position.x - position.x) +
+            Math.abs(cell.position.y - position.y) + Math.abs(cell.position.z - position.z) !== 1) return false;
+        const definition = bot.registry?.blocksByStateId?.[cell.stateId];
+        return !definition || definition.name !== cell.name || definition.gravity === true || definition.falling === true ||
+            definition.boundingBox !== 'block' || Object.keys(cell.properties ?? {}).some((key) =>
+                /(?:attach|face|facing|support|hanging)/i.test(key));
+    });
+}
+
+function temporaryPriorIsAir(state) {
+    return schematicAirNames.has(persistedStateName(state));
+}
+
+function freezeTemporaryRecord(record, entries, phase = 'cleanup') {
+    return Object.freeze({ ...record, phase, temporaryBlocks: Object.freeze(entries.map((entry) => Object.freeze({
+        position: Object.freeze({ ...entry.position }), priorState: entry.priorState,
+        expectedState: entry.expectedState, status: entry.status,
+    }))) });
+}
+
+/** Reconcile a durable v2 journal without resuming placement or inferring ownership from state equality. */
+export async function reconcileSchematicTemporaryBlocks({ bot, memory, memoryIdentity, record: recordValue,
+    Vec3Class, removeTemporaryBlock, settle = async () => {}, cleanup = ({ bot: activeBot }) => defaultCleanup(activeBot),
+    validateRecoveryContext, verifyTemporaryOwnership = () => false, finalPlan } = {}) {
+    let record = validateSchematicOperationRecord(recordValue);
+    if (record.schemaVersion !== 2) return Object.freeze({ status: 'legacy', record, unresolved: Object.freeze([]) });
+    if (!bot || typeof memory?.read !== 'function' || typeof memory?.update !== 'function' || typeof memory?.isCurrent !== 'function' ||
+        !memoryIdentity || typeof Vec3Class !== 'function' || typeof removeTemporaryBlock !== 'function' ||
+        typeof validateRecoveryContext !== 'function' || typeof verifyTemporaryOwnership !== 'function' ||
+        typeof cleanup !== 'function' || typeof settle !== 'function') {
+        throw new TypeError('v2 cleanup recovery requires current memory, identity, inspection, and removal adapters');
+    }
+    const latest = await memory.read({ warnIfAbsent: false });
+    if (latest?.identity !== memoryIdentity || !memory.isCurrent(memoryIdentity) ||
+        latest.record?.schemaVersion !== 2 || latest.record.operationId !== record.operationId) {
+        throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Temporary-block recovery no longer owns the selected journal');
+    }
+    record = validateSchematicOperationRecord(latest.record);
+    if (record.worldIdentity === 'unavailable' || record.dimension !== bot.game?.dimension ||
+        validateRecoveryContext(record) !== true) {
+        throw executionError('SCHEMATIC_CLEANUP_IDENTITY', 'Temporary-block recovery refused because the remembered world or dimension is stale');
+    }
+    if (!verifiedSchematicDimensionBounds(bot)) {
+        throw executionError('SCHEMATIC_CLEANUP_IDENTITY', 'Temporary-block recovery requires verified active-dimension bounds');
+    }
+    if (!finalPlan?.cells || !Array.isArray(finalPlan.cells)) {
+        throw new TypeError('recovery requires the exact reloaded final schematic plan');
+    }
+    const entries = record.temporaryBlocks.map((entry) => ({ ...entry, position: { ...entry.position } }));
+    const unresolved = [];
+    const recoveryIdentity = captureSchematicAttemptIdentity(bot);
+    let persisted = freezeTemporaryRecord(record, entries);
+    const assertCurrent = () => {
+        assertSchematicAttemptCurrent(bot, recoveryIdentity, () => false);
+        if (!memory.isCurrent(memoryIdentity) || bot.game?.dimension !== record.dimension) {
+            throw executionError('SCHEMATIC_CLEAR_CANCELLED', 'Temporary-block recovery was interrupted or its world identity changed');
+        }
+        if (validateRecoveryContext(record) !== true) {
+            throw executionError('SCHEMATIC_CLEANUP_IDENTITY', 'Temporary-block recovery refused because the remembered world identity changed');
+        }
+    };
+    if (!await memory.update(memoryIdentity, persisted)) {
+        throw executionError('SCHEMATIC_PERSISTENCE_FAILED', 'Temporary-block cleanup phase could not be persisted');
+    }
+    const bounds = verifiedSchematicDimensionBounds(bot);
+    for (const entry of [...entries].sort((left, right) => right.position.y - left.position.y ||
+        left.position.x - right.position.x || left.position.z - right.position.z)) {
+        assertCurrent();
+        const key = positionKey(entry.position);
+        if (entry.status === 'removed') continue;
+        if (entry.position.y < bounds.minY || entry.position.y >= bounds.maxYExclusive) {
+            unresolved.push(`${key}: outside active-dimension bounds`);
+            continue;
+        }
+        const anchor = { x: record.baseOrigin.x, y: record.baseOrigin.y - 1, z: record.baseOrigin.z };
+        if (entry.position.x === anchor.x && entry.position.y === anchor.y && entry.position.z === anchor.z) {
+            unresolved.push(`${key}: protected ground anchor`);
+            continue;
+        }
+        if (finalPlan.cells.some((cell) => !schematicAirNames.has(cell.name) && positionKey(cell.position) === key)) {
+            unresolved.push(`${key}: overlaps a final schematic block`);
+            continue;
+        }
+        const observed = readExact(bot, Vec3Class, entry.position);
+        if (schematicAirNames.has(observed.name)) {
+            entry.status = 'removed';
+            persisted = freezeTemporaryRecord(record, entries);
+            if (!await memory.update(memoryIdentity, persisted)) {
+                throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Already-air cleanup confirmation could not be persisted at ${key}`);
+            }
+            continue;
+        }
+        if (entry.status === 'planned') {
+            if (temporaryStateMatches(observed, entry.priorState)) {
+                entry.status = 'removed';
+                persisted = freezeTemporaryRecord(record, entries);
+                if (!await memory.update(memoryIdentity, persisted)) {
+                    throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Unplaced cleanup intent could not be persisted at ${key}`);
+                }
+            } else unresolved.push(`${key}: planned block changed before a placement intent`);
+            continue;
+        }
+        if (entry.status === 'placement_pending') {
+            unresolved.push(`${key}: placement outcome is ambiguous; manual confirmation required`);
+            continue;
+        }
+        if (!temporaryStateMatches(observed, entry.expectedState)) {
+            unresolved.push(`${key}: block changed from the journaled temporary state`);
+            continue;
+        }
+        if (temporaryBlockSupportsSensitiveFinalCell(bot, entry.position, finalPlan)) {
+            unresolved.push(`${key}: removal could damage a dependent final block`);
+            continue;
+        }
+        if (!temporaryPriorIsAir(entry.priorState)) {
+            unresolved.push(`${key}: journaled prior state is not air; preserving terrain or an anchor`);
+            continue;
+        }
+        if (await verifyTemporaryOwnership(Object.freeze({ bot, record, entry: Object.freeze({ ...entry }), observed })) !== true) {
+            unresolved.push(`${key}: temporary-block ownership is unverified`);
+            continue;
+        }
+        entry.status = 'removal_pending';
+        persisted = freezeTemporaryRecord(record, entries);
+        if (!await memory.update(memoryIdentity, persisted)) {
+            throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Removal intent could not be persisted at ${key}`);
+        }
+        assertCurrent();
+        await removeTemporaryBlock(Object.freeze({ bot, position: Object.freeze({ ...entry.position }),
+            expectedState: entry.expectedState, sourceIdentity: record, validateLifecycle: assertCurrent, recovery: true }));
+        assertCurrent();
+        await settle({ bot, position: entry.position, temporary: true, recovery: true, phase: 'remove' });
+        assertCurrent();
+        const after = readExact(bot, Vec3Class, entry.position);
+        if (!schematicAirNames.has(after.name)) {
+            unresolved.push(`${key}: removal was not confirmed`);
+            continue;
+        }
+        entry.status = 'removed';
+        persisted = freezeTemporaryRecord(record, entries);
+        if (!await memory.update(memoryIdentity, persisted)) {
+            throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Removal confirmation could not be persisted at ${key}`);
+        }
+    }
+    if (unresolved.length) {
+        throw Object.assign(executionError('SCHEMATIC_CLEANUP_UNRESOLVED',
+            `Temporary-block cleanup remains unresolved: ${unresolved.join('; ')}`), { unresolved: Object.freeze(unresolved) });
+    }
+    await cleanup({ bot, reason: 'recovered-cleanup' });
+    return Object.freeze({ status: 'cleaned', record: persisted, unresolved: Object.freeze([]) });
 }
 
 function freshInventoryCounts(bot) {
@@ -144,7 +299,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         stop = () => {}, isInterrupted = () => Boolean(bot?.interrupt_code), requestClearConsent = () => false,
         isClearSiteCurrent = () => true, validateContinuationSupport, operationMemory, operationRecord,
         sourceIdentity = schematic, planOptions = {}, now, yieldControl, maxWorldReads, maxDurationMs,
-        removeTemporaryBlock, ensureAccess } = options;
+        removeTemporaryBlock, ensureAccess, verifyTemporaryOwnership = () => false } = options;
     assertSchematicOperationRecoverySupported(operationRecord);
     if (!bot || (typeof bot !== 'object' && typeof bot !== 'function')) throw new TypeError('connected bot required');
     if (typeof Vec3Class !== 'function' || typeof placeCell !== 'function') {
@@ -154,6 +309,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         typeof isInterrupted !== 'function' || typeof requestClearConsent !== 'function' ||
         typeof isClearSiteCurrent !== 'function' ||
         (removeTemporaryBlock !== undefined && typeof removeTemporaryBlock !== 'function') ||
+        typeof verifyTemporaryOwnership !== 'function' ||
         (ensureAccess !== undefined && typeof ensureAccess !== 'function') ||
         (validateContinuationSupport !== undefined && typeof validateContinuationSupport !== 'function')) {
         throw new TypeError('execution lifecycle callbacks must be functions');
@@ -174,6 +330,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     let temporaryBlocks = [];
     let temporaryRecord = null;
     let temporaryCleanupComplete = true;
+    const cleanupDiagnostics = [];
     const lifecycleOptions = { Vec3Class, isInterrupted: () => isInterrupted() || operation.cancelled ||
         (operationMemory && memoryIdentity !== null && !operationMemory.isCurrent(memoryIdentity)),
     ...(now ? { now } : {}), ...(yieldControl ? { yieldControl } : {}),
@@ -188,8 +345,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         try { stop(); } catch { /* Cleanup still gets a chance to release the other adapter. */ }
         let cleanupFailure = null;
         try {
-            if (temporaryRecord && temporaryBlocks.some((entry) => entry.status === 'placement_pending' ||
-                entry.status === 'confirmed_placed' || entry.status === 'removal_pending')) {
+            if (temporaryRecord && temporaryBlocks.some((entry) => entry.status !== 'removed')) {
                 if (typeof removeTemporaryBlock !== 'function') {
                     throw executionError('SCHEMATIC_CLEANUP_REQUIRED',
                         'Temporary pillar blocks remain recorded; a safe one-block removal adapter is required for cleanup');
@@ -200,48 +356,106 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 if (!await operationMemory.update(memoryIdentity, temporaryRecord)) {
                     throw executionError('SCHEMATIC_PERSISTENCE_FAILED', 'Temporary-block cleanup phase could not be persisted');
                 }
+                const cleanupBounds = verifiedSchematicDimensionBounds(bot);
                 for (const entry of [...temporaryBlocks].sort((left, right) => right.position.y - left.position.y ||
                     left.position.x - right.position.x || left.position.z - right.position.z)) {
-                    if (entry.status === 'removed' || entry.status === 'planned') continue;
+                    if (entry.status === 'removed') continue;
+                    if (entry.position.y < cleanupBounds.minY || entry.position.y >= cleanupBounds.maxYExclusive) {
+                        temporaryCleanupComplete = false;
+                        cleanupDiagnostics.push(`${positionKey(entry.position)}: outside active-dimension bounds`);
+                        continue;
+                    }
                     if (entry.status === 'placement_pending') {
                         // The edit was not confirmed in this process; equality alone cannot prove ownership.
                         temporaryCleanupComplete = false;
+                        cleanupDiagnostics.push(`${positionKey(entry.position)}: placement outcome is ambiguous`);
+                        continue;
+                    }
+                    const key = positionKey(entry.position);
+                    const anchor = { x: temporaryRecord.baseOrigin.x, y: temporaryRecord.baseOrigin.y - 1,
+                        z: temporaryRecord.baseOrigin.z };
+                    const finalCells = candidate.site.plan.cells.filter((cell) => !schematicAirNames.has(cell.name));
+                    if (entry.position.x === anchor.x && entry.position.y === anchor.y && entry.position.z === anchor.z ||
+                        finalCells.some((cell) => positionKey(cell.position) === key) ||
+                        temporaryBlockSupportsSensitiveFinalCell(bot, entry.position, candidate.site.plan)) {
+                        temporaryCleanupComplete = false;
+                        cleanupDiagnostics.push(`${key}: protected anchor, final block, or dependent final block`);
                         continue;
                     }
                     const observed = readExact(bot, Vec3Class, entry.position);
+                    if (schematicAirNames.has(observed.name)) {
+                        entry.status = 'removed';
+                        temporaryRecord = freezeTemporaryRecord(temporaryRecord, temporaryBlocks);
+                        if (!await operationMemory.update(memoryIdentity, temporaryRecord)) {
+                            temporaryCleanupComplete = false;
+                            throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Already-air cleanup confirmation could not be persisted at ${key}`);
+                        }
+                        continue;
+                    }
+                    if (entry.status === 'planned') {
+                        if (temporaryStateMatches(observed, entry.priorState)) {
+                            entry.status = 'removed';
+                            temporaryRecord = freezeTemporaryRecord(temporaryRecord, temporaryBlocks);
+                            if (!await operationMemory.update(memoryIdentity, temporaryRecord)) {
+                                temporaryCleanupComplete = false;
+                                throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Unplaced cleanup intent could not be persisted at ${key}`);
+                            }
+                        } else {
+                            temporaryCleanupComplete = false;
+                            cleanupDiagnostics.push(`${key}: planned block changed before a placement intent`);
+                        }
+                        continue;
+                    }
                     if (!temporaryStateMatches(observed, entry.expectedState)) {
                         temporaryCleanupComplete = false;
+                        cleanupDiagnostics.push(`${key}: block changed from the journaled temporary state`);
+                        continue;
+                    }
+                    if (!temporaryPriorIsAir(entry.priorState)) {
+                        temporaryCleanupComplete = false;
+                        cleanupDiagnostics.push(`${key}: prior state is not air; preserving terrain or anchor`);
+                        continue;
+                    }
+                    if (await verifyTemporaryOwnership(Object.freeze({ bot, record: temporaryRecord,
+                        entry: Object.freeze({ ...entry }), observed, recovery: false })) !== true) {
+                        temporaryCleanupComplete = false;
+                        cleanupDiagnostics.push(`${key}: temporary-block ownership is unverified`);
                         continue;
                     }
                     entry.status = 'removal_pending';
-                    temporaryRecord = Object.freeze({ ...temporaryRecord, phase: 'cleanup',
-                        temporaryBlocks: Object.freeze(temporaryBlocks.map((item) => Object.freeze({ ...item,
-                            position: Object.freeze({ ...item.position }) }))) });
+                    temporaryRecord = freezeTemporaryRecord(temporaryRecord, temporaryBlocks);
                     if (!await operationMemory.update(memoryIdentity, temporaryRecord)) {
                         temporaryCleanupComplete = false;
                         throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Removal intent could not be persisted at ${positionKey(entry.position)}`);
                     }
-                    check();
+                    const checkCleanupIdentity = () => {
+                        assertSchematicAttemptCurrent(bot, identity, () => false);
+                        if (operationMemory && !operationMemory.isCurrent(memoryIdentity)) {
+                            throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Temporary cleanup lost operation memory ownership');
+                        }
+                    };
+                    checkCleanupIdentity();
                     await removeTemporaryBlock(Object.freeze({ bot, position: entry.position,
-                        expectedState: entry.expectedState, sourceIdentity, validateLifecycle: check }));
-                    check();
+                        expectedState: entry.expectedState, sourceIdentity, validateLifecycle: checkCleanupIdentity }));
+                    checkCleanupIdentity();
                     await settle({ bot, position: entry.position, temporary: true, phase: 'remove' });
-                    check();
+                    checkCleanupIdentity();
                     if (!schematicAirNames.has(readExact(bot, Vec3Class, entry.position).name)) {
                         temporaryCleanupComplete = false;
+                        cleanupDiagnostics.push(`${key}: removal was not confirmed`);
                         continue;
                     }
                     entry.status = 'removed';
-                    temporaryRecord = Object.freeze({ ...temporaryRecord,
-                        temporaryBlocks: Object.freeze(temporaryBlocks.map((item) => Object.freeze({ ...item,
-                            position: Object.freeze({ ...item.position }) }))) });
+                    temporaryRecord = freezeTemporaryRecord(temporaryRecord, temporaryBlocks);
                     if (!await operationMemory.update(memoryIdentity, temporaryRecord)) {
                         temporaryCleanupComplete = false;
                         throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Removal confirmation could not be persisted at ${positionKey(entry.position)}`);
                     }
                 }
                 if (!temporaryCleanupComplete) {
-                    throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', 'One or more temporary blocks changed or could not be safely removed; their journal entries were retained');
+                    throw Object.assign(executionError('SCHEMATIC_CLEANUP_UNRESOLVED',
+                        `Temporary-block cleanup remains unresolved: ${cleanupDiagnostics.join('; ')}`),
+                    { unresolved: Object.freeze([...cleanupDiagnostics]) });
                 }
             }
         } catch (error) { cleanupFailure = error; }
@@ -283,7 +497,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         }
         const observed = readExact(bot, Vec3Class, position);
         const expectedPrior = priorState ?? `minecraft:${observed.name}`;
-        if (!temporaryStateMatches(observed, expectedPrior)) {
+        if (!temporaryStateMatches(observed, expectedPrior) || !temporaryPriorIsAir(expectedPrior)) {
             throw executionError('SCHEMATIC_ACCESS_FAILED', `Access scaffolding prior state changed at ${key}`);
         }
         const entry = { position: { x: position.x, y: position.y, z: position.z },

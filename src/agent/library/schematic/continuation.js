@@ -8,7 +8,7 @@ import { createActiveRegistryAdapter, requireExactJavaRelease, resolveCanonicalB
 import { captureSchematicAttemptIdentity, captureSchematicBlockState, schematicCellSatisfied,
     assertSchematicAttemptCurrent } from './site-validation.js';
 import { assertSchematicOperationRecoverySupported, validateSchematicOperationRecord } from './operation-memory.js';
-import { executeSchematicContinuation } from './executor.js';
+import { executeSchematicContinuation, reconcileSchematicTemporaryBlocks } from './executor.js';
 import { transformSchematic } from './transforms.js';
 import settings from '../../settings.js';
 
@@ -19,6 +19,13 @@ const MAX_CONTINUATION_MS = 2_000;
 
 function continuationError(code, message) {
     return Object.assign(new Error(message), { code });
+}
+
+function assertContinuationFoundationVerifiable(record) {
+    if (record.mode === 'raise') {
+        throw continuationError('SCHEMATIC_CONTINUATION_FOUNDATION_UNVERIFIABLE',
+            'Raise continuation is refused because the journal does not contain a verifiable foundation plan');
+    }
 }
 
 function operationsFor(orientation) {
@@ -126,22 +133,19 @@ export function reconstructSchematicGridMinimum(schematic, recordValue, registry
 export async function analyzeSchematicContinuation({ bot, record: recordValue, loadSchematic = loadRememberedSchematic,
     Vec3Class, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
     yieldControl = async () => {}, maxWorldReads = MAX_CONTINUATION_READS, maxDurationMs = MAX_CONTINUATION_MS,
-    catalogOptions } = {}) {
+    catalogOptions, loadedSchematic } = {}) {
     const record = validateSchematicOperationRecord(recordValue);
-    assertSchematicOperationRecoverySupported(record);
+    assertSchematicOperationRecoverySupported(record, { allowVersion2: true });
     if (!bot || typeof bot.blockAt !== 'function' || typeof Vec3Class !== 'function' || typeof loadSchematic !== 'function') {
         throw new TypeError('bot inspection, vector class, and validated schematic loader are required');
     }
-    if (record.mode === 'raise') {
-        throw continuationError('SCHEMATIC_CONTINUATION_FOUNDATION_UNVERIFIABLE',
-            'Raise continuation is refused because the journal does not contain a verifiable foundation plan');
-    }
+    assertContinuationFoundationVerifiable(record);
     if (!Number.isSafeInteger(maxWorldReads) || maxWorldReads < 1 || maxWorldReads > MAX_CONTINUATION_READS ||
         !Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > MAX_CONTINUATION_MS ||
         typeof now !== 'function' || typeof yieldControl !== 'function' || typeof isInterrupted !== 'function') {
         throw new TypeError('bounded continuation inspection options are invalid');
     }
-    const loaded = await loadSchematic(record, { bot, catalogOptions });
+    const loaded = loadedSchematic ?? await loadSchematic(record, { bot, catalogOptions });
     if (!loaded?.schematic || !loaded.registry) {
         throw continuationError('SCHEMATIC_CONTINUATION_SOURCE', 'Validated loader returned no schematic or active registry');
     }
@@ -229,14 +233,25 @@ export async function continueRememberedSchematic({ bot, memory, explicitRequest
         throw continuationError('SCHEMATIC_CONTINUATION_CONFIRMATION_REQUIRED', 'Ask policy requires a transient yes/no callback');
     }
     const { record, identity } = await memory.read();
-    assertSchematicOperationRecoverySupported(record);
+    if (record?.schemaVersion === 1) assertSchematicOperationRecoverySupported(record);
     onSelection({ record, identity });
     if (!record) return Object.freeze({ status: 'unavailable', policy, reason: 'missing-or-invalid-journal' });
     const baseInterrupted = executionOptions.isInterrupted ?? (() => Boolean(bot?.interrupt_code));
     const isInterrupted = () => !memory.isCurrent(identity) || baseInterrupted();
     if (isInterrupted()) throw continuationError('SCHEMATIC_CLEAR_CANCELLED', 'Continuation request was cancelled or replaced before analysis');
+    assertContinuationFoundationVerifiable(record);
+    let loadedSchematic = null;
+    if (record.schemaVersion === 2) {
+        loadedSchematic = await loadSchematic(record, { bot, catalogOptions: executionOptions.catalogOptions });
+        const finalPlan = reconstructSchematicGridMinimum(loadedSchematic.schematic, record, loadedSchematic.registry);
+        const recovery = await reconcileSchematicTemporaryBlocks({ bot, memory, memoryIdentity: identity, record,
+            Vec3Class, finalPlan, isInterrupted, ...executionOptions });
+        if (record.phase === 'cleanup') {
+            return Object.freeze({ status: 'cleaned', policy, recovery, firstMissingIndex: null });
+        }
+    }
     const analysis = await analyzeSchematicContinuation({ bot, record, loadSchematic, Vec3Class,
-        ...executionOptions, isInterrupted });
+        loadedSchematic, ...executionOptions, isInterrupted });
     if (policy === 'ask') {
         const accepted = await requestConfirmation(Object.freeze({ record, firstMissingIndex: analysis.firstMissingIndex,
             cellCount: analysis.candidate.site.plan.cells.length, report: analysis.report }));

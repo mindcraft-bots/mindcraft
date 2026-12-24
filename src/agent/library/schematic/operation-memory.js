@@ -29,9 +29,9 @@ const WARNING_DETAILS = Object.freeze({
     write: Object.freeze({ code: 'SCHEMATIC_MEMORY_WRITE_FAILED', message: 'Remembered schematic operation could not be saved; memory is unavailable.' }),
 });
 
-/** Version 2 must not be executed until temporary-block reconciliation exists. */
-export function assertSchematicOperationRecoverySupported(record) {
-    if (record?.schemaVersion === 2) {
+/** Version 2 records are accepted only by the explicit cleanup/reconciliation path. */
+export function assertSchematicOperationRecoverySupported(record, { allowVersion2 = false } = {}) {
+    if (record?.schemaVersion === 2 && allowVersion2 !== true) {
         throw Object.assign(new Error('Version 2 schematic recovery is unavailable; retain the journal until temporary blocks can be reconciled.'),
             { code: 'SCHEMATIC_RECOVERY_UNAVAILABLE' });
     }
