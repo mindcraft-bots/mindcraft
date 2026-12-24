@@ -1330,6 +1330,33 @@ function executionFixture({ names = ['stone'] } = {}) {
     return { bot, world, schematic, block, Vec3Class: Vec3 };
 }
 
+function elevatedExecutionFixture({ inventory = 2, flying = false } = {}) {
+    const fixture = executionFixture();
+    const cobblestone = { name: 'cobblestone', stateId: 20, defaultState: 20, states: [],
+        material: 'mineable/pickaxe', boundingBox: 'block', diggable: true };
+    const items = [];
+    items[40] = { id: 40, name: 'cobblestone' };
+    Object.assign(fixture.bot.registry.blocksByName, { cobblestone });
+    fixture.bot.registry.blocksByStateId[20] = cobblestone;
+    fixture.bot.registry.items = items;
+    fixture.bot.registry.itemsByName = { cobblestone: items[40] };
+    fixture.bot.registry.dimensionsByName = { overworld: { name: 'overworld', minY: -64, height: 384 } };
+    fixture.bot.game.minY = -64;
+    fixture.bot.game.height = 384;
+    fixture.bot.inventory = { items: () => inventory > 0 ? [{ type: 40, count: inventory }] : [] };
+    fixture.block = (name) => {
+        const definition = fixture.bot.registry.blocksByName[name] ?? { name, stateId: 0, diggable: true, boundingBox: 'block' };
+        return { ...definition, properties: {}, getProperties: () => ({}), entity: null, blockEntity: null, nbt: null };
+    };
+    fixture.world.set('0,63,0', fixture.block('stone'));
+    if (flying) fixture.bot.entity.isFlying = true;
+    return fixture;
+}
+
+const testOperationRecord = (name = 'elevated-house') => ({ schemaVersion: 1, pack: 'local', name,
+    release: '1.21.6', format: 'sponge-v2', origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate',
+    owner: 'Builder', worldIdentity: 'a'.repeat(64), dimension: 'overworld', contentFingerprint: 'b'.repeat(64) });
+
 function continuationFixture() {
     const definitions = {};
     for (const [stateId, name] of ['air', 'stone', 'dirt'].entries()) {
@@ -1353,6 +1380,206 @@ function continuationFixture() {
     const loaded = { schematic, registry: createActiveRegistryAdapter(bot), sourceIdentity: 'reloaded-source' };
     return { bot, world, block, record, loaded, loadSchematic: () => loaded };
 }
+
+test('elevated execution journals, confirms bottom-to-top pillar placement, builds connected work, and cleans top-to-bottom', async (t) => {
+    const f = elevatedExecutionFixture();
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const edits = [];
+    const result = await executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, now: () => 0, yieldControl: async () => {}, cleanup: () => {},
+        placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+        operationRecord: testOperationRecord(),
+        placeCell: ({ cell, position, temporary }) => {
+            edits.push(`place:${position.y}:${temporary ? 'temporary' : 'schematic'}`);
+            f.world.set(pointKey(position), f.block(cell.name));
+        },
+        removeTemporaryBlock: ({ position }) => {
+            edits.push(`remove:${position.y}`);
+            f.world.set(pointKey(position), f.block('air'));
+        },
+    });
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(edits, ['place:64:temporary', 'place:65:temporary', 'place:66:schematic', 'remove:65', 'remove:64']);
+    const saved = (await memory.read()).record;
+    assert.equal(saved.schemaVersion, 2);
+    assert.equal(saved.phase, 'cleanup');
+    assert.deepEqual(saved.temporaryBlocks.map(({ status }) => status), ['removed', 'removed']);
+    assert.equal(f.world.get('0,63,0').name, 'stone', 'the ground anchor is never removed');
+    assert.equal(f.world.get('0,66,0').name, 'stone', 'final schematic blocks survive temporary cleanup');
+});
+
+test('preflight rejects lost capability, inventory contention, and a changed shaft before any edit', async (t) => {
+    const scenarios = [
+        ['capability loss', (f) => {
+            f.bot.entity.isFlying = true;
+            let reads = 0;
+            const original = f.bot.blockAt.bind(f.bot);
+            f.bot.blockAt = (position) => {
+                const result = original(position);
+                if (++reads > 1) f.bot.entity.isFlying = false;
+                return result;
+            };
+        }, 'SCHEMATIC_SITE_UNSAFE'],
+        ['inventory contention', (f) => {
+            let snapshots = 0;
+            f.bot.inventory.items = () => [{ type: 40, count: ++snapshots === 1 ? 2 : 0 }];
+        }, 'SCHEMATIC_INVENTORY_CHANGED'],
+        ['shaft change', (f) => {
+            let reads = 0;
+            const original = f.bot.blockAt.bind(f.bot);
+            f.bot.blockAt = (position) => {
+                if (pointKey(position) === '0,64,0' && ++reads > 1) return f.block('chest');
+                return original(position);
+            };
+        }, 'SCHEMATIC_SITE_CHANGED'],
+    ];
+    for (const [label, mutate, code] of scenarios) {
+        await t.test(label, async (t2) => {
+            const f = elevatedExecutionFixture();
+            await mutate(f);
+            const root = await temporaryRoot(t2);
+            const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+            let edits = 0;
+            await assert.rejects(executeSchematic(f.bot, f.schematic, {
+                Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+                placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+                operationRecord: testOperationRecord(), placeCell: () => { edits++; },
+                removeTemporaryBlock: () => { edits++; },
+            }), { code });
+            assert.equal(edits, 0, 'failed preflight must not mutate the world');
+        });
+    }
+});
+
+test('mid-air support-only bypass creates no pillar; capability loss pauses before unsupported edits', async (t) => {
+    const airborne = elevatedExecutionFixture({ inventory: 0, flying: true });
+    const airborneEdits = [];
+    const success = await executeSchematic(airborne.bot, airborne.schematic, {
+        Vec3Class: airborne.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+        placementOptions: { mode: 'delicate', elevation: 2 },
+        placeCell: ({ position }) => { airborneEdits.push(position.y); airborne.world.set(pointKey(position), airborne.block('stone')); },
+    });
+    assert.equal(success.status, 'completed');
+    assert.deepEqual(airborneEdits, [66]);
+
+    const lost = elevatedExecutionFixture({ inventory: 0, flying: true });
+    let observed = 0;
+    const original = lost.bot.blockAt.bind(lost.bot);
+    lost.bot.blockAt = (position) => {
+        const block = original(position);
+        if (++observed > 1) lost.bot.entity.isFlying = false;
+        return block;
+    };
+    let edits = 0;
+    await assert.rejects(executeSchematic(lost.bot, lost.schematic, {
+        Vec3Class: lost.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+        placementOptions: { mode: 'delicate', elevation: 2 }, placeCell: () => { edits++; },
+    }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.equal(edits, 0);
+});
+
+test('partial pillar placement cleans confirmed entries and retains an unconfirmed write-ahead entry', async (t) => {
+    const f = elevatedExecutionFixture();
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    let removals = 0;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+        placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+        operationRecord: testOperationRecord(),
+        placeCell: ({ cell, position, temporary }) => {
+            if (temporary && position.y === 65) throw new Error('simulated movement/placement failure');
+            f.world.set(pointKey(position), f.block(cell.name));
+        },
+        removeTemporaryBlock: ({ position }) => { removals++; f.world.set(pointKey(position), f.block('air')); },
+    }));
+    const saved = (await memory.read()).record;
+    assert.deepEqual(saved.temporaryBlocks.map(({ status }) => status), ['removed', 'placement_pending']);
+    assert.equal(removals, 1);
+    assert.equal(f.world.get('0,64,0').name, 'air');
+    assert.equal(f.world.get('0,65,0')?.name ?? 'air', 'air');
+});
+
+test('access hooks are bounded and route temporary scaffolding through the shared journal and cleanup', async (t) => {
+    const f = elevatedExecutionFixture();
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const timeline = [];
+    await assert.rejects(executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+        placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory, operationRecord: testOperationRecord('access'),
+        placeCell: ({ cell, position, temporary }) => {
+            timeline.push(`place:${temporary ? 'temporary' : 'schematic'}`);
+            f.world.set(pointKey(position), f.block(cell.name));
+        },
+        ensureAccess: async ({ placeTemporaryBlock, temporaryBlockLimit }) => {
+            assert.equal(temporaryBlockLimit, 126, 'pillar reservations share the global temporary-block bound');
+            await placeTemporaryBlock({ position: { x: 2, y: 66, z: 0 }, expectedState: 'cobblestone' });
+            return false;
+        },
+        removeTemporaryBlock: ({ position }) => {
+            timeline.push(`remove:${position.y}`);
+            f.world.set(pointKey(position), f.block('air'));
+        },
+    }), { code: 'SCHEMATIC_ACCESS_FAILED' });
+    assert.deepEqual(timeline, ['place:temporary', 'place:temporary', 'place:temporary', 'remove:66', 'remove:65', 'remove:64']);
+    const saved = (await memory.read()).record;
+    assert.equal(saved.schemaVersion, 2);
+    assert.equal(saved.temporaryBlocks[0].status, 'removed');
+});
+
+test('persistence failure and post-edit state changes stop later writes', async (t) => {
+    await t.test('write-ahead persistence failure', async (t2) => {
+        const f = elevatedExecutionFixture();
+        const root = await temporaryRoot(t2);
+        const backing = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+        const originalUpdate = backing.update.bind(backing);
+        let updates = 0;
+        const memory = { ...backing, beginOperation: backing.beginOperation.bind(backing),
+            isCurrent: backing.isCurrent.bind(backing), delete: backing.delete.bind(backing),
+            update: (...args) => (++updates === 3 ? Promise.resolve(false) : originalUpdate(...args)) };
+        let edits = 0;
+        await assert.rejects(executeSchematic(f.bot, f.schematic, {
+            Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+            placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+            operationRecord: testOperationRecord(), placeCell: () => { edits++; },
+            removeTemporaryBlock: () => { edits++; },
+        }), (error) => error.code === 'SCHEMATIC_PERSISTENCE_FAILED' ||
+            error.errors?.some((nested) => nested.code === 'SCHEMATIC_PERSISTENCE_FAILED'));
+        assert.equal(edits, 0, 'the world must remain untouched when write-ahead persistence fails');
+    });
+
+    await t.test('schematic post-edit confirmation and subsequent state change', async (t2) => {
+        const f = executionFixture({ names: ['stone', 'stone'] });
+        let placements = 0;
+        await assert.rejects(executeSchematic(f.bot, f.schematic, {
+            Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+            placementOptions: { mode: 'delicate' },
+            placeCell: ({ cell, position }) => {
+                placements++;
+                if (cell.index === 0) f.world.set(pointKey(position), f.block('stone'));
+            },
+        }), { code: 'SCHEMATIC_EDIT_UNCERTAIN' });
+        assert.equal(placements, 2);
+        assert.equal(f.world.get('1,64,0'), undefined);
+        await t2.test('a changed next state is caught after one confirmed edit', async () => {
+            const changed = executionFixture({ names: ['stone', 'stone'] });
+            const writes = [];
+            await assert.rejects(executeSchematic(changed.bot, changed.schematic, {
+                Vec3Class: changed.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+                placementOptions: { mode: 'delicate' },
+                placeCell: ({ cell, position }) => {
+                    writes.push(cell.index);
+                    changed.world.set(pointKey(position), changed.block(cell.name));
+                    if (cell.index === 0) changed.world.set('1,64,0', changed.block('chest'));
+                },
+            }), { code: 'SCHEMATIC_SITE_CHANGED' });
+            assert.deepEqual(writes, [0]);
+        });
+    });
+});
 
 test('simultaneous bots retain their own operation data and placement callbacks', async (t) => {
     const roots = [await temporaryRoot(t), await temporaryRoot(t)];
