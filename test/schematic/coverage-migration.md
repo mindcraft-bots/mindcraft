@@ -277,3 +277,24 @@ the four final suites; the destination also asserts the on-disk suite inventory
 and rejects package runner references to every removed schematic suite.
 **Verification:** `npm run test:schematic` passed (192 tests, 0 failures), and
 `git diff --check` passed.
+
+## Task 2.5 — Elevation parser grammar and finder refusal change
+
+The parser regressions are added to [`core-formats.test.mjs`](core-formats.test.mjs)
+and the existing ingress expectations remain in [`commands.test.mjs`](commands.test.mjs).
+They cover every enumerated English and Ukrainian phrase on build and addressed
+finder requests, uppercase matching, assignment aliases, inclusive numeric
+bounds, conflicts, malformed and missing values, token boundaries, and unchanged
+selector/coordinate/raise/unrelated-chat behavior.
+
+**Intentional expectation change:** the former parser-level terminal refusal for
+valid addressed finder requests is replaced by normalized `!findSchematicSite`
+requests. This is required by the active core-integration
+contract, which explicitly replaces the finder refusal and gives finder the
+same parser options as build; unsupported option/tier, grading, and destructive
+requests remain refusals. The finder handler and public registration remain a
+later integration task, so this parser change does not claim a live or mutating
+finder implementation.
+
+**Verification:** `npm run test:schematic` passed (247 tests, 0 failures), and
+`git diff --check` passed.

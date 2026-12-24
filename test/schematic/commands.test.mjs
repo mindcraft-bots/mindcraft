@@ -632,10 +632,17 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         ]) assert.equal(parse(`Andy, build pack1/hall ${coordinates}`).kind, 'error', coordinates);
     });
 
-    test('finder, option/tier, grading, and destructive requests are terminal refusals', () => {
+    test('addressed and bang finder requests normalize while unsupported policy requests remain terminal refusals', () => {
+        assert.deepEqual(parse('Andy, where can you build pack1/hall'), {
+            kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', name: 'hall' },
+        });
+        assert.deepEqual(parse('Andy, find a spot for pack1/hall'), {
+            kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', name: 'hall' },
+        });
+        assert.deepEqual(parse('!findSchematicSite pack1 hall'), {
+            kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', name: 'hall' },
+        });
         for (const message of [
-            'Andy, where can you build pack1/hall',
-            '!findSchematicSite pack1 hall',
             'Andy, build pack1/hall option 2',
             'Andy, build pack1/hall tier=raise',
             'Andy, build pack1/hall grading',
@@ -644,7 +651,7 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         ]) assert.equal(parse(message).kind, 'error', message);
     });
 
-    test('local addressed ingress dispatches only normalized core requests and rejects before world work', async (t) => {
+    test('local addressed build ingress dispatches normalized requests and rejects before world work', async (t) => {
         const previousAgents = serverProxy.agents;
         serverProxy.agents = [{ name: 'Alex', in_game: true }];
         t.after(() => { serverProxy.agents = previousAgents; });
@@ -662,13 +669,11 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         assert.deepEqual(dispatches[0][1].params, { pack: 'pack1', name: 'hall', orientation: 'east' });
 
         for (const message of [
-            'Andy, find a spot for pack1/hall',
             'Andy, build pack1/hall option=2',
             'Andy, build pack1/hall grading',
-            '!findSchematicSite pack1 hall',
         ]) assert.equal(await agent.handleMessage('player', message), false, message);
         assert.equal(dispatches.length, 1);
-        assert.equal(responses.length, 4);
+        assert.equal(responses.length, 2);
         assert.ok(responses.every(([, text]) => /Schematic request refused/.test(text)));
 
         assert.equal(await agent.handleMessage('player', 'Alex, build pack1/hall'), false);

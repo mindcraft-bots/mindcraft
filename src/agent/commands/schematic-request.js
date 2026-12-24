@@ -1,3 +1,5 @@
+import { resolveSchematicPlacementOptions } from '../library/schematic/placement-options.js';
+
 const ADDRESS = /^([^,\r\n]{1,64}),\s*(.*)$/s;
 const hasControl = (value) => Array.from(value).some((character) => {
     const code = character.codePointAt(0);
@@ -8,7 +10,7 @@ const FORBIDDEN = /\b(?:find\s*(?:schematic\s*site|a\s+(?:flat\s+)?spot|sites?)|
 const SEGMENT = /^[\p{L}\p{N}_.-]+$/u;
 const DIRECTIONS = new Set(['north', 'east', 'south', 'west']);
 const MODES = new Set(['delicate', 'raise', 'clearing']);
-const ALLOWED_ASSIGNMENTS = new Set(['mode', 'orientation', 'search', 'radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth', 'x', 'y', 'z']);
+const ALLOWED_ASSIGNMENTS = new Set(['mode', 'orientation', 'search', 'radius', 'threshold', 'strategy', 'step', 'selection', 'bisectDepth', 'elevation', 'lift', 'x', 'y', 'z']);
 
 const refused = (message) => ({ kind: 'error', message: `Schematic request refused: ${message}` });
 const segment = (value) => SEGMENT.test(value) && value !== '.' && value !== '..';
@@ -21,6 +23,20 @@ function parseNumber(value, label) {
     return Number.isFinite(number) ? { value: number } : { error: `${label} must be a finite number.` };
 }
 
+function setElevation(value, params, alias = 'elevation') {
+    let elevation;
+    try {
+        elevation = resolveSchematicPlacementOptions({ [alias]: value }, {}).elevation;
+    } catch (error) {
+        return refused(error.message);
+    }
+    if (params.elevation !== undefined && params.elevation !== elevation) {
+        return refused('conflicting elevation phrases or elevation/lift aliases were supplied.');
+    }
+    params.elevation = elevation;
+    return null;
+}
+
 function assign(token, params, seen) {
     const equals = token.indexOf('=');
     if (equals <= 0 || equals !== token.lastIndexOf('=')) return refused(`unsupported or trailing syntax '${token}'.`);
@@ -30,7 +46,9 @@ function assign(token, params, seen) {
     if (seen.has(key)) return refused(`option '${key}' was supplied more than once.`);
     seen.add(key);
     if (!value) return refused(`option '${key}' requires a value.`);
-    if (['x', 'y', 'z'].includes(key)) {
+    if (key === 'elevation' || key === 'lift') {
+        return setElevation(value, params, key);
+    } else if (['x', 'y', 'z'].includes(key)) {
         const parsed = parseNumber(value, `coordinate '${key}'`);
         if (parsed.error) return refused(parsed.error);
         params[key] = parsed.value;
@@ -106,7 +124,33 @@ function selectSchematic(tokens, bang) {
     return { pack, ...(name ? { name } : { prefix }), remaining: working };
 }
 
-function parseBuild(body, bang) {
+const ELEVATION_PREFIXES = Object.freeze([
+    ['at', 'height'], ['lift'], ['elevate'], ['elevation'], ['altitude'],
+    ['in', 'the', 'air'], ['на', 'висоті'], ['підніми', 'на'], ['підняти', 'на'],
+    ['висота'], ['у', 'повітрі', 'на'],
+]);
+
+function readElevationPhrase(tokens, index) {
+    const lower = tokens.map((token) => token.toLowerCase());
+    for (const prefix of ELEVATION_PREFIXES) {
+        if (!prefix.every((word, offset) => lower[index + offset] === word)) continue;
+        const numberIndex = index + prefix.length;
+        if (tokens[numberIndex] === undefined) return { matched: true, error: 'elevation phrase requires a number.' };
+        return { matched: true, value: tokens[numberIndex], consumed: prefix.length + 1 };
+    }
+
+    if (lower[index] === 'на' && lower[index + 2] === 'блоків' && lower[index + 3] === 'вгору') {
+        if (tokens[index + 1] === undefined) return { matched: true, error: 'elevation phrase requires a number.' };
+        return { matched: true, value: tokens[index + 1], consumed: 4 };
+    }
+    if (lower[index + 1] === 'blocks' &&
+        (lower[index + 2] === 'high' || (lower[index + 2] === 'above' && lower[index + 3] === 'ground'))) {
+        return { matched: true, value: tokens[index], consumed: lower[index + 2] === 'high' ? 3 : 4 };
+    }
+    return null;
+}
+
+function parseBuild(body, bang, commandName = '!buildSchematic') {
     if (FORBIDDEN.test(body)) return refused('finder, option/tier, grading, and destructive requests are not supported.');
     if (Array.from(body).some((character) => FORBIDDEN_PUNCTUATION.has(character)) || hasControl(body)) {
         return refused('quotes, control characters, programming punctuation, and command fragments are not supported.');
@@ -121,7 +165,13 @@ function parseBuild(body, bang) {
     for (let index = 0; index < tokens.length; index++) {
         const token = tokens[index];
         const lower = token.toLowerCase();
-        if (lower === 'at') {
+        const elevationPhrase = readElevationPhrase(tokens, index);
+        if (elevationPhrase) {
+            if (elevationPhrase.error) return refused(elevationPhrase.error);
+            const failure = setElevation(elevationPhrase.value, params);
+            if (failure) return failure;
+            index += elevationPhrase.consumed - 1;
+        } else if (lower === 'at') {
             const coords = tokens.slice(index + 1, index + 4);
             const labeled = coords.every((part, offset) => part.startsWith(`${['x', 'y', 'z'][offset]}=`));
             const positional = coords.every((part) => !part.includes('='));
@@ -156,7 +206,21 @@ function parseBuild(body, bang) {
     }
     const coordinateCount = ['x', 'y', 'z'].filter((key) => seen.has(key)).length;
     if (coordinateCount !== 0 && coordinateCount !== 3) return refused('coordinates x, y, and z must be supplied together.');
-    return { kind: 'request', commandName: '!buildSchematic', params };
+    return { kind: 'request', commandName, params };
+}
+
+function parseAddressedFinder(body) {
+    const prefixes = [
+        /^where\s+can\s+you\s+build\s+/i,
+        /^find\s+(?:a\s+)?(?:flat\s+)?spot\s+for\s+/i,
+        /^find\s+for\s+/i,
+        /^find\s+/i,
+        /^check\s+(?:site\s+)?(?:for\s+)?/i,
+    ];
+    for (const prefix of prefixes) {
+        if (prefix.test(body)) return parseBuild(body.replace(prefix, ''), false, '!findSchematicSite');
+    }
+    return refused('finder request requires an exact schematic selector.');
 }
 
 function parseContinue(body, bang) {
@@ -167,15 +231,15 @@ function parseContinue(body, bang) {
     return { kind: 'request', commandName: '!continueSchematic', params: {} };
 }
 
-/** Parse only addressed player requests and the four core schematic command forms. */
+/** Parse only addressed player requests and the core schematic command forms. */
 export function parseSchematicRequest(message, { botName = '', knownBotNames = [] } = {}) {
     if (typeof message !== 'string' || !message.length) return { kind: 'no-match' };
     const trimmed = message.trim();
     const bang = /^!(buildSchematic|continueSchematic|findSchematicSite)\b/i.exec(trimmed);
     if (bang) {
-        if (/^!findSchematicSite\b/i.test(trimmed)) return refused('!findSchematicSite is not available in the core runtime.');
         if (bang[1].toLowerCase() === 'continueschematic') return parseContinue(trimmed.slice(bang[0].length), true);
-        return parseBuild(trimmed.slice(bang[0].length), true);
+        return parseBuild(trimmed.slice(bang[0].length), true,
+            bang[1].toLowerCase() === 'findschematicsite' ? '!findSchematicSite' : '!buildSchematic');
     }
     const address = ADDRESS.exec(message);
     if (!address) return { kind: 'no-match' };
@@ -187,7 +251,7 @@ export function parseSchematicRequest(message, { botName = '', knownBotNames = [
     const knownNames = new Set([botName, ...knownBotNames].filter((name) => typeof name === 'string').map((name) => name.toLowerCase()));
     if (!knownNames.has(addressedName.toLowerCase())) return { kind: 'no-match' };
     if (addressedName.toLowerCase() !== String(botName).toLowerCase()) return { kind: 'other-bot' };
-    if (/^(?:find|check|where\s+can\s+you\s+build)\b/i.test(body)) return refused('finder requests are not supported by the core runtime.');
+    if (/^(?:find|check|where\s+can\s+you\s+build)\b/i.test(body)) return parseAddressedFinder(body);
     if (hasControl(body)) return refused('control characters are not supported.');
     if (/^(?:continue|resume|finish)\b/i.test(body)) return parseContinue(body, false);
     if (/^build\b/i.test(body)) body = body.replace(/^build\s*/i, '');
