@@ -44,6 +44,9 @@ function closerRejection(candidate, incumbent) {
         (candidate.candidateDistanceSquared === incumbent.candidateDistanceSquared && candidate.candidateRank < incumbent.candidateRank);
 }
 
+export const rankSchematicRejection = rankedRejection;
+export const isCloserSchematicRejection = closerRejection;
+
 function searchStopEvidence(best, requestedOrigin, evaluatedCandidates, truncationReason) {
     const base = best ?? createSchematicRejectionEvidence({ requestedOrigin, reason: 'unavailable',
         clearing: 'unproven', destructive: 'unavailable' });
