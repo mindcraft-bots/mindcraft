@@ -1353,7 +1353,7 @@ async function continueSchematic(agent) {
         return message;
     } finally {
         stopWatchingTemporaryBlocks?.();
-        operationOwnedTemporary.clear();
+        operationOwnedTemporary?.clear();
     }
 }
 

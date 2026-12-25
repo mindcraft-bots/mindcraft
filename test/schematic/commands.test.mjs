@@ -904,6 +904,27 @@ test('unsupported direct build policy is rejected before catalog or block access
     assert.equal(reads, 0);
 });
 
+test('continuation preserves early refusal for absent, self, and other-bot requesters', async (t) => {
+    const f = await productionBuildFixture(t);
+    f.bot.output = '';
+    const originalAgents = serverProxy.agents;
+    t.after(() => { serverProxy.agents = originalAgents; });
+
+    const continuation = buildCommand('!continueSchematic', {});
+    const requesters = [
+        { category: 'absent', source: undefined, agents: [] },
+        { category: 'self', source: f.agent.name, agents: [] },
+        { category: 'other-bot', source: 'OtherBot', agents: [{ name: 'OtherBot' }] },
+    ];
+    for (const { category, source, agents } of requesters) {
+        f.agent._schematicCommandSource = source;
+        serverProxy.agents = agents;
+        const result = await executeCommand(f.agent, continuation);
+        assert.match(result, /Schematic continuation failed: Schematic continuation requires an explicit player-issued request\./,
+            `${category} requester should receive the normal continuation refusal`);
+    }
+});
+
 test('named build command hands resolved placement metadata to the executor exactly once', async (t) => {
     const previousDirectory = process.env.SCHEMATICS_DIR;
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-command-build-'));
