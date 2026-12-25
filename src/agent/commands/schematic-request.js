@@ -32,7 +32,6 @@ const POLICY_PHRASES = Object.freeze([
     { phrase: ['delicate'], value: 'delicate' },
     { phrase: ['clearing'], value: 'clearing' },
     { phrase: ['raise'], value: 'raise' },
-    { phrase: ['lift'], value: 'raise' },
     { phrase: ['grading'], value: 'grading' },
     { phrase: ['destructive'], value: 'destructive' },
 ]);
