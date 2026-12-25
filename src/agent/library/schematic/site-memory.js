@@ -1,5 +1,7 @@
 const PUBLIC_RECORD_KEYS = Object.freeze(['pack', 'name', 'release', 'format', 'orientation', 'createdAt', 'worldKey', 'candidates']);
-const CANDIDATE_KEYS = Object.freeze(['index', 'origin', 'recommendedMode', 'summary', 'stats']);
+const GRADING_KEYS = Object.freeze(['gradingMaxCut', 'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits']);
+const CANDIDATE_KEYS = Object.freeze(['index', 'origin', 'baseOrigin', 'effectiveOrigin', 'elevation',
+    'recommendedMode', ...GRADING_KEYS, 'gradingOptions', 'summary', 'stats']);
 const AXES = Object.freeze(['x', 'y', 'z']);
 const ORIENTATIONS = new Set(['north', 'east', 'south', 'west']);
 const MODES = new Set(['delicate', 'clearing', 'raise', 'grading', 'destructive']);
@@ -84,7 +86,15 @@ function sameIdentity(expected, actual) {
     return true;
 }
 
-function normalizeCandidate(candidate, index) {
+function normalizeOrigin(value, label) {
+    if (!isPlainObject(value) || Reflect.ownKeys(value).length !== AXES.length ||
+        AXES.some((axis) => !Number.isSafeInteger(value[axis]))) {
+        throw new TypeError(`${label} must contain integer x, y, and z coordinates`);
+    }
+    return Object.freeze({ x: value.x, y: value.y, z: value.z });
+}
+
+function normalizeCandidate(candidate, index, placementContext) {
     if (!isPlainObject(candidate)) throw new TypeError('each site candidate must be a plain object');
     const candidateKeys = Reflect.ownKeys(candidate);
     if (candidateKeys.some((key) => typeof key !== 'string' ||
@@ -95,21 +105,79 @@ function normalizeCandidate(candidate, index) {
     if (!Number.isSafeInteger(actualIndex) || actualIndex !== index) {
         throw new TypeError('site candidate indices must be contiguous and one-based');
     }
-    if (!isPlainObject(candidate.origin) || Reflect.ownKeys(candidate.origin).length !== AXES.length ||
-        AXES.some((axis) => !Number.isSafeInteger(candidate.origin[axis]))) {
-        throw new TypeError('site candidate origin must contain integer x, y, and z coordinates');
-    }
     if (!MODES.has(candidate.recommendedMode)) throw new TypeError('site candidate mode is invalid');
     const summary = boundedString(candidate.summary, 'candidate summary', 512);
     if (!isPlainObject(candidate.stats)) throw new TypeError('site candidate stats must be a plain object');
-    const origin = Object.freeze({ x: candidate.origin.x, y: candidate.origin.y, z: candidate.origin.z });
-    const publicCandidate = Object.freeze({ index, origin, recommendedMode: candidate.recommendedMode,
-        summary, stats: cloneData(candidate.stats) });
     const evaluation = candidate.evaluation;
-    const evaluatedOrigin = candidate.snapshot?.plan?.origin ?? evaluation?.site?.plan?.origin;
-    if (evaluatedOrigin && AXES.some((axis) => evaluatedOrigin[axis] !== origin[axis])) {
+    const plan = candidate.snapshot?.plan ?? evaluation?.site?.plan;
+    const suppliedOrigin = candidate.effectiveOrigin ?? candidate.origin ?? plan?.origin;
+    const effectiveOrigin = normalizeOrigin(suppliedOrigin, 'site candidate effective origin');
+    const origin = candidate.origin === undefined || candidate.origin === suppliedOrigin
+        ? effectiveOrigin : normalizeOrigin(candidate.origin, 'site candidate origin');
+    if (AXES.some((axis) => origin[axis] !== effectiveOrigin[axis])) {
+        throw new TypeError('remembered candidate origin must match its effective origin');
+    }
+    const suppliedBaseOrigin = candidate.baseOrigin ?? plan?.baseOrigin;
+    const baseOrigin = suppliedBaseOrigin === undefined
+        ? null : normalizeOrigin(suppliedBaseOrigin, 'site candidate base origin');
+    if (candidate.baseOrigin !== undefined && plan?.baseOrigin !== undefined) {
+        const evaluatedBaseOrigin = normalizeOrigin(plan.baseOrigin, 'evaluated candidate base origin');
+        if (AXES.some((axis) => baseOrigin[axis] !== evaluatedBaseOrigin[axis])) {
+            throw new TypeError('remembered candidate base origin must match the evaluated base origin');
+        }
+    }
+    const contextElevation = placementContext?.elevation;
+    const explicitElevation = candidate.elevation;
+    const planElevation = baseOrigin ? effectiveOrigin.y - baseOrigin.y : undefined;
+    let elevation = explicitElevation ?? planElevation ?? contextElevation ?? 0;
+    if (!Number.isSafeInteger(elevation) || elevation < 0 || elevation > 128) {
+        throw new TypeError('site candidate elevation must be an integer from 0 to 128');
+    }
+    if (contextElevation !== undefined && (!Number.isSafeInteger(contextElevation) || contextElevation < 0 || contextElevation > 128)) {
+        throw new TypeError('trusted placement elevation must be an integer from 0 to 128');
+    }
+    if (explicitElevation !== undefined && contextElevation !== undefined && explicitElevation !== contextElevation) {
+        throw new TypeError('site candidate elevation conflicts with trusted placement context');
+    }
+    const normalizedBaseOrigin = baseOrigin ?? normalizeOrigin({ ...effectiveOrigin,
+        y: effectiveOrigin.y - elevation }, 'site candidate base origin');
+    if (normalizedBaseOrigin.x !== effectiveOrigin.x || normalizedBaseOrigin.z !== effectiveOrigin.z ||
+        normalizedBaseOrigin.y + elevation !== effectiveOrigin.y || !Number.isSafeInteger(normalizedBaseOrigin.y)) {
+        throw new TypeError('site candidate base and effective origins conflict with elevation');
+    }
+    if (baseOrigin && planElevation !== elevation) {
+        throw new TypeError('site candidate base and effective origins conflict with elevation');
+    }
+    if (contextElevation !== undefined && elevation !== contextElevation) {
+        throw new TypeError('site candidate placement conflicts with trusted elevation context');
+    }
+    if (plan?.origin && AXES.some((axis) => plan.origin[axis] !== effectiveOrigin[axis])) {
         throw new TypeError('remembered candidate origin must preserve the evaluated grid minimum');
     }
+    const grading = candidate.gradingOptions;
+    if (grading !== undefined && (!isPlainObject(grading) || Reflect.ownKeys(grading).some((key) => !GRADING_KEYS.includes(key)))) {
+        throw new TypeError('site candidate grading options are invalid');
+    }
+    const gradingOptions = {};
+    for (const key of GRADING_KEYS) {
+        const value = candidate[key] ?? grading?.[key];
+        if (value === undefined) continue;
+        const minimum = key === 'gradingMaxCut' || key === 'gradingMaxFill' ? 0 : 1;
+        if (!Number.isSafeInteger(value) || value < minimum) throw new TypeError(`site candidate ${key} is invalid`);
+        gradingOptions[key] = value;
+    }
+    if (grading && GRADING_KEYS.some((key) => candidate[key] !== undefined && grading[key] !== undefined && candidate[key] !== grading[key])) {
+        throw new TypeError('site candidate grading options conflict');
+    }
+    const carriesPlacementContract = placementContext !== undefined || candidate.baseOrigin !== undefined ||
+        candidate.effectiveOrigin !== undefined || candidate.elevation !== undefined || plan?.baseOrigin !== undefined ||
+        Object.keys(gradingOptions).length > 0;
+    const publicCandidate = { index, origin, recommendedMode: candidate.recommendedMode,
+        ...gradingOptions, summary, stats: cloneData(candidate.stats) };
+    for (const [key, value] of Object.entries({ baseOrigin: normalizedBaseOrigin, effectiveOrigin, elevation })) {
+        Object.defineProperty(publicCandidate, key, { value, enumerable: carriesPlacementContract });
+    }
+    Object.freeze(publicCandidate);
     const snapshot = candidate.snapshot ?? (evaluation?.site ? {
         ...(evaluation.site.plan !== undefined ? { plan: evaluation.site.plan } : {}),
         ...(evaluation.site.snapshots !== undefined ? { snapshots: evaluation.site.snapshots } : {}),
@@ -218,18 +286,22 @@ export function createSchematicSiteMemory({ now = Date.now } = {}) {
         },
 
         /** Publish a validated list atomically after every candidate passes validation. */
-        publishDiscovery(attempt, result, { createdAt = now() } = {}) {
+        publishDiscovery(attempt, result, { createdAt = now(), placementContext } = {}) {
             if (!pending || attempt !== pending.attempt) return false;
             if (!isPlainObject(result) || !Array.isArray(result.candidates) || result.candidates.length > 5 ||
                 result.cancelled === true || result.invalidated === true) {
                 pending = null;
                 return false;
             }
+            if (placementContext !== undefined && (!isPlainObject(placementContext) ||
+                Reflect.ownKeys(placementContext).some((key) => key !== 'elevation'))) {
+                throw new TypeError('trusted placement context is invalid');
+            }
             if (typeof createdAt !== 'string' && !(typeof createdAt === 'number' && Number.isFinite(createdAt))) {
                 throw new TypeError('createdAt must be an informative string or finite timestamp');
             }
             // Completed candidates from budget-truncated scans may publish; cancelled scans may not.
-            const candidates = result.candidates.map((candidate, index) => normalizeCandidate(candidate, index + 1));
+            const candidates = result.candidates.map((candidate, index) => normalizeCandidate(candidate, index + 1, placementContext));
             if (!pending || attempt !== pending.attempt) return false;
             const identity = pending.identity;
             const publicRecord = Object.freeze({ pack: identity.pack, name: identity.name, release: identity.release,
