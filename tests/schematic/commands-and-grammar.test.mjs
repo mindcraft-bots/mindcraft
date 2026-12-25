@@ -364,6 +364,43 @@ test('finder without elevation returns a read-only selectable site', async (t) =
     await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
 });
 
+test('finder exposes actionable complete rejection coordinates without discovery side effects', async (t) => {
+    const f = await productionBuildFixture(t, new Map(), { inventoryItems: [] });
+    const result = await executeCommand(f.agent, buildCommand('!findSchematicSite', {
+        pack: 'pack', name: 'house', elevation: 2, maxTier: 'delicate', radius: 0,
+        x: 0, y: 64, z: 0,
+    }));
+    assert.match(result, /Closest complete rejection \(delicate\) at 0, 66, 0 \(base 0, 64, 0; elevation 2\)/);
+    assert.match(result, /solid ground anchor/);
+    assert.match(result, /Choose a location with a safe solid ground anchor, or adjust location\/elevation/);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+    assert.deepEqual([...f.world], []);
+    assert.ok(f.observations().blockReads > 0);
+    await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
+});
+
+test('finder reports a read-budget stop without claiming incomplete evidence or changing successful output', async (t) => {
+    const f = await productionBuildFixture(t);
+    const result = await executeCommand(f.agent, buildCommand('!findSchematicSite', {
+        pack: 'pack', name: 'house', maxTier: 'grading', gradingMaxReads: 1,
+        radius: 0, x: 0, y: 64, z: 0,
+    }));
+    assert.match(result, /No complete rejection diagnostic is available before the read_budget limit/);
+    assert.match(result, /Discovery stopped at its read_budget limit/);
+    assert.doesNotMatch(result, /Closest complete rejection/);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+    assert.deepEqual([...f.world], []);
+    await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
+
+    const successful = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]));
+    const preview = await executeCommand(successful.agent, buildCommand('!findSchematicSite', {
+        pack: 'pack', name: 'house', radius: 0, x: 0, y: 64, z: 0,
+    }));
+    assert.deepEqual(preview.split('\n').filter((line) => line.includes('Option ')), [
+        '- Option 1: 0, 64, 0; delicate; No preparation edits',
+    ]);
+});
+
 test('remembered elevated finder option builds at its exact effective placement once', async (t) => {
     const world = new Map([['0,63,0', 'stone']]);
     const f = await productionBuildFixture(t, world, { inventoryItems: [{ type: 1, count: 4 }], allowTemporaryRemoval: true });

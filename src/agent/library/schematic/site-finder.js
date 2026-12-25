@@ -1,7 +1,8 @@
 import { generateCandidateOrigins } from './candidate-generator.js';
 import { resolveSchematicPlacementOptions } from './placement-options.js';
-import { createSchematicScanContext } from './planner.js';
+import { createSchematicScanContext, isCloserSchematicRejection, rankSchematicRejection } from './planner.js';
 import { evaluateSchematicSite } from './site-evaluators.js';
+import { createSchematicRejectionEvidence } from './site-validation.js';
 
 const MAX_TIER_BY_MODE = Object.freeze({
     delicate: 1,
@@ -85,6 +86,8 @@ export async function findSchematicSites(bot, schematic, options = {}) {
     const acceptedOrigins = new Set();
     let truncation = null;
     let stoppedAtTier = null;
+    let closestRejection = null;
+    let rejectionRank = 0;
 
     const hasSpacing = (origin) => candidates.every(({ origin: other }) =>
         Math.hypot(origin.x - other.x, origin.z - other.z) >= resolved.minSpacing);
@@ -93,6 +96,7 @@ export async function findSchematicSites(bot, schematic, options = {}) {
         scanContext.check();
         const key = pointKey(origin);
         if (acceptedOrigins.has(key) || !hasSpacing(origin)) return false;
+        const candidateRank = rejectionRank++;
         try {
             const evaluation = await evaluateSchematicSite(bot, translateSchematic(schematic, origin), {
                 ...resolved,
@@ -136,13 +140,23 @@ export async function findSchematicSites(bot, schematic, options = {}) {
         } catch (error) {
             if (error?.code === 'SCHEMATIC_CLEAR_CANCELLED') throw error;
             if (isBudgetError(error)) {
+                retainRejection(error.evidence, error.message, mode, origin, candidateRank,
+                    Number.isSafeInteger(error.evidence?.evaluatedCandidates) && error.evidence.evaluatedCandidates > 0);
                 truncation = Object.freeze({ code: error.code,
                     reason: /time budget|timed out/i.test(error.message) ? 'deadline' : 'read_budget',
                     message: error.message, reads: scanContext.stats.reads,
                     elapsedMs: scanContext.stats.elapsedMs });
                 return false;
             }
-            if (error?.code === 'SCHEMATIC_SITE_UNSAFE' || error?.code === 'SCHEMATIC_NO_SITE') return false;
+            if (error?.code === 'SCHEMATIC_SITE_UNSAFE' || error?.code === 'SCHEMATIC_NO_SITE') {
+                const evidence = error.evidence ?? (error.code === 'SCHEMATIC_SITE_UNSAFE'
+                    ? createSchematicRejectionEvidence({
+                        placementOrigin: { x: origin.x, y: origin.y + resolved.elevation, z: origin.z },
+                        reason: 'policy_rejection',
+                    }) : null);
+                retainRejection(evidence, error.message, mode, origin, candidateRank, true);
+                return false;
+            }
             throw error;
         }
     };
@@ -217,8 +231,25 @@ export async function findSchematicSites(bot, schematic, options = {}) {
         const status = candidates.length === 0 ? 'no_safe_sites' :
             candidates.length < requestedCount ? 'fewer_than_requested' : 'found';
         return Object.freeze({ status, requested: requestedCount, maxTier: resolved.maxTier,
-            candidates: Object.freeze([...candidates]), truncation, complete, stoppedAtTier,
+            candidates: Object.freeze([...candidates]), closestRejection, truncation, complete, stoppedAtTier,
             stats: scanContext.stats });
+    }
+
+    function retainRejection(evidence, message, mode, origin, rank, completeEvaluation) {
+        if (!completeEvaluation || !evidence || evidence.reason === 'unavailable') return;
+        const evaluatedOrigin = evidence.placementOrigin ?? { x: origin.x, y: origin.y + resolved.elevation, z: origin.z };
+        if (!evaluatedOrigin || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(evaluatedOrigin[axis]))) return;
+        const ranked = rankSchematicRejection(schematic.origin, evaluatedOrigin, {
+            ...evidence,
+            ...(typeof message === 'string' ? { diagnostic: evidence.diagnostic ?? message.slice(0, 512) } : {}),
+        }, rank);
+        const rejection = Object.freeze({ ...ranked,
+            mode,
+            effectiveOrigin: Object.freeze({ ...evaluatedOrigin }),
+            baseOrigin: Object.freeze({ x: evaluatedOrigin.x, y: evaluatedOrigin.y - resolved.elevation, z: evaluatedOrigin.z }),
+            elevation: resolved.elevation,
+        });
+        if (isCloserSchematicRejection(rejection, closestRejection)) closestRejection = rejection;
     }
 }
 
