@@ -1321,7 +1321,26 @@ async function findSchematicSite(agent, { pack, name, prefix, format, orientatio
         schematicSiteContexts.set(agent, { identity, pack: base.pack, name: base.name, release: base.entry.version,
             format: base.entry.format, orientation: base.orientation, elevation: effectiveElevation });
         const lines = [`Schematic sites for ${base.pack}/${base.name}@${base.entry.version} (${base.orientation}):`];
-        if (!published.candidates.length) lines.push('- No complete safe site was found.');
+        if (!published.candidates.length) {
+            lines.push('- No complete safe site was found.');
+            if (result.closestRejection) {
+                const rejection = result.closestRejection;
+                const effective = rejection.effectiveOrigin;
+                const baseOrigin = rejection.baseOrigin;
+                const location = `${effective.x}, ${effective.y}, ${effective.z} (base ${baseOrigin.x}, ${baseOrigin.y}, ${baseOrigin.z}; elevation ${rejection.elevation})`;
+                const reason = rejection.diagnostic ?? `rejected for ${rejection.reason.replaceAll('_', ' ')}`;
+                let guidance = 'Try a different location or adjust elevation.';
+                if (rejection.reason === 'missing_support' || /solid ground anchor/i.test(rejection.diagnostic ?? '')) guidance = 'Choose a location with a safe solid ground anchor, or adjust location/elevation.';
+                else if (rejection.reason === 'obstruction') guidance = 'Choose another location or request an appropriate preparation policy; destructive work still requires separate consent.';
+                else if (rejection.reason === 'bounds') guidance = 'Choose a location within the verified dimension height or reduce elevation.';
+                lines.push(`- Closest complete rejection (${rejection.mode}) at ${location}: ${reason}`);
+                lines.push(`  ${guidance}`);
+                if (result.truncation) lines.push('  This is the closest complete rejection evaluated so far, not a global closest result because discovery was incomplete.');
+            } else {
+                const limit = result.truncation ? ` before the ${result.truncation.reason} limit` : '';
+                lines.push(`- No complete rejection diagnostic is available${limit}.`);
+            }
+        }
         for (const candidate of published.candidates) {
             lines.push(`- Option ${candidate.index}: ${candidate.origin.x}, ${candidate.origin.y}, ${candidate.origin.z}; ${candidate.recommendedMode}; ${candidate.summary}`);
             if (candidate.recommendedMode === 'destructive') lines.push('  Demolition requires separate explicit confirmation; this result grants no consent.');
