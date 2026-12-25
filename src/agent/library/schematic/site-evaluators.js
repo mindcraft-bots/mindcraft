@@ -1,7 +1,7 @@
 import { createSchematicScanContext, planClearingSchematicSite, planRaiseSchematicSite, planSchematicSite } from './planner.js';
 import { raisePlannerLimits } from './raise-planner.js';
 import { assertSchematicHasOccupiedCells, planDelicateSchematicSite,
-    applySchematicElevation, resolveSchematicCapabilities, validateDelicatePlacementSupport } from './site-validation.js';
+    applySchematicElevation, resolveSchematicCapabilities } from './site-validation.js';
 
 const EVALUATORS = Object.freeze(['delicate', 'clearing', 'raise']);
 const evaluatorError = (code, message) => Object.assign(new Error(message), { code });
@@ -40,15 +40,6 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
         switch (policy) {
         case 'delicate':
             candidate = await planDelicateSchematicSite(bot, candidateSchematic, fixed);
-            await validateDelicatePlacementSupport(bot, candidate, candidate.site.snapshots, {
-                Vec3Class: options.Vec3Class,
-                isInterrupted: options.isInterrupted,
-                ...(options.now ? { now: options.now } : {}),
-                ...(options.yieldControl ? { yieldControl: options.yieldControl } : {}),
-                maxWorldReads: sharedContext.maxWorldReads ?? 250_000,
-                maxDurationMs: sharedContext.maxDurationMs ?? 2_000,
-                scanContext: sharedContext,
-            });
             return candidate;
         case 'clearing':
             return planClearingSchematicSite(bot, candidateSchematic, fixed);
@@ -73,15 +64,6 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
         switch (policy) {
         case 'delicate':
             result = await planDelicateSchematicSite(bot, schematic, evaluation);
-            await validateDelicatePlacementSupport(bot, result, result.site.snapshots, {
-                Vec3Class: options.Vec3Class,
-                isInterrupted: options.isInterrupted,
-                ...(options.now ? { now: options.now } : {}),
-                ...(options.yieldControl ? { yieldControl: options.yieldControl } : {}),
-                maxWorldReads: scanContext.maxWorldReads ?? 250_000,
-                maxDurationMs: scanContext.maxDurationMs ?? 2_000,
-                scanContext,
-            });
             break;
         case 'clearing':
             result = await planClearingSchematicSite(bot,

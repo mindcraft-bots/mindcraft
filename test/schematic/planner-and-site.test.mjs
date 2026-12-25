@@ -557,6 +557,41 @@ test('nearest rejection ranks the evaluated placement coordinate instead of the 
     });
 });
 
+test('resource shortages keep nearest geometric rejection priority and do not stop later buildable search', async (t) => {
+    const resourceEvidence = createSchematicRejectionEvidence({ baseOrigin: { x: -1, y: 64, z: 0 },
+        placementOrigin: { x: -1, y: 66, z: 0 }, elevation: 2, reason: 'insufficient_resources',
+        resourceShortfall: { required: 2, available: 0, missing: 2,
+            diagnostic: 'Elevated survival pillar requires 2 eligible disposable blocks after schematic reservations; 0 are available.' } });
+
+    await t.test('nearer geometry rejection remains selected over a farther resource rejection', async () => {
+        const f = fixture();
+        await assert.rejects(runPolicySearch(f, { radius: 1, strategy: 'all' }, (schematic) => {
+            const { x, y, z } = schematic.origin;
+            if (x === 0 && y === 64 && z === 0) return { complete: false, evidence: { placementOrigin: schematic.origin,
+                reason: 'missing_support', observationPosition: { x: 0, y: 63, z: 0 }, missingSupportCount: 1 } };
+            if (x === -1 && y === 64 && z === 0) return { complete: false, evidence: resourceEvidence };
+            return { complete: false };
+        }), (error) => {
+            assert.equal(error.evidence.reason, 'missing_support');
+            assert.deepEqual(error.evidence.placementOrigin, { x: 0, y: 64, z: 0 });
+            return true;
+        });
+    });
+
+    await t.test('a resource-rejected candidate does not prevent a later buildable candidate', async () => {
+        const f = fixture();
+        const result = await runPolicySearch(f, { radius: 1, strategy: 'all' }, (schematic) => {
+            if (schematic.origin.x === 0 && schematic.origin.y === 64 && schematic.origin.z === 0) {
+                return { complete: false, evidence: resourceEvidence };
+            }
+            return completePlan();
+        });
+        assert.equal(result.complete, true);
+        assert.equal(result.search.candidatesVisited, 2);
+        assert.deepEqual([result.dx, result.dz], [-1, 0]);
+    });
+});
+
 test('resource rejection evidence normalizes bounded candidate context and freezes nested counts', () => {
     const evidence = createSchematicRejectionEvidence({ requestedOrigin: { x: 0, y: 64, z: 0 },
         baseOrigin: { x: 4, y: 61, z: -2 }, placementOrigin: { x: 4, y: 67, z: -2 }, elevation: 6,
@@ -930,8 +965,7 @@ test('delicate support evidence counts every completed unsupported placement', a
     };
     f.schematic = { ...f.schematic, cells: f.schematic.cells.map((cell) => ({ ...cell,
         name: 'torch', stateId: definitions.torch.stateId })) };
-    const candidate = await planDelicateSchematicSite(f.bot, f.schematic, options());
-    await assert.rejects(validateDelicatePlacementSupport(f.bot, candidate, candidate.site.snapshots, options()), (error) => {
+    await assert.rejects(planDelicateSchematicSite(f.bot, f.schematic, options()), (error) => {
         assert.equal(error.code, 'SCHEMATIC_SITE_UNSAFE');
         assert.equal(error.evidence.reason, 'missing_support');
         assert.equal(error.evidence.missingSupportCount, 2);
@@ -1004,8 +1038,7 @@ test('grounded support accepts one sparse side anchor and returns stable multi-s
 test('grounded support rejects disconnected, diagonal-only, and liquid anchors with actionable locations', async (t) => {
     const disconnected = supportFixture({ x: 3, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }],
         new Map([['-1,64,0', block('stone')]]));
-    const candidate = await planDelicateSchematicSite(disconnected.bot, disconnected.schematic, options());
-    await assert.rejects(validateDelicatePlacementSupport(disconnected.bot, candidate, candidate.site.snapshots, options()),
+    await assert.rejects(planDelicateSchematicSite(disconnected.bot, disconnected.schematic, options()),
         (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /2,64,0/.test(error.message) &&
             /Add a solid anchor or choose another site/.test(error.message));
 
@@ -1016,8 +1049,7 @@ test('grounded support rejects disconnected, diagonal-only, and liquid anchors w
         await t.test(`${label} contact does not anchor`, async () => {
             const f = supportFixture({ x: 1, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }],
                 new Map([[position, block(name)]]));
-            const plan = await planDelicateSchematicSite(f.bot, f.schematic, options());
-            await assert.rejects(validateDelicatePlacementSupport(f.bot, plan, plan.site.snapshots, options()),
+            await assert.rejects(planDelicateSchematicSite(f.bot, f.schematic, options()),
                 (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /0,64,0/.test(error.message) &&
                     /Add a solid anchor or choose another site/.test(error.message));
         });
@@ -1099,7 +1131,7 @@ function elevationPillarFixture({ inventory = [], shaft = new Map(), ground = tr
 
 test('grounded elevation plans an exact anchored pillar with disjoint deterministic resource reservations', async () => {
     const f = elevationPillarFixture({ inventory: ['stone', 'stone', 'cobblestone', 'dirt', 'oak_planks'] });
-    const candidate = await planDelicateSchematicSite(f.bot, f.schematic, options({ elevation: 2 }));
+    const candidate = await evaluateSchematicSite(f.bot, f.schematic, options({ policy: 'delicate', elevation: 2 }));
     assert.deepEqual(candidate.site.pillar.contact, { x: 0, y: 66, z: 0 });
     assert.deepEqual(candidate.site.pillar.anchor, { x: 0, y: 65, z: 0 });
     assert.deepEqual(candidate.site.pillar.top, { x: 0, y: 67, z: 0 });
@@ -1126,13 +1158,127 @@ test('flight elevation plans no temporary blocks and does not inspect a ground s
 
 test('pillar resources exclude liquids, gravity, special blocks, reserved schematic materials, and protected inventory', async () => {
     const unavailable = elevationPillarFixture({ inventory: ['stone', 'sand', 'gravel', 'water', 'chest', 'torch', 'oak_door', 'falling_stone'] });
-    await assert.rejects(planDelicateSchematicSite(unavailable.bot, unavailable.schematic, options({ elevation: 2 })),
-        (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /requires 2 eligible disposable blocks after schematic reservations; 0 are available/.test(error.message));
+    await assert.rejects(evaluateSchematicSite(unavailable.bot, unavailable.schematic,
+        options({ policy: 'delicate', elevation: 2 })), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_UNSAFE');
+        assert.equal(error.evidence.reason, 'insufficient_resources');
+        assert.deepEqual(error.evidence.resourceShortfall, { required: 2, available: 0, missing: 2,
+            diagnostic: error.message });
+        return /requires 2 eligible disposable blocks after schematic reservations; 0 are available/.test(error.message);
+    });
 
     const protectedBlock = elevationPillarFixture({ inventory: ['cobblestone', 'dirt', 'stone', 'stone'] });
     protectedBlock.bot.reserved_blocks = new Map([['cobblestone', Date.now() + 60_000]]);
-    const candidate = await planDelicateSchematicSite(protectedBlock.bot, protectedBlock.schematic, options({ elevation: 2 }));
+    const candidate = await evaluateSchematicSite(protectedBlock.bot, protectedBlock.schematic,
+        options({ policy: 'delicate', elevation: 2 }));
     assert.deepEqual(candidate.site.pillar.allocations, [{ itemName: 'dirt', count: 1 }, { itemName: 'stone', count: 1 }]);
+});
+
+test('resource shortage evidence is emitted only after full geometry and support validation', async (t) => {
+    const noAnchor = elevationPillarFixture({ inventory: [], ground: false });
+    await t.test('missing anchor takes precedence over zero inventory', async () => {
+        await assert.rejects(evaluateSchematicSite(noAnchor.bot, noAnchor.schematic,
+            options({ policy: 'delicate', elevation: 2 })), (error) => {
+            assert.match(error.message, /solid ground anchor/);
+            assert.notEqual(error.evidence?.reason, 'insufficient_resources');
+            return true;
+        });
+    });
+
+    const blockedShaft = elevationPillarFixture({ inventory: [], shaft: new Map([['0,67,0', block('chest')]]) });
+    await t.test('blocked shaft takes precedence over zero inventory', async () => {
+        await assert.rejects(evaluateSchematicSite(blockedShaft.bot, blockedShaft.schematic,
+            options({ policy: 'delicate', elevation: 2 })), (error) => {
+            assert.match(error.message, /shaft is blocked at 0,67,0/);
+            assert.notEqual(error.evidence?.reason, 'insufficient_resources');
+            return true;
+        });
+    });
+
+    const obstructed = elevationPillarFixture({ inventory: [], shaft: new Map([['0,68,0', block('chest')]]) });
+    await t.test('full schematic-volume obstruction takes precedence over zero inventory', async () => {
+        await assert.rejects(evaluateSchematicSite(obstructed.bot, obstructed.schematic,
+            options({ policy: 'delicate', elevation: 2 })), (error) => {
+            assert.equal(error.evidence?.reason, 'obstruction');
+            assert.match(error.message, /requires air or the exact target state/);
+            return true;
+        });
+    });
+
+    const unsupported = elevationPillarFixture({ inventory: [], contactName: 'torch' });
+    await t.test('unsupported attachment takes precedence over zero inventory', async () => {
+        await assert.rejects(evaluateSchematicSite(unsupported.bot, unsupported.schematic,
+            options({ policy: 'delicate', elevation: 2 })), (error) => {
+            assert.match(error.message, /only support for final attachment or gravity block torch/);
+            assert.notEqual(error.evidence?.reason, 'insufficient_resources');
+            return true;
+        });
+    });
+});
+
+test('partial resource shortage preserves translated candidate base and effective elevated coordinates', async () => {
+    const f = elevationPillarFixture({ inventory: ['stone', 'stone', 'stone', 'cobblestone', 'dirt', 'oak_planks'] });
+    f.schematic = { ...f.schematic, origin: { x: 4, y: 61, z: -2 },
+        baseOrigin: undefined, cells: f.schematic.cells.map((cell) => ({ ...cell,
+            position: { x: cell.position.x + 4, y: cell.position.y - 3, z: cell.position.z - 2 } })) };
+    f.bot.blockAt = (position) => {
+        f.reads.push(key(position));
+        if (position.x === 4 && position.y === 62 && position.z === -2) return block('stone');
+        return block('air');
+    };
+    await assert.rejects(evaluateSchematicSite(f.bot, f.schematic,
+        options({ policy: 'delicate', elevation: 6 })), (error) => {
+        assert.equal(error.evidence.reason, 'insufficient_resources');
+        assert.deepEqual(error.evidence.baseOrigin, { x: 4, y: 61, z: -2 });
+        assert.deepEqual(error.evidence.placementOrigin, { x: 4, y: 67, z: -2 });
+        assert.equal(error.evidence.elevation, 6);
+        assert.deepEqual(error.evidence.resourceShortfall, { required: 6, available: 5, missing: 1,
+            diagnostic: error.message });
+        return true;
+    });
+});
+
+test('direct and radius-zero search classify the same complete resource rejection', async () => {
+    const direct = elevationPillarFixture({ inventory: [] });
+    const searched = elevationPillarFixture({ inventory: [] });
+    const resource = (error) => ({ reason: error.evidence.reason, baseOrigin: error.evidence.baseOrigin,
+        placementOrigin: error.evidence.placementOrigin, elevation: error.evidence.elevation,
+        resourceShortfall: error.evidence.resourceShortfall });
+    let directEvidence;
+    let searchedEvidence;
+    await assert.rejects(evaluateSchematicSite(direct.bot, direct.schematic,
+        options({ policy: 'delicate', elevation: 2 })), (error) => { directEvidence = resource(error); return true; });
+    const resourceError = Object.assign(new Error(directEvidence.resourceShortfall.diagnostic), {
+        code: 'SCHEMATIC_SITE_UNSAFE', evidence: { requestedOrigin: searched.schematic.origin,
+            ...directEvidence },
+    });
+    await assert.rejects(runPolicySearch(searched, { radius: 0 }, () => { throw resourceError; }),
+        (error) => { searchedEvidence = resource(error); return true; });
+    assert.deepEqual(searchedEvidence, directEvidence);
+});
+
+test('incomplete elevated reads and shared budget stops cannot produce resource-only evidence', async (t) => {
+    const unavailable = elevationPillarFixture({ inventory: [] });
+    unavailable.bot.blockAt = () => null;
+    await t.test('unknown world observations keep unavailable classification', async () => {
+        await assert.rejects(evaluateSchematicSite(unavailable.bot, unavailable.schematic,
+            options({ policy: 'delicate', elevation: 2 })), (error) => {
+            assert.equal(error.evidence?.reason, 'unavailable');
+            assert.notEqual(error.evidence?.reason, 'insufficient_resources');
+            return true;
+        });
+    });
+
+    const budgeted = elevationPillarFixture({ inventory: [] });
+    const scanContext = createSchematicScanContext(budgeted.bot, options({ maxWorldReads: 1 }));
+    await t.test('read-budget interruption before geometry completes is not a shortage', async () => {
+        await assert.rejects(evaluateSchematicSite(budgeted.bot, budgeted.schematic,
+            options({ policy: 'delicate', elevation: 2, scanContext })), (error) => {
+            assert.equal(error.code, 'SCHEMATIC_SITE_BUDGET');
+            assert.notEqual(error.evidence?.reason, 'insufficient_resources');
+            return true;
+        });
+    });
 });
 
 test('elevated survival rejects missing anchors, blocked shafts, and elevation beyond the bounded pillar size', async (t) => {
@@ -1148,7 +1294,7 @@ test('elevated survival rejects missing anchors, blocked shafts, and elevation b
     await assert.rejects(planDelicateSchematicSite(f.bot, f.schematic, options({ elevation: 129 })), RangeError);
     await t.test('the 128-block ceiling remains an accepted exact boundary', async () => {
         const max = elevationPillarFixture({ inventory: Array.from({ length: 128 }, () => 'cobblestone') });
-        const plan = await planDelicateSchematicSite(max.bot, max.schematic, options({ elevation: 128 }));
+        const plan = await evaluateSchematicSite(max.bot, max.schematic, options({ policy: 'delicate', elevation: 128 }));
         assert.equal(plan.site.pillar.temporaryBlocks.length, 128);
         assert.equal(plan.site.pillar.temporaryBlocks[0].position.y, 66);
         assert.equal(plan.site.pillar.temporaryBlocks.at(-1).position.y, 193);
@@ -1156,9 +1302,9 @@ test('elevated survival rejects missing anchors, blocked shafts, and elevation b
 });
 
 test('temporary pillar cannot be the only support for final gravity or attachment blocks', async () => {
-    const f = elevationPillarFixture({ inventory: ['cobblestone', 'dirt'], contactName: 'torch' });
-    const candidate = await planDelicateSchematicSite(f.bot, f.schematic, options({ elevation: 2 }));
-    await assert.rejects(validateDelicatePlacementSupport(f.bot, candidate, candidate.site.snapshots, options()),
+    const f = elevationPillarFixture({ inventory: [], contactName: 'torch' });
+    await assert.rejects(evaluateSchematicSite(f.bot, f.schematic,
+        options({ policy: 'delicate', elevation: 2 })),
         (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /only support for final attachment or gravity block torch/.test(error.message));
 });
 

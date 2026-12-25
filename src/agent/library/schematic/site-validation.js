@@ -7,6 +7,7 @@ const MAX_VOLUME = 1_000_000;
 const MAX_READS = 250_000;
 const MAX_DURATION_MS = 2_000;
 const MAX_RAISE_ENTITIES = 4_096;
+const PENDING_PILLAR = Symbol('pendingPillar');
 const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
 const PLACEMENT_SUPPORT_OFFSETS = Object.freeze([
     [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1],
@@ -537,6 +538,15 @@ export async function planDelicateSchematicSite(bot, schematic, {
     }
     const capabilities = resolveSchematicCapabilities(bot,
         allowMidAir === undefined ? {} : { allowMidAir });
+    const pillarInventory = Array.isArray(inventoryItems) ? inventoryCountSnapshot(bot, inventoryItems) : inventoryCounts(bot);
+    const pillarOptions = Object.freeze({ inventoryItems: pillarInventory,
+        reservationNow: Date.now(),
+        reservedBlocks: bot.reserved_blocks instanceof Map ? new Map(bot.reserved_blocks) :
+            bot.reserved_blocks && typeof bot.reserved_blocks === 'object' ? { ...bot.reserved_blocks } : null,
+        protectedReservations: protectedReservations instanceof Map ? new Map(protectedReservations) :
+            protectedReservations && typeof protectedReservations === 'object' ? { ...protectedReservations } : protectedReservations,
+        schematicReservations: schematicReservations instanceof Map ? new Map(schematicReservations) :
+            schematicReservations && typeof schematicReservations === 'object' ? { ...schematicReservations } : schematicReservations });
     const identity = scanContext?.identity ?? attemptIdentity ?? captureSchematicAttemptIdentity(bot);
     if (scanContext && (typeof scanContext.readSnapshot !== 'function' || identity !== (attemptIdentity ?? identity))) {
         throw new TypeError('a valid shared schematic scan context is required');
@@ -554,7 +564,7 @@ export async function planDelicateSchematicSite(bot, schematic, {
     const effectiveElevation = plan.baseOrigin ? plan.origin.y - plan.baseOrigin.y : 0;
     const pillar = capabilities.canPlaceMidAir || effectiveElevation === 0 ? null : await planElevationPillar(
         bot, plan, effectiveElevation, bounds,
-        { inventoryItems, protectedReservations, schematicReservations },
+        pillarOptions,
         async (position) => {
             if (!scanContext && reads >= maxWorldReads) {
                 throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate fixed-site inspection exceeded its world-read budget');
@@ -586,10 +596,23 @@ export async function planDelicateSchematicSite(bot, schematic, {
         }
     }
     check();
-    const site = Object.freeze({ plan, attemptIdentity: identity, capabilities, ...(pillar ? { pillar } : {}),
-        snapshots: Object.freeze(snapshots), complete: true });
-    return Object.freeze({ dx: 0, dz: 0, obstructions: missing, complete: true, site,
+    const siteState = { plan, attemptIdentity: identity, capabilities, snapshots: Object.freeze(snapshots), complete: true };
+    if (pillar) Object.defineProperty(siteState, PENDING_PILLAR, { value: pillar });
+    const site = Object.freeze(siteState);
+    let candidate = Object.freeze({ dx: 0, dz: 0, obstructions: missing, complete: true, site,
         search: Object.freeze({ reads, candidatesVisited: 1, candidatesTotal: 1, strategy: 'fixed', selection: 'first_valid' }) });
+    const elapsed = checkClock(now) - started;
+    if (!scanContext && (reads >= maxWorldReads || elapsed >= maxDurationMs)) {
+        throw siteError('SCHEMATIC_SITE_BUDGET', 'Delicate fixed-site inspection exceeded its shared validation budget');
+    }
+    const support = await validateDelicatePlacementSupport(bot, candidate, site.snapshots, {
+        Vec3Class, allowMidAir, isInterrupted, now, yieldControl,
+        maxWorldReads: scanContext ? maxWorldReads : maxWorldReads - reads,
+        maxDurationMs: scanContext ? maxDurationMs : maxDurationMs - elapsed,
+        scanContext,
+    });
+    if (support.site) candidate = Object.freeze({ ...candidate, site: support.site });
+    return candidate;
 }
 
 /** Freshly revalidate a delicate site's exact snapshots before every edit; it never authorizes clearing. */
@@ -686,6 +709,10 @@ function inventoryCounts(bot) {
     let stacks;
     try { stacks = bot.inventory?.items?.(); } catch { stacks = null; }
     if (!Array.isArray(stacks)) return null;
+    return inventoryCountSnapshot(bot, stacks);
+}
+
+function inventoryCountSnapshot(bot, stacks) {
     const counts = new Map();
     for (const stack of stacks) {
         const item = Number.isSafeInteger(stack?.type) ? bot.registry?.items?.[stack.type] : null;
@@ -701,34 +728,28 @@ function reservationCount(reservations, name) {
     return reservations && typeof reservations === 'object' ? reservations[name] ?? 0 : 0;
 }
 
-function isProtectedInventoryReservation(bot, name, reservations) {
+function isProtectedInventoryReservation(bot, name, reservations, reservedBlocks = bot.reserved_blocks, now = Date.now()) {
     const until = reservations instanceof Map ? reservations.get(name) : reservations?.[name];
-    const protectedUntil = until ?? bot.reserved_blocks?.get?.(name);
-    return Number.isFinite(protectedUntil) && protectedUntil > Date.now();
+    const protectedUntil = until ?? (reservedBlocks instanceof Map ? reservedBlocks.get(name) : reservedBlocks?.[name]);
+    return Number.isFinite(protectedUntil) && protectedUntil > now;
 }
 
-function planPillarAllocations(bot, plan, elevation, { inventoryItems, protectedReservations, schematicReservations } = {}) {
-    const inventory = Array.isArray(inventoryItems) ? (() => {
-        const counts = new Map();
-        for (const stack of inventoryItems) {
-            const item = Number.isSafeInteger(stack?.type) ? bot.registry?.items?.[stack.type] : null;
-            if (!item || item.id !== stack.type || bot.registry?.itemsByName?.[item.name] !== item ||
-                !Number.isSafeInteger(stack.count) || stack.count < 0) continue;
-            counts.set(item.name, (counts.get(item.name) ?? 0) + stack.count);
-        }
-        return counts;
-    })() : inventoryCounts(bot);
+function planPillarAllocations(bot, plan, elevation, { inventoryItems: inventory, protectedReservations, schematicReservations,
+    reservedBlocks, reservationNow } = {}) {
     const schematicRequired = new Map();
     for (const cell of plan.cells) {
         if (!AIR_NAMES.has(cell.name)) schematicRequired.set(cell.name, (schematicRequired.get(cell.name) ?? 0) + 1);
     }
-    const candidates = Object.values(bot.registry?.blocksByName ?? {}).filter((definition) =>
+    const eligible = Object.values(bot.registry?.blocksByName ?? {}).filter((definition) =>
         isEligiblePillarMaterial(bot, definition)).map(({ name }) => ({ name,
         available: inventory === null ? 0 : inventory.get(name) ?? 0,
         reserved: Math.max(schematicRequired.get(name) ?? 0, reservationCount(schematicReservations, name)),
-    })).filter(({ name }) => !isProtectedInventoryReservation(bot, name, protectedReservations) && !name.startsWith('suspicious_'))
-        .map((entry) => ({ ...entry, available: Math.max(0, entry.available - entry.reserved) }))
-        .filter(({ available }) => available > 0).sort((left, right) => left.name.localeCompare(right.name));
+    })).filter(({ name }) => !isProtectedInventoryReservation(bot, name, protectedReservations,
+        reservedBlocks, reservationNow) && !name.startsWith('suspicious_'))
+        .map((entry) => ({ ...entry, available: Math.max(0, entry.available - entry.reserved) }));
+    const eligibleAvailable = eligible.reduce((sum, { available }) => sum + available, 0);
+    const candidates = eligible.filter(({ available }) => available > 0)
+        .sort((left, right) => left.name.localeCompare(right.name));
 
     let remaining = elevation;
     const allocations = [];
@@ -739,13 +760,17 @@ function planPillarAllocations(bot, plan, elevation, { inventoryItems, protected
         remaining -= count;
     }
     if (remaining > 0) {
-        const eligibleAvailable = inventory === null ? 0 : Object.values(bot.registry?.blocksByName ?? {})
-            .filter((definition) => isEligiblePillarMaterial(bot, definition))
-            .filter(({ name }) => !isProtectedInventoryReservation(bot, name, protectedReservations) && !name.startsWith('suspicious_'))
-            .reduce((sum, { name }) => sum + Math.max(0, (inventory.get(name) ?? 0) - Math.max(
-                schematicRequired.get(name) ?? 0, reservationCount(schematicReservations, name))), 0);
-        throw siteError('SCHEMATIC_SITE_UNSAFE',
-            `Elevated survival pillar requires ${elevation} eligible disposable blocks after schematic reservations; ${eligibleAvailable} are available. Carry ordinary full solid, non-liquid, non-gravity, non-interactive blocks not reserved for the schematic.`);
+        const diagnostic = `Elevated survival pillar requires ${elevation} eligible disposable blocks after schematic reservations; ${eligibleAvailable} are available. Carry ordinary full solid, non-liquid, non-gravity, non-interactive blocks not reserved for the schematic.`;
+        const baseOrigin = plan.baseOrigin;
+        throw siteError('SCHEMATIC_SITE_UNSAFE', diagnostic, createSchematicRejectionEvidence({
+            requestedOrigin: baseOrigin,
+            baseOrigin,
+            placementOrigin: plan.origin,
+            elevation,
+            reason: 'insufficient_resources',
+            resourceShortfall: { required: elevation, available: eligibleAvailable,
+                missing: elevation - eligibleAvailable, diagnostic },
+        }));
     }
     return Object.freeze(allocations);
 }
@@ -809,9 +834,15 @@ async function planElevationPillar(bot, plan, elevation, bounds, options, readSn
             'Elevated survival placement requires a solid ground anchor directly below a lowest occupied contact column within dimension bounds. Add an anchor or choose another site.');
     }
 
-    const allocations = planPillarAllocations(bot, plan, elevation, options);
+    return Object.freeze({ elevation, contact: chosen.contact, anchor: chosen.anchor,
+        positions: Object.freeze(chosen.positions), options });
+}
+
+function completePillarPlan(bot, plan, pending) {
+    if (!pending) return null;
+    const allocations = planPillarAllocations(bot, plan, pending.elevation, pending.options);
     const materialQueue = allocations.flatMap(({ itemName, count }) => Array(count).fill(itemName));
-    const temporaryBlocks = Object.freeze(chosen.positions.map((position, index) => Object.freeze({
+    const temporaryBlocks = Object.freeze(pending.positions.map((position, index) => Object.freeze({
         position,
         priorState: 'minecraft:air',
         expectedState: `minecraft:${materialQueue[index]}`,
@@ -821,8 +852,8 @@ async function planElevationPillar(bot, plan, elevation, bounds, options, readSn
         throw siteError('SCHEMATIC_SITE_UNSAFE',
             `Elevation pillar exceeds the ${SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS}-temporary-block limit`);
     }
-    return Object.freeze({ elevation, contact: chosen.contact, anchor: chosen.anchor,
-        top: temporaryBlocks.at(-1).position, allocations, positions: Object.freeze(chosen.positions), temporaryBlocks });
+    return Object.freeze({ elevation: pending.elevation, contact: pending.contact, anchor: pending.anchor,
+        top: temporaryBlocks.at(-1).position, allocations, positions: pending.positions, temporaryBlocks });
 }
 
 /** Prove anchored connectivity without editing; return a stable multi-source BFS placement order. */
@@ -882,7 +913,9 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
     const occupied = plan.cells.filter((cell) => !AIR_NAMES.has(cell.name));
     const missing = occupied.filter((cell) => !schematicCellSatisfied(snapshots[cell.index], cell));
     const missingByKey = new Map(missing.map((cell) => [key(cell.position), cell]));
-    const pillarTopKey = site.pillar ? key(site.pillar.top) : null;
+    const pendingPillar = site[PENDING_PILLAR] ?? null;
+    const pillarTopKey = site.pillar ? key(site.pillar.top) :
+        pendingPillar ? key(pendingPillar.positions.at(-1)) : null;
     const traversable = new Map();
     for (const cell of missing) {
         const definition = bot.registry?.blocksByStateId?.[cell.stateId];
@@ -991,7 +1024,10 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
                 observationPosition: first.position, missingSupportCount: disconnected.length,
                 clearing: 'does_not_resolve', destructive: 'does_not_resolve' }));
     }
-    return Object.freeze({ placementOrder: Object.freeze(queue), capabilities, reads });
+    check();
+    const pillar = completePillarPlan(bot, plan, pendingPillar);
+    const completedSite = pillar ? Object.freeze({ ...site, pillar }) : site;
+    return Object.freeze({ placementOrder: Object.freeze(queue), capabilities, reads, ...(pillar ? { site: completedSite } : {}) });
 }
 
 /** Re-read the selected cells immediately before any later edit; this function never mutates the world. */
