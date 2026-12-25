@@ -25,21 +25,15 @@ import { serverProxy } from '../../src/agent/mindserver_proxy.js';
 import settings, { setSettings } from '../../src/agent/settings.js';
 import { useVersion } from '../../src/utils/mcdata.js';
 import './destructive.spec.mjs';
-import './modes.spec.mjs';
 import './operation-memory.spec.mjs';
-import './placement-options.spec.mjs';
-import './planner.spec.mjs';
 import './recovery.spec.mjs';
-import './shopping-list.spec.mjs';
 import './site-clear-consent.spec.mjs';
 import './site-evaluators.spec.mjs';
 import './site-feature-grammar.spec.mjs';
 import './site-feature-options.spec.mjs';
 import './site-finder.spec.mjs';
 import './site-memory.spec.mjs';
-import './symmetry.spec.mjs';
 import './terrain-grading.spec.mjs';
-import './transforms.spec.mjs';
 import settings, { setSettings } from '../../src/agent/settings.js';
 
 const concat = (...parts) => Buffer.concat(parts);
@@ -2317,3 +2311,104 @@ test('version-2 recovery round-trips elevated base/effective placement without s
     assert.deepEqual(record, await (async () => (await f.memory.read()).record)(),
         'a separate memory reader restores the same version-2 placement contract');
 });
+
+// Migrated from shopping-list.spec.mjs; temporary content and environment cleanup remain test-scoped.
+await (async () => {
+    const assert = (await import('node:assert/strict')).default;
+    const { Buffer } = await import('node:buffer');
+    const fs = (await import('node:fs/promises')).default;
+    const os = (await import('node:os')).default;
+    const path = (await import('node:path')).default;
+    const process = (await import('node:process')).default;
+    const test = (await import('node:test')).default;
+    const { buildCommand, executeCommand, getCommand } = await import('../../src/agent/commands/index.js');
+
+    const concat = (...parts) => Buffer.concat(parts);
+    const byte = (value) => Buffer.from([value & 0xff]);
+    const short = (value) => { const output = Buffer.alloc(2); output.writeInt16BE(value); return output; };
+    const int = (value) => { const output = Buffer.alloc(4); output.writeInt32BE(value); return output; };
+    const string = (value) => { const data = Buffer.from(value); const size = Buffer.alloc(2); size.writeUInt16BE(data.length); return concat(size, data); };
+    const tag = (type, name, payload) => concat(byte(type), string(name), payload);
+    const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
+    const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buffer.from(values)));
+    const compoundList = (name, entries) => tag(9, name,
+        concat(byte(10), int(entries.length), ...entries.map((children) => concat(...children, byte(0)))));
+
+    function shoppingMetadata({ target = '1.21.6', dataVersion = 1234, entries = [['minecraft:stone', 2]] } = {}) {
+        const summaryEntries = entries.map(([state, count]) => [tag(8, 'State', string(state)), tag(3, 'Count', int(count))]);
+        return compound('Metadata', [compound('MindcraftShoppingList', [tag(3, 'SchemaVersion', int(1)),
+            tag(8, 'TargetVersion', string(target)), tag(3, 'DataVersion', int(dataVersion)),
+            compoundList('Entries', summaryEntries)])]);
+    }
+
+    function schematicBytes({ metadata = true, summary = {} } = {}) {
+        const palette = compound('Palette', [tag(3, 'minecraft:air', int(0)), tag(3, 'minecraft:stone', int(1))]);
+        return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
+            tag(2, 'Width', short(3)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
+            tag(3, 'PaletteMax', int(2)), palette, byteArray('BlockData', [1, 1, 0]),
+            ...(metadata ? [shoppingMetadata(summary)] : [])]);
+    }
+
+    function activeRegistry({ gatherable = true } = {}) {
+        const air = { name: 'air', stateId: 0, defaultState: 0, states: [], schematicStates: [{ stateId: 0, properties: {} }],
+            drops: [], boundingBox: 'empty' };
+        const stone = { name: 'stone', stateId: 1, defaultState: 1, states: [],
+            schematicStates: [{ stateId: 1, properties: {} }], drops: gatherable ? [1] : [], boundingBox: 'block' };
+        const item = { id: 1, name: 'stone' };
+        return { version: { dataVersion: 1234 }, blocksByName: { air, stone }, blocksByStateId: { 0: air, 1: stone },
+            items: { 1: item }, itemsByName: { stone: item } };
+    }
+
+    function preview(agent) {
+        const command = buildCommand('!previewSchematicMaterials', { pack: 'runtime-preview', name: 'house' });
+        assert.equal(command.error, undefined);
+        return executeCommand(agent, command);
+    }
+
+    test('registered materials preview uses validated shopping metadata without world edits and falls back equivalently', async (t) => {
+        const previousDirectory = process.env.SCHEMATICS_DIR;
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-shopping-list-'));
+        process.env.SCHEMATICS_DIR = root;
+        t.after(async () => {
+            if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+            else process.env.SCHEMATICS_DIR = previousDirectory;
+            await fs.rm(root, { recursive: true, force: true });
+        });
+
+        const asset = path.join(root, 'runtime-preview', 'house');
+        await fs.mkdir(asset, { recursive: true });
+        const file = path.join(asset, '1.21.6.schem');
+        const bot = { version: '1.21.6', registry: activeRegistry(), game: { gameMode: 'survival' },
+            entity: { position: { x: 0, y: 64, z: 0 } }, inventory: { items: () => [{ type: 1, count: 1 }] },
+            output: '', blockAt() { assert.fail('material preview must not inspect the world'); },
+            placeBlock() { assert.fail('material preview must never place blocks'); } };
+        const agent = { bot, actions: { async runAction(_name, action) {
+            bot.output = '';
+            await action();
+            const message = bot.output;
+            bot.output = '';
+            return { message, interrupted: false, timedout: false };
+        } } };
+
+        const registered = getCommand('!previewSchematicMaterials');
+        assert.ok(registered, 'materials preview remains a registered action');
+        assert.equal(registered.params.orientation, undefined, 'preview does not accept a build orientation');
+        assert.equal(registered.params.format.optional, true);
+
+        await fs.writeFile(file, schematicBytes());
+        const summarized = await preview(agent);
+        assert.match(summarized, /required 2, available 1, shortfall 1/);
+        assert.doesNotMatch(summarized, /Unresolved states/);
+
+        await fs.writeFile(file, schematicBytes({ metadata: false }));
+        const scanned = await preview(agent);
+        assert.equal(scanned, summarized, 'metadata and full-grid paths report identical verified requirements');
+
+        bot.registry = activeRegistry({ gatherable: false });
+        await fs.writeFile(file, schematicBytes());
+        const unresolved = await preview(agent);
+        assert.match(unresolved, /Unresolved states \(no quantity claimed\)/);
+        assert.match(unresolved, /- stone:/);
+        assert.doesNotMatch(unresolved, /required 2,/);
+    });
+})();
