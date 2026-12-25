@@ -364,15 +364,15 @@ function assertSchematicAccessCurrent(bot, identity, validateLifecycle) {
     }
 }
 
-function reviewedAccessNodeAllowed(node, reviewedSpatialPolicy) {
+function reviewedAccessNodeAllowed(node, reviewedSpatialPolicy, occupied = null) {
     const bounds = reviewedSpatialPolicy?.bounds;
     if (!bounds?.min || !bounds?.maxExclusive || !Array.isArray(reviewedSpatialPolicy.footprint)) return false;
     const withinBounds = (x, y, z) => x >= bounds.min.x && x < bounds.maxExclusive.x &&
         y >= bounds.min.y && y < bounds.maxExclusive.y && z >= bounds.min.z && z < bounds.maxExclusive.z;
     if (!withinBounds(node.x, node.y, node.z) || !withinBounds(node.x, node.y + 1, node.z)) return false;
-    const occupied = new Set(reviewedSpatialPolicy.footprint.filter((cell) => cell && !schematicAir.has(cell.name))
+    const occupiedCells = occupied ?? new Set(reviewedSpatialPolicy.footprint.filter((cell) => cell && !schematicAir.has(cell.name))
         .map((cell) => `${cell.position.x},${cell.position.y},${cell.position.z}`));
-    return !occupied.has(`${node.x},${node.y},${node.z}`) && !occupied.has(`${node.x},${node.y + 1},${node.z}`);
+    return !occupiedCells.has(`${node.x},${node.y},${node.z}`) && !occupiedCells.has(`${node.x},${node.y + 1},${node.z}`);
 }
 
 function safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy) {
@@ -394,6 +394,46 @@ function safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy) 
             Math.hypot(right.x + 0.5 - p.x, right.y - p.y, right.z + 0.5 - p.z) ||
             left.y - right.y || left.x - right.x || left.z - right.z;
     });
+}
+
+function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatialPolicy) {
+    const bounds = reviewedSpatialPolicy?.bounds;
+    if (!bounds?.min || !bounds?.maxExclusive || !Array.isArray(reviewedSpatialPolicy.footprint)) return false;
+    const start = bot.entity?.position;
+    if (!start || ![start.x, start.y, start.z, destination.x, destination.y, destination.z].every(Number.isFinite)) return false;
+    const distance = Math.hypot(destination.x - start.x, destination.y - start.y, destination.z - start.z);
+    const samples = Math.ceil(distance * 4);
+    if (!Number.isSafeInteger(samples) || samples > 8192) return false;
+    const halfWidth = Number.isFinite(bot.entity.width) && bot.entity.width > 0 ? bot.entity.width / 2 : 0.3;
+    const occupied = new Set(reviewedSpatialPolicy.footprint.filter((cell) => cell && !schematicAir.has(cell.name))
+        .map((cell) => `${cell.position.x},${cell.position.y},${cell.position.z}`));
+    const withinBounds = (x, y, z) => x >= bounds.min.x && x < bounds.maxExclusive.x &&
+        y >= bounds.min.y && y < bounds.maxExclusive.y && z >= bounds.min.z && z < bounds.maxExclusive.z;
+    for (let index = 0; index <= samples; index++) {
+        const ratio = samples === 0 ? 1 : index / samples;
+        const x = start.x + (destination.x - start.x) * ratio;
+        const y = start.y + (destination.y - start.y) * ratio;
+        const z = start.z + (destination.z - start.z) * ratio;
+        const feetY = Math.floor(y);
+        const minX = Math.floor(x - halfWidth);
+        const maxX = Math.floor(x + halfWidth);
+        const minZ = Math.floor(z - halfWidth);
+        const maxZ = Math.floor(z + halfWidth);
+        for (let blockX = minX; blockX <= maxX; blockX++) {
+            for (let blockZ = minZ; blockZ <= maxZ; blockZ++) {
+                const feet = { x: blockX, y: feetY, z: blockZ };
+                const head = { ...feet, y: feetY + 1 };
+                // The route may begin outside the schematic envelope, but any segment that enters it
+                // must remain within reviewed, unoccupied access cells.
+                if ((withinBounds(feet.x, feet.y, feet.z) && occupied.has(accessPositionKey(feet))) ||
+                    (withinBounds(head.x, head.y, head.z) && occupied.has(accessPositionKey(head)))) return false;
+                const bodyBlock = bot.blockAt(new Vec3Class(feet.x, feet.y, feet.z));
+                const headBlock = bot.blockAt(new Vec3Class(head.x, head.y, head.z));
+                if (!bodyBlock || !headBlock || !schematicAir.has(bodyBlock.name) || !schematicAir.has(headBlock.name)) return false;
+            }
+        }
+    }
+    return true;
 }
 
 function schematicAccessMaterial(bot) {
@@ -560,11 +600,20 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
             schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH) return true;
         const canFly = resolveSchematicCapabilities(bot).canPlaceMidAir;
         if (!['placement-reference', 'scaffold-retreat'].includes(purpose) && canFly && typeof bot.creative?.flyTo === 'function') {
+            if (!reviewedSpatialPolicy?.bounds?.min || !reviewedSpatialPolicy?.bounds?.maxExclusive ||
+                !Array.isArray(reviewedSpatialPolicy.footprint)) {
+                throw new Error('creative flight requires a reviewed access envelope and schematic footprint');
+            }
             const standoffs = safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy);
             if (!standoffs.length) throw new Error('no collision-safe creative flight standoff is available');
+            const routeCandidates = standoffs.filter((spot) => safeCreativeFlightCorridor(bot,
+                { x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5 }, Vec3Class, reviewedSpatialPolicy));
+            if (!routeCandidates.length) throw new Error('no collision-safe creative flight route is available inside the reviewed access envelope');
             let moved = false;
-            for (const spot of standoffs.slice(0, maxAttempts)) {
+            for (const spot of routeCandidates.slice(0, maxAttempts)) {
                 assertSchematicAccessCurrent(bot, identity, validateLifecycle);
+                if (!safeCreativeFlightCorridor(bot, { x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5 },
+                    Vec3Class, reviewedSpatialPolicy)) continue;
                 let timer;
                 try {
                     await Promise.race([bot.creative.flyTo(new Vec3Class(spot.x + 0.5, spot.y, spot.z + 0.5)),

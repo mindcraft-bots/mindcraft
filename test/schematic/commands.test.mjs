@@ -41,6 +41,11 @@ function groundedColumn(x, z, top = 63) {
     return new Map(Array.from({ length: top + 1 }, (_, y) => [`${x},${y},${z}`, 'stone']));
 }
 
+function reviewedFlightPolicy(footprint = [], bounds = { min: { x: -8, y: 0, z: -8 },
+    maxExclusive: { x: 9, y: 128, z: 9 } }) {
+    return { bounds, footprint };
+}
+
 async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 128,
     botPosition = { x: 0.5, y: 64, z: 0.5 }, entityHeight = 1.8,
     defaultBlock = 'air', schematicState = 'stone', onEquip = () => {}, inventoryItems = [],
@@ -130,15 +135,16 @@ test('reach adapter admits 4.5 eye-to-center reach, moves beyond it, and fails c
     f.bot.entity.eyeHeight = 2;
     f.bot.entity.isFlying = true;
     const access = createSchematicReachAccessAdapter({ bot: f.bot });
+    const policy = reviewedFlightPolicy();
     assert.equal(await access({ position: { x: 0, y: 61, z: 0 } }), true,
         'exactly 4.5 blocks from the live eye to target center does not move');
     assert.equal(f.events.includes('fly'), false);
-    assert.equal(await access({ position: { x: 0, y: 60, z: 0 } }), true,
+    assert.equal(await access({ position: { x: 0, y: 60, z: 0 }, reviewedSpatialPolicy: policy }), true,
         'a farther target requires movement and a fresh reach measurement');
     assert.equal(f.events.filter((event) => event === 'fly').length, 1);
-    assert.equal(await access({ position: { x: 0, y: 80, z: 0 } }), true,
+    assert.equal(await access({ position: { x: 0, y: 80, z: 0 }, reviewedSpatialPolicy: policy }), true,
         'a later distant action gets its own movement budget');
-    assert.equal(await access({ position: { x: 0, y: 60, z: 0 } }), true,
+    assert.equal(await access({ position: { x: 0, y: 60, z: 0 }, reviewedSpatialPolicy: policy }), true,
         'a previously reached target can require access again');
     assert.equal(f.events.filter((event) => event === 'fly').length, 3);
 
@@ -153,7 +159,7 @@ test('reach adapter admits 4.5 eye-to-center reach, moves beyond it, and fails c
     } });
     cancelled.bot.entity.isFlying = true;
     await assert.rejects(createSchematicReachAccessAdapter({ bot: cancelled.bot })({
-        position: { x: 0, y: 100, z: 0 },
+        position: { x: 0, y: 100, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy(),
     }), /lifecycle or world changed/);
 });
 
@@ -161,7 +167,7 @@ test('creative access bounds standoff attempts per action and stops retrying aft
     const stuck = await productionBuildFixture(t, new Map(), { onFly: () => {} });
     stuck.bot.entity.isFlying = true;
     const access = createSchematicReachAccessAdapter({ bot: stuck.bot, maxAttempts: 2 });
-    const target = { position: { x: 0, y: 100, z: 0 } };
+    const target = { position: { x: 0, y: 100, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy() };
     await assert.rejects(access(target), /creative flight did not establish safe reach/);
     assert.equal(stuck.events.filter((event) => event === 'fly').length, 2);
     await assert.rejects(access(target), /creative flight did not establish safe reach/);
@@ -172,6 +178,33 @@ test('creative access bounds standoff attempts per action and stops retrying aft
     await assert.rejects(createSchematicReachAccessAdapter({ bot: cancelled.bot, maxAttempts: 3 })(target),
         /lifecycle or world changed/);
     assert.equal(cancelled.events.filter((event) => event === 'fly').length, 1);
+});
+
+test('creative flight rejects obstructed body/head corridors and permits clear bounded routes', async (t) => {
+    const policy = reviewedFlightPolicy([{ position: { x: 0, y: 80, z: 0 }, name: 'stone' }], {
+        min: { x: -2, y: 63, z: -2 }, maxExclusive: { x: 2, y: 83, z: 2 },
+    });
+    const wall = new Map();
+    for (let x = -1; x <= 1; x++) {
+        for (let z = -1; z <= 1; z++) wall.set(`${x},70,${z}`, 'stone');
+    }
+    const obstructed = await productionBuildFixture(t, wall, { onFly: ({ bot, position }) => {
+        bot.entity.position = { x: position.x, y: position.y, z: position.z };
+    } });
+    obstructed.bot.entity.isFlying = true;
+    await assert.rejects(createSchematicReachAccessAdapter({ bot: obstructed.bot })({
+        position: { x: 0, y: 80, z: 0 }, reviewedSpatialPolicy: policy,
+    }), /no collision-safe creative flight route/);
+    assert.equal(obstructed.events.includes('fly'), false, 'the bot must not start a route crossing a wall');
+
+    const clear = await productionBuildFixture(t, new Map(), { onFly: ({ bot, position }) => {
+        bot.entity.position = { x: position.x, y: position.y, z: position.z };
+    } });
+    clear.bot.entity.isFlying = true;
+    assert.equal(await createSchematicReachAccessAdapter({ bot: clear.bot })({
+        position: { x: 0, y: 80, z: 0 }, reviewedSpatialPolicy: policy,
+    }), true, 'a clear corridor inside the reviewed bounds establishes access');
+    assert.equal(clear.events.filter((event) => event === 'fly').length, 1);
 });
 
 test('fresh production builds use the reach adapter before distant edits and never auto-enable cheat', async (t) => {
