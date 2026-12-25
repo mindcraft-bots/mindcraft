@@ -127,7 +127,8 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
                 ? Object.freeze({ ...candidate, dy: (candidate.dy ?? 0) + evaluation.elevation }) : candidate;
         }
         case 'destructive':
-            return planDestructiveSchematicSite(bot, candidateSchematic, fixed);
+            return planDestructiveSchematicSite(bot,
+                applySchematicElevation(candidateSchematic, evaluation.elevation ?? 0), fixed);
         }
     };
 
