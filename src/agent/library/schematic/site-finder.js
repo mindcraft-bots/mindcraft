@@ -12,7 +12,7 @@ const MAX_TIER_BY_MODE = Object.freeze({
 });
 const PLACEMENT_ARGUMENTS = Object.freeze(['mode', 'continuationPolicy', 'radius', 'threshold', 'strategy', 'step',
     'selection', 'bisectDepth', 'options', 'maxTier', 'minSpacing', 'gradingMaxCut', 'gradingMaxFill',
-    'gradingMaxReads', 'gradingMaxEdits']);
+    'gradingMaxReads', 'gradingMaxEdits', 'elevation', 'lift']);
 
 const pointKey = ({ x, y, z }) => `${x},${y},${z}`;
 
@@ -96,6 +96,7 @@ export async function findSchematicSites(bot, schematic, options = {}) {
         try {
             const evaluation = await evaluateSchematicSite(bot, translateSchematic(schematic, origin), {
                 ...resolved,
+                elevation: resolved.elevation,
                 policy: mode,
                 Vec3Class: options.Vec3Class,
                 scanContext,
@@ -119,6 +120,9 @@ export async function findSchematicSites(bot, schematic, options = {}) {
             candidates.push(Object.freeze({
                 index: candidates.length + 1,
                 origin: Object.freeze({ ...actualOrigin }),
+                baseOrigin: Object.freeze({ ...evaluation.baseOrigin }),
+                effectiveOrigin: Object.freeze({ ...evaluation.effectiveOrigin }),
+                elevation: evaluation.elevation,
                 recommendedMode: mode,
                 summary: summaryFor(mode, evaluation),
                 stats: Object.freeze({ tier, reads: scanContext.stats.reads,
