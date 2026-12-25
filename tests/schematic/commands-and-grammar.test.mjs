@@ -303,32 +303,53 @@ test('parser-dispatched build and finder share effective elevation while finder 
         'request text cannot grant a runtime capability');
 });
 
-test('finder and builder report matching suitable-site/resource diagnostics without side effects', async (t) => {
+test('finder publishes active multi-option results while build retains core resource diagnostics', async (t) => {
     const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]));
     const findRequest = parseSchematicRequest('Andy, where can you build pack/house lift 2 at 0 64 0', { botName: 'Andy' });
     const finderResult = await executeCommand(f.agent, buildCommand(findRequest.commandName, findRequest.params));
     const buildResult = await executeCommand(f.agent, buildCommand('!buildSchematic', findRequest.params));
 
-    for (const result of [finderResult, buildResult]) {
+    assert.match(finderResult, /Option 1: 0, 66, 0/);
+    assert.match(finderResult, /Choose a current site with “build option N”/,
+        'the active finder advertises only its published selectable option');
+    assert.doesNotMatch(finderResult, /Missing survival resources:/,
+        'the multi-option finder does not borrow single-site build diagnostics for a published option');
+    for (const result of [buildResult]) {
         assert.match(result, /Site geometry at 0,66,0 \(base 0,64,0, elevation 2\) is suitable/i);
         assert.match(result, /Missing survival resources: Elevated survival pillar requires 2 eligible disposable blocks after schematic reservations; 0 are available; 2 more are needed\./i);
         assert.match(result, /carry ordinary full solid, non-liquid, non-gravity/i);
         assert.doesNotMatch(result, /No valid .* site was found|geometry (?:is )?unsafe|no suitable geometry/i,
             'resource-only failures do not retain a contradictory generic geometry failure');
     }
-    const diagnosticLines = (result) => result.match(/Site geometry[^\n]*\nMissing survival resources:[^\n]*/)?.[0];
-    assert.equal(diagnosticLines(finderResult), diagnosticLines(buildResult), 'the complete resource diagnostic is shared by both commands');
+    assert.match(buildResult, /Site geometry[^\n]*\nMissing survival resources:/,
+        'single-site build feedback retains its core geometry-then-resource diagnostic');
     assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
     assert.equal(f.observations().inventoryReads, 2, 'each command evaluates a fresh inventory snapshot');
     await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
 });
 
-test('build freshly revalidates world and inventory after a resource-only finder diagnostic', async (t) => {
+test('empty finder output separates validated geometry from missing survival resources without selection guidance', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), { inventoryItems: [] });
+    const result = await executeCommand(f.agent, buildCommand('!findSchematicSite', {
+        pack: 'pack', name: 'house', elevation: 2, maxTier: 'delicate', radius: 0,
+        x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /Suitable site geometry found at 0, 66, 0 \(base 0, 64, 0; elevation 2\); anchor and build volume are clear\./);
+    assert.match(result, /Missing survival resources: Elevated survival pillar requires 2 eligible disposable blocks after schematic reservations; 0 are available; 2 more are needed\./);
+    assert.doesNotMatch(result, /No complete safe site was found|Choose a current site with/);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+    assert.equal(f.observations().inventoryReads, 1);
+    await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
+});
+
+test('build freshly revalidates world and inventory after multi-option discovery', async (t) => {
     const inventoryItems = [];
     const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), { inventoryItems });
     const params = { pack: 'pack', name: 'house', elevation: 2, x: 0, y: 64, z: 0 };
     const finderResult = await executeCommand(f.agent, buildCommand('!findSchematicSite', params));
-    assert.match(finderResult, /Missing survival resources:/);
+    assert.match(finderResult, /Option 1: 0, 66, 0/);
+    assert.match(finderResult, /Choose a current site with/);
     assert.equal(f.observations().inventoryReads, 1);
 
     inventoryItems.push({ type: 1, count: 2 });
@@ -362,6 +383,7 @@ test('finder exposes actionable complete rejection coordinates without discovery
     assert.match(result, /Closest complete rejection \(delicate\) at 0, 66, 0 \(base 0, 64, 0; elevation 2\)/);
     assert.match(result, /solid ground anchor/);
     assert.match(result, /Choose a location with a safe solid ground anchor, or adjust location\/elevation/);
+    assert.doesNotMatch(result, /Choose a current site with/);
     assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
     assert.deepEqual([...f.world], []);
     assert.ok(f.observations().blockReads > 0);
@@ -377,6 +399,7 @@ test('finder reports a read-budget stop without claiming incomplete evidence or 
     assert.match(result, /No complete rejection diagnostic is available before the read_budget limit/);
     assert.match(result, /Discovery stopped at its read_budget limit/);
     assert.doesNotMatch(result, /Closest complete rejection/);
+    assert.doesNotMatch(result, /Choose a current site with/);
     assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
     assert.deepEqual([...f.world], []);
     await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
