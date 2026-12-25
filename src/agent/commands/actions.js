@@ -1351,7 +1351,7 @@ async function findSchematicSite(agent, { pack, name, prefix, format, orientatio
                 lines.push(`- Closest complete rejection (${rejection.mode}) at ${location}: ${reason}`);
                 lines.push(`  ${guidance}`);
                 if (result.truncation) lines.push('  This is the closest complete rejection evaluated so far, not a global closest result because discovery was incomplete.');
-            } else {
+            } else if (!selected) {
                 const limit = result.truncation ? ` before the ${result.truncation.reason} limit` : '';
                 lines.push(`- No complete rejection diagnostic is available${limit}.`);
             }
