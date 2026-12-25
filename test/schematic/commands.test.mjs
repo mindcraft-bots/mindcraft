@@ -909,10 +909,15 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
 }
 
 test('schematic suite inventory and npm runners contain only current destinations', async () => {
+    const expectedDirectoryEntries = [
+        'README.md', 'commands.test.mjs', 'core-formats.test.mjs', 'executor-and-recovery.test.mjs',
+        'planner-and-site.test.mjs',
+    ];
     const expectedSuites = [
         'commands.test.mjs', 'core-formats.test.mjs', 'executor-and-recovery.test.mjs', 'planner-and-site.test.mjs',
     ];
     const directoryEntries = await fs.readdir(new URL('.', import.meta.url));
+    assert.deepEqual(directoryEntries.sort(), expectedDirectoryEntries);
     const suiteFiles = directoryEntries
         .filter((filename) => filename.endsWith('.test.mjs')).sort();
     assert.deepEqual(suiteFiles, expectedSuites);
