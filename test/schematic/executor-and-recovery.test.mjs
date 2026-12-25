@@ -1721,6 +1721,50 @@ test('eligible continuation journals newly placed access under its live operatio
     assert.equal(fixture.world.get('9,63,20').name, 'air', 'new continuation access is cleaned after final placement');
 });
 
+test('continuation preserves a same-material temporary-block replacement after a tracked update', async (t) => {
+    const fixture = continuationFixture();
+    equipContinuationAccessMaterial(fixture);
+    fixture.world.set('10,63,20', fixture.block('stone'));
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    await seedOperationMemory(memory, continuationIdentityRecord(fixture));
+    const newlyOwned = new Set();
+    let accessPlaced = false;
+    let removals = 0;
+
+    await assert.rejects(continueRememberedSchematic({ bot: fixture.bot, memory, explicitRequest: true,
+        explicitPolicy: 'allow', loadSchematic: () => fixture.loaded, Vec3Class: Vec3,
+        validateContinuationSupport: () => true,
+        ensureAccess: async ({ placeTemporaryBlock }) => {
+            if (accessPlaced) return true;
+            const position = { x: 9, y: 63, z: 20 };
+            await placeTemporaryBlock({ position, expectedState: 'minecraft:cobblestone' });
+            accessPlaced = true;
+            const oldBlock = { ...fixture.block('cobblestone'), position };
+            const replacement = { ...fixture.block('cobblestone'), position: { ...position } };
+            fixture.world.set(pointKey(position), replacement);
+            fixture.bot.emit('blockUpdate', oldBlock, replacement);
+            return true;
+        },
+        placeCell: ({ bot, cell, position, temporary }) => {
+            fixture.world.set(pointKey(position), fixture.block(cell.name));
+            if (temporary) newlyOwned.add(pointKey(position));
+        },
+        removeTemporaryBlock: ({ position }) => {
+            removals++;
+            fixture.world.set(pointKey(position), fixture.block('air'));
+        },
+        verifyTemporaryOwnership: ({ entry, recovery }) => recovery !== true && newlyOwned.has(pointKey(entry.position)),
+        settle: async () => {}, cleanup: async () => {}, now: () => 0, yieldControl: async () => {} }),
+    (error) => error.code === 'SCHEMATIC_CLEANUP_UNRESOLVED' && /ownership is unverified/.test(error.message));
+
+    const saved = await memory.read();
+    assert.equal(removals, 0, 'same-material replacement is never sent to temporary cleanup');
+    assert.equal(fixture.world.get('9,63,20').name, 'cobblestone', 'replacement remains untouched');
+    assert.equal(saved.record.phase, 'cleanup');
+    assert.equal(saved.record.temporaryBlocks[0].status, 'confirmed_placed', 'unresolved journal entry remains available');
+});
+
 test('restored continuation access with no process-local ownership proof is preserved and refused', async (t) => {
     const fixture = continuationFixture();
     equipContinuationAccessMaterial(fixture);
@@ -1748,6 +1792,113 @@ test('restored continuation access with no process-local ownership proof is pres
     assert.equal(fixture.world.get('9,63,20').name, 'cobblestone');
     assert.equal(memory.isCurrent(identity), true, 'the unresolved restored journal remains owned and available for review');
     assert.equal((await memory.read()).record.temporaryBlocks[0].status, 'confirmed_placed');
+});
+
+test('production continuation preserves a same-material temporary replacement after blockUpdate', async (t) => {
+    const previousDirectory = process.env.SCHEMATICS_DIR;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-continuation-replacement-'));
+    process.env.SCHEMATICS_DIR = root;
+    t.after(async () => {
+        if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+        else process.env.SCHEMATICS_DIR = previousDirectory;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const asset = path.join(root, 'pack', 'house');
+    await fs.mkdir(asset, { recursive: true });
+    const bytes = (...parts) => Buffer.concat(parts);
+    const byteValue = (value) => Buffer.from([value & 0xff]);
+    const shortValue = (value) => { const data = Buffer.alloc(2); data.writeInt16BE(value); return data; };
+    const intValue = (value) => { const data = Buffer.alloc(4); data.writeInt32BE(value); return data; };
+    const nbtString = (value) => { const data = Buffer.from(value); const length = Buffer.alloc(2);
+        length.writeUInt16BE(data.length); return bytes(length, data); };
+    const tag = (type, name, payload) => bytes(byteValue(type), nbtString(name), payload);
+    const compound = (name, children) => tag(10, name, bytes(...children, byteValue(0)));
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), compound('', [tag(3, 'Version', intValue(2)),
+        tag(3, 'DataVersion', intValue(1234)), tag(2, 'Width', shortValue(1)), tag(2, 'Height', shortValue(1)),
+        tag(2, 'Length', shortValue(1)), tag(3, 'PaletteMax', intValue(1)),
+        compound('Palette', [tag(3, 'minecraft:stone', intValue(0))]),
+        tag(7, 'BlockData', bytes(intValue(1), byteValue(0)))]));
+
+    const definitions = Object.fromEntries(['air', 'stone', 'cobblestone'].map((name, stateId) => [name, {
+        name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
+        diggable: name !== 'air', boundingBox: name === 'air' ? 'empty' : 'block',
+        gravity: false, falling: false, tags: [],
+    }]));
+    const stoneItem = { id: 1, name: 'stone' };
+    const cobblestoneItem = { id: 40, name: 'cobblestone' };
+    const inventoryStacks = [{ type: 1, name: 'stone', count: 8 }, { type: 40, name: 'cobblestone', count: 8 }];
+    const world = new Map();
+    for (let y = 0; y <= 63; y++) {
+        world.set(`1,${y},0`, 'stone');
+        world.set(`2,${y},0`, 'stone');
+    }
+    const runtimeBlock = (name, position) => ({ ...definitions[name], position: { ...position },
+        getProperties: () => ({}), entity: null, blockEntity: null, nbt: null });
+    const bot = new EventEmitter();
+    let continuationActive = false;
+    let replacementScheduled = false;
+    let removals = 0;
+    const positionKey = (position) => `${position.x},${position.y},${position.z}`;
+    Object.assign(bot, { version: '1.21.6', registry: { version: { dataVersion: 1234 }, blocksByName: definitions,
+        blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
+        itemsByName: { stone: stoneItem, cobblestone: cobblestoneItem }, items: { 1: stoneItem, 40: cobblestoneItem },
+        dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: 128 } } },
+    world: {}, game: { dimension: 'overworld', gameMode: 'creative', minY: 0, height: 128 },
+    _client: new EventEmitter(), entity: { position: { x: 2.5, y: 64, z: 0.5 }, eyeHeight: 1.62, width: 0.6, height: 1.8 },
+    interrupt_code: false, health: 20, pathfinder: { setGoal() {} },
+    inventory: { items: () => inventoryStacks, findInventoryItem(name) {
+        // Simulate support disappearing after continuation validation but before reference selection.
+        if (continuationActive && name === 'stone') world.set('0,63,0', 'air');
+        return inventoryStacks.find((item) => item.name === name);
+    } },
+    blockAt(position) { const name = world.get(positionKey(position)) ?? 'air'; return runtimeBlock(name, position); },
+    equip(item) { bot.equippedName = item.name; }, lookAt: async () => {}, stopDigging() {}, chat() {},
+    placeBlock(support, face) {
+        const position = { x: support.position.x + face.x, y: support.position.y + face.y, z: support.position.z + face.z };
+        world.set(positionKey(position), bot.equippedName);
+        if (continuationActive && positionKey(position) === '1,64,0' && !replacementScheduled) {
+            replacementScheduled = true;
+            setImmediate(() => {
+                const oldBlock = runtimeBlock('cobblestone', position);
+                const replacement = runtimeBlock('cobblestone', position);
+                world.set(positionKey(position), 'cobblestone');
+                bot.emit('blockUpdate', oldBlock, replacement);
+            });
+        }
+    },
+    dig(block) { removals++; world.set(positionKey(block.position), 'air'); },
+    });
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const agent = { name: 'Andy', bot, _schematicCommandSource: 'Builder', schematicOperationMemory: memory,
+        requestSchematicContinuationConsent: () => true,
+        actions: { async runAction(_name, callback) {
+            await callback();
+            const message = bot.output;
+            bot.output = '';
+            return { message, interrupted: false, timedout: false };
+        } } };
+    const build = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'delicate', x: 0, y: 64, z: 0 });
+    assert.equal(build.error, undefined);
+    assert.match(await executeCommand(agent, build), /completed/);
+    assert.equal(world.get('0,64,0'), 'stone', 'the production build seeds a current, source-bound operation record');
+    assert.equal(world.get('1,64,0'), 'air', 'the build cleanup removes its temporary ground-connected anchor');
+    removals = 0;
+
+    const completed = await memory.read();
+    assert.equal(completed.record.phase, 'cleanup');
+    assert.ok(completed.record.temporaryBlocks.every((entry) => entry.status === 'removed'));
+    assert.equal(await memory.update(memory.beginOperation(), { ...completed.record, phase: 'execution' }), true);
+    world.set('0,64,0', 'air');
+    world.set('0,63,0', 'stone');
+    continuationActive = true;
+    const continuation = await executeCommand(agent, buildCommand('!continueSchematic', {}));
+    assert.match(continuation, /Schematic continuation failed:.*cleanup remains unresolved/);
+    assert.equal(replacementScheduled, true, 'the continuation observed a later same-material block update');
+    assert.equal(removals, 0, 'production continuation never digs the replaced temporary block');
+    assert.equal(world.get('1,64,0'), 'cobblestone', 'the same-material replacement remains untouched');
+    const saved = await memory.read();
+    assert.equal(saved.record.phase, 'cleanup');
+    assert.equal(saved.record.temporaryBlocks[0].status, 'confirmed_placed', 'the unresolved journal entry is retained');
 });
 
 test('elevated execution journals, confirms bottom-to-top pillar placement, builds connected work, and cleans top-to-bottom', async (t) => {

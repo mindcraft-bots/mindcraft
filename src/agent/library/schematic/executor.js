@@ -406,6 +406,19 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     let memoryIdentity = null;
     let candidate = continuationCandidate;
     let temporaryBlocks = [];
+    const invalidatedTemporaryOwnership = new Set();
+    const onTemporaryBlockUpdate = (oldBlock, newBlock) => {
+        const position = newBlock?.position ?? oldBlock?.position;
+        if (!position || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) return;
+        const key = positionKey(position);
+        if (temporaryBlocks.some((entry) => positionKey(entry.position) === key &&
+            ['confirmed_placed', 'removal_pending'].includes(entry.status))) {
+            invalidatedTemporaryOwnership.add(key);
+        }
+    };
+    if (typeof bot.on === 'function' && typeof bot.removeListener === 'function') {
+        bot.on('blockUpdate', onTemporaryBlockUpdate);
+    }
     let executionSnapshots = null;
     let temporaryRecord = null;
     let temporaryCleanupComplete = true;
@@ -418,6 +431,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         if (operation.cancelled) throw executionError('SCHEMATIC_CLEAR_CANCELLED', `Schematic operation cancelled: ${operation.reason ?? 'cancelled'}`);
         assertSchematicAttemptCurrent(bot, identity, lifecycleOptions.isInterrupted);
     };
+    const hasTemporaryOwnership = async (context) => !invalidatedTemporaryOwnership.has(positionKey(context.entry.position)) &&
+        await verifyTemporaryOwnership(context);
     const cleanupOnce = async () => {
         if (operation.cleaned) return;
         operation.cleaned = true;
@@ -522,7 +537,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                         cleanupDiagnostics.push(`${key}: prior state is not air; preserving terrain or anchor`);
                         continue;
                     }
-                    if (await verifyTemporaryOwnership(Object.freeze({ bot, record: temporaryRecord,
+                    if (await hasTemporaryOwnership(Object.freeze({ bot, record: temporaryRecord,
                         entry: Object.freeze({ ...entry }), observed, recovery: false })) !== true) {
                         temporaryCleanupComplete = false;
                         cleanupDiagnostics.push(`${key}: temporary-block ownership is unverified`);
@@ -550,7 +565,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                         if (temporaryBlockSupportsOwnedTemporary(entry.position, entry, temporaryBlocks, bot, Vec3Class)) {
                             throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: removal would remove support for an unresolved temporary access block after cleanup approach`);
                         }
-                        if (!temporaryPriorIsAir(entry.priorState) || await verifyTemporaryOwnership(Object.freeze({
+                        if (!temporaryPriorIsAir(entry.priorState) || await hasTemporaryOwnership(Object.freeze({
                             bot, record: temporaryRecord, entry: Object.freeze({ ...entry }), observed: current, recovery: false,
                         })) !== true) {
                             throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: temporary-block ownership or prior state is unsafe after cleanup approach`);
@@ -1008,6 +1023,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         }
         throw error;
     } finally {
+        if (typeof bot.removeListener === 'function') bot.removeListener('blockUpdate', onTemporaryBlockUpdate);
         if (activeOperations.get(bot) === operation) activeOperations.delete(bot);
     }
 }

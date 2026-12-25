@@ -1257,6 +1257,8 @@ async function findSchematicSite(agent, { pack, name, prefix, format, mode, orie
 }
 
 async function continueSchematic(agent) {
+    let stopWatchingTemporaryBlocks = null;
+    let operationOwnedTemporary = null;
     try {
         const source = agent._schematicCommandSource;
         if (typeof source !== 'string' || !source || source === agent.name || serverProxy.isOtherAgent(source)) {
@@ -1265,8 +1267,18 @@ async function continueSchematic(agent) {
         const memory = operationMemory(agent);
         const bot = agent.bot;
         const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });
-        const operationOwnedTemporary = new Set();
+        operationOwnedTemporary = new Set();
         const temporaryPositionKey = ({ x, y, z }) => `${x},${y},${z}`;
+        if (typeof bot.on === 'function' && typeof bot.removeListener === 'function') {
+            const onBlockUpdate = (oldBlock, newBlock) => {
+                const position = newBlock?.position ?? oldBlock?.position;
+                if (position && ['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) {
+                    operationOwnedTemporary.delete(temporaryPositionKey(position));
+                }
+            };
+            bot.on('blockUpdate', onBlockUpdate);
+            stopWatchingTemporaryBlocks = () => bot.removeListener('blockUpdate', onBlockUpdate);
+        }
         let selectedRecord = null;
         let contextValidated = false;
         const currentContext = () => continuationContextMatches(agent, source, selectedRecord);
@@ -1327,6 +1339,9 @@ async function continueSchematic(agent) {
         const message = `Schematic continuation failed: ${describeSchematicFailure(error)}`;
         skills.log(agent.bot, message);
         return message;
+    } finally {
+        stopWatchingTemporaryBlocks?.();
+        operationOwnedTemporary.clear();
     }
 }
 
