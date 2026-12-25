@@ -590,7 +590,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
         throw new TypeError('schematic access requires a bot and a small positive attempt bound');
     }
     return async ({ position, reviewedSpatialPolicy, validateLifecycle = () => {}, timeoutMs = 30_000,
-        purpose = 'schematic-placement', placeTemporaryBlock, temporaryBlockLimit = 0 } = {}) => {
+        purpose = 'schematic-placement', placeTemporaryBlock, temporaryBlockLimit = 0, signal } = {}) => {
         if (!position || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) {
             throw new Error('schematic access requires an exact integer target position');
         }
@@ -626,17 +626,28 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                 try {
                     const interrupted = new Promise((_, reject) => {
                         timer = setTimeout(() => reject(new Error('creative flight access timed out')), timeoutMs);
-                        cancellationPoll = setInterval(() => {
+                        if (signal) {
+                            const abortFlight = () => reject(signal.reason instanceof Error
+                                ? signal.reason : new Error('creative flight access cancelled'));
+                            signal.addEventListener('abort', abortFlight, { once: true });
+                            if (signal.aborted) abortFlight();
+                            cancellationPoll = { abortFlight, signal };
+                        }
+                        const lifecyclePoll = setInterval(() => {
                             try { assertSchematicAccessCurrent(bot, identity, validateLifecycle); }
                             catch (error) { reject(error); }
                         }, 10);
+                        const priorPoll = cancellationPoll;
+                        cancellationPoll = { ...(priorPoll ?? {}), lifecyclePoll };
                     });
                     const outcome = await Promise.race([drainedFlight, interrupted]);
                     if (outcome.error) throw outcome.error;
                     assertSchematicAccessCurrent(bot, identity, validateLifecycle);
                 } catch (error) {
                     clearTimeout(timer);
-                    clearInterval(cancellationPoll);
+                    if (cancellationPoll?.lifecyclePoll) clearInterval(cancellationPoll.lifecyclePoll);
+                    else clearInterval(cancellationPoll);
+                    cancellationPoll?.signal?.removeEventListener('abort', cancellationPoll.abortFlight);
                     // Mineflayer's flyTo loop reads its mutable destination each step. Stop flight
                     // and retarget it to the current pose, then drain its promise before allowing
                     // the caller's operation cleanup to run. Never let an abandoned flight keep
@@ -652,7 +663,9 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                     throw error;
                 } finally {
                     clearTimeout(timer);
-                    clearInterval(cancellationPoll);
+                    if (cancellationPoll?.lifecyclePoll) clearInterval(cancellationPoll.lifecyclePoll);
+                    else clearInterval(cancellationPoll);
+                    cancellationPoll?.signal?.removeEventListener('abort', cancellationPoll.abortFlight);
                 }
                 assertSchematicAccessCurrent(bot, identity, validateLifecycle);
                 const feet = bot.entity.position;

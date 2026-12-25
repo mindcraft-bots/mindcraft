@@ -392,12 +392,16 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const active = activeOperations.get(bot);
         active.cancelled = true;
         active.reason = 'replacement';
-        try { active.stop(); } catch { /* The owner check remains authoritative if adapter cleanup fails. */ }
+        const cancellation = executionError('SCHEMATIC_CLEAR_CANCELLED', 'Schematic operation cancelled: replacement');
+        try { active.accessController?.abort(cancellation); } catch { /* Cleanup remains authoritative if cancellation fails. */ }
+        if (!active.accessController) {
+            try { active.stop(); } catch { /* The owner check remains authoritative if adapter cleanup fails. */ }
+        }
         throw executionError('SCHEMATIC_OPERATION_BUSY', 'A schematic operation is already active for this bot');
     }
 
     const identity = continuationCandidate?.site?.attemptIdentity ?? captureSchematicAttemptIdentity(bot);
-    const operation = { identity, cancelled: false, reason: null, stop };
+    const operation = { identity, cancelled: false, reason: null, stop, accessController: null };
     activeOperations.set(bot, operation);
     let memoryIdentity = null;
     let candidate = continuationCandidate;
@@ -922,18 +926,38 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
                     throw new RangeError('accessTimeoutMs must be an integer from 1 through 30000');
                 }
+                const accessController = new AbortController();
+                operation.accessController = accessController;
+                const accessPromise = Promise.resolve().then(() => ensureAccess(Object.freeze({ bot, cell,
+                    position: cell.position, Vec3Class, timeoutMs,
+                    purpose: 'schematic-placement', policy: mode, candidate,
+                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar),
+                    temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
+                    placeTemporaryBlock: placeAccessTemporaryBlock, validateLifecycle: check,
+                    signal: accessController.signal })));
+                const drainedAccess = accessPromise.then((value) => ({ value }), (error) => ({ error }));
                 let timer;
                 let access;
                 try {
-                    access = await Promise.race([ensureAccess(Object.freeze({ bot, cell, position: cell.position,
-                        Vec3Class, timeoutMs,
-                        purpose: 'schematic-placement', policy: mode, candidate,
-                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar),
-                        temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
-                        placeTemporaryBlock: placeAccessTemporaryBlock, validateLifecycle: check })),
-                    new Promise((_, reject) => { timer = setTimeout(() => reject(executionError('SCHEMATIC_ACCESS_FAILED',
-                        `Physical access timed out at ${positionKey(cell.position)}`)), timeoutMs); })]);
-                } finally { clearTimeout(timer); }
+                    const outcome = await Promise.race([drainedAccess,
+                        new Promise((_, reject) => { timer = setTimeout(() => {
+                            const timeoutError = executionError('SCHEMATIC_ACCESS_FAILED',
+                                `Physical access timed out at ${positionKey(cell.position)}`);
+                            accessController.abort(timeoutError);
+                            reject(timeoutError);
+                        }, timeoutMs); })]);
+                    if (outcome.error) throw outcome.error;
+                    access = outcome.value;
+                } catch (error) {
+                    accessController.abort(error);
+                    // A timeout/cancellation must not advance into journal cleanup while the movement
+                    // adapter still owns a physical flight promise.
+                    await drainedAccess;
+                    throw error;
+                } finally {
+                    clearTimeout(timer);
+                    if (operation.accessController === accessController) operation.accessController = null;
+                }
                 check();
                 if (access === false) throw executionError('SCHEMATIC_ACCESS_FAILED',
                     `Physical access failed at ${positionKey(cell.position)}`);
@@ -1041,6 +1065,10 @@ export function cancelSchematicExecution(bot, reason = 'explicit-stop') {
     if (!operation) return false;
     operation.cancelled = true;
     operation.reason = reason;
-    try { operation.stop(); } catch { /* Cancellation remains effective even when adapters fail. */ }
+    const cancellation = executionError('SCHEMATIC_CLEAR_CANCELLED', `Schematic operation cancelled: ${reason}`);
+    try { operation.accessController?.abort(cancellation); } catch { /* Cleanup remains authoritative if cancellation fails. */ }
+    if (!operation.accessController) {
+        try { operation.stop(); } catch { /* Cancellation remains effective even when adapters fail. */ }
+    }
     return true;
 }

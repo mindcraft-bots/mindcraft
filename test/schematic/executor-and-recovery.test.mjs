@@ -2056,6 +2056,47 @@ test('executor checks cancellation immediately after access and never edits the 
     assert.equal(placements, 0);
 });
 
+test('executor access timeout drains creative flight before cleanup or ownership release', async () => {
+    const f = executionFixture();
+    f.bot.entity = { position: { x: 0.5, y: 64, z: 10.5 }, eyeHeight: 1.62, isFlying: true };
+    f.bot.game.gameMode = 'creative';
+    let settleFlight;
+    let signalFlightStarted;
+    const flightStarted = new Promise((resolve) => { signalFlightStarted = resolve; });
+    let stopped = false;
+    let cleanupCalls = 0;
+    f.bot.creative = {
+        flyTo() {
+            signalFlightStarted();
+            return new Promise((resolve) => { settleFlight = resolve; });
+        },
+        stopFlying() { stopped = true; },
+    };
+    const reachAccess = createSchematicReachAccessAdapter({ bot: f.bot, Vec3Class: f.Vec3Class });
+    const reviewedSpatialPolicy = { bounds: { min: { x: -3, y: 60, z: -2 }, maxExclusive: { x: 4, y: 80, z: 13 } },
+        footprint: f.schematic.cells.map(({ name, position }) => ({ name, position })) };
+    const execution = executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, now: () => 0, accessTimeoutMs: 20,
+        placementOptions: { mode: 'delicate' },
+        ensureAccess: (access) => reachAccess({ ...access, timeoutMs: 1_000, reviewedSpatialPolicy }),
+        placeCell: () => assert.fail('placement must not begin after access timeout'),
+        cleanup: () => { cleanupCalls++; },
+    });
+    await flightStarted;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(stopped, true, 'executor timeout must signal the movement adapter to stop flight');
+    assert.equal(cleanupCalls, 0, 'cleanup must wait while the flight promise is unsettled');
+    await assert.rejects(executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, now: () => 0, placementOptions: { mode: 'delicate' },
+        placeCell: () => {}, cleanup: () => {},
+    }), { code: 'SCHEMATIC_OPERATION_BUSY' }, 'the timed-out operation retains ownership while flight drains');
+
+    f.bot.entity.position = { x: 0.5, y: 64, z: 10.5 };
+    settleFlight();
+    await assert.rejects(execution, { code: 'SCHEMATIC_ACCESS_FAILED' });
+    assert.equal(cleanupCalls, 1, 'cleanup starts only after the creative flight promise settles');
+});
+
 test('access hooks are bounded and route temporary scaffolding through the shared journal and cleanup', async (t) => {
     const f = elevatedExecutionFixture();
     const root = await temporaryRoot(t);
