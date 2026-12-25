@@ -10,7 +10,8 @@ import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS, resolveSchematicPlacementOptions }
     from '../../src/agent/library/schematic/placement-options.js';
 import { planDelicateSchematicSite, revalidateClearingSchematicSite, validateDelicatePlacementSupport }
     from '../../src/agent/library/schematic/site-validation.js';
-import { applySchematicElevation, resolveSchematicCapabilities } from '../../src/agent/library/schematic/site-validation.js';
+import { applySchematicElevation, createSchematicRejectionEvidence, resolveSchematicCapabilities }
+    from '../../src/agent/library/schematic/site-validation.js';
 import { createRaiseSiteEvaluator, raisePlannerLimits, revalidateRaiseSchematicSite } from '../../src/agent/library/schematic/raise-planner.js';
 import { evaluateSchematicSite } from '../../src/agent/library/schematic/site-evaluators.js';
 import { executeSchematic } from '../../src/agent/library/schematic/executor.js';
@@ -552,6 +553,87 @@ test('nearest rejection ranks the evaluated placement coordinate instead of the 
         assert.equal(error.evidence.candidateDistanceSquared, 0);
         assert.equal(error.evidence.candidateRank, 1);
         assert.equal(error.evidence.missingSupportCount, 2);
+        return true;
+    });
+});
+
+test('resource rejection evidence normalizes bounded candidate context and freezes nested counts', () => {
+    const evidence = createSchematicRejectionEvidence({ requestedOrigin: { x: 0, y: 64, z: 0 },
+        baseOrigin: { x: 4, y: 61, z: -2 }, placementOrigin: { x: 4, y: 67, z: -2 }, elevation: 6,
+        reason: 'insufficient_resources', resourceShortfall: { required: 12, available: 5, missing: 7,
+            diagnostic: `Missing 7 eligible blocks after schematic reservations. ${'x'.repeat(600)}`, inventory: ['raw'] } });
+
+    assert.equal(evidence.reason, 'insufficient_resources');
+    assert.deepEqual(evidence.baseOrigin, { x: 4, y: 61, z: -2 });
+    assert.deepEqual(evidence.placementOrigin, { x: 4, y: 67, z: -2 });
+    assert.equal(evidence.elevation, 6);
+    assert.deepEqual(evidence.resourceShortfall, { required: 12, available: 5, missing: 7,
+        diagnostic: `Missing 7 eligible blocks after schematic reservations. ${'x'.repeat(512 - 'Missing 7 eligible blocks after schematic reservations. '.length)}` });
+    assert.equal(Object.isFrozen(evidence), true);
+    assert.equal(Object.isFrozen(evidence.baseOrigin), true);
+    assert.equal(Object.isFrozen(evidence.resourceShortfall), true);
+    assert.equal('inventory' in evidence.resourceShortfall, false);
+});
+
+test('malformed resource rejection context is downgraded to unavailable evidence', () => {
+    const base = { x: 1, y: 60, z: 2 };
+    const valid = { requestedOrigin: { x: 0, y: 64, z: 0 }, baseOrigin: base,
+        placementOrigin: { x: 1, y: 64, z: 2 }, elevation: 4, reason: 'insufficient_resources',
+        resourceShortfall: { required: 8, available: 3, missing: 5, diagnostic: '5 eligible blocks are needed' } };
+    const malformed = [
+        { ...valid, resourceShortfall: { ...valid.resourceShortfall, required: -1 } },
+        { ...valid, resourceShortfall: { ...valid.resourceShortfall, missing: 4 } },
+        { ...valid, baseOrigin: null },
+        { ...valid, placementOrigin: { x: 1, y: 65, z: 2 } },
+        { ...valid, elevation: 33 },
+        { ...valid, resourceShortfall: { ...valid.resourceShortfall, diagnostic: '' } },
+    ];
+
+    for (const context of malformed) {
+        const evidence = createSchematicRejectionEvidence(context);
+        assert.equal(evidence.reason, 'unavailable');
+        assert.equal(evidence.baseOrigin, null);
+        assert.equal(evidence.elevation, null);
+        assert.equal(evidence.resourceShortfall, null);
+    }
+});
+
+test('ranked and search-stop rejection evidence preserve normalized resource context', async () => {
+    const resourceEvidence = createSchematicRejectionEvidence({
+        baseOrigin: { x: 0, y: 64, z: 0 }, placementOrigin: { x: 0, y: 66, z: 0 }, elevation: 2,
+        reason: 'insufficient_resources', resourceShortfall: { required: 9, available: 4, missing: 5,
+            diagnostic: '5 eligible blocks are needed after schematic reservations' },
+    });
+    const rankedFixture = fixture();
+    await assert.rejects(runPolicySearch(rankedFixture, { radius: 0 }, () => ({ complete: false, evidence: resourceEvidence })),
+        (error) => {
+            assert.equal(error.code, 'SCHEMATIC_NO_SITE');
+            assert.equal(error.evidence.reason, 'insufficient_resources');
+            assert.deepEqual(error.evidence.baseOrigin, { x: 0, y: 64, z: 0 });
+            assert.equal(error.evidence.elevation, 2);
+            assert.deepEqual(error.evidence.resourceShortfall, resourceEvidence.resourceShortfall);
+            assert.equal(Object.isFrozen(error.evidence.resourceShortfall), true);
+            return true;
+        });
+
+    const stoppedFixture = fixture();
+    const scanContext = createSchematicScanContext(stoppedFixture.bot, options({ maxWorldReads: 1 }));
+    await assert.rejects(runPolicySearch(stoppedFixture, { radius: 1, scanContext }, async (schematic, scan) => {
+        if (schematic.origin.x === 0 && schematic.origin.y === 64 && schematic.origin.z === 0) {
+            return { complete: false, evidence: resourceEvidence };
+        }
+        await scan.readBlock(Vec3, schematic.origin);
+        await scan.readBlock(Vec3, { ...schematic.origin, x: schematic.origin.x + 1 });
+        return { complete: false };
+    }), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_SITE_BUDGET');
+        assert.equal(error.evidence.searchStopped, true);
+        assert.equal(error.evidence.truncationReason, 'read_budget');
+        assert.equal(error.evidence.reason, 'insufficient_resources');
+        assert.deepEqual(error.evidence.baseOrigin, { x: 0, y: 64, z: 0 });
+        assert.equal(error.evidence.elevation, 2);
+        assert.deepEqual(error.evidence.resourceShortfall, resourceEvidence.resourceShortfall);
+        assert.equal(Object.isFrozen(error.evidence.resourceShortfall), true);
         return true;
     });
 });

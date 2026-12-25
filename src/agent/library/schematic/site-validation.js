@@ -39,16 +39,43 @@ function evidencePosition(position) {
 /** Retain only bounded diagnostic primitives; world snapshots and arbitrary error data never escape. */
 export function createSchematicRejectionEvidence({
     requestedOrigin = null, placementOrigin = null, reason = 'policy_rejection', blocker = null,
-    observationPosition = null, missingSupportCount = null, clearing = 'unproven', destructive = 'unproven',
+    observationPosition = null, missingSupportCount = null, baseOrigin = null, elevation = null,
+    resourceShortfall = null, clearing = 'unproven', destructive = 'unproven',
 } = {}) {
-    const allowedReasons = new Set(['obstruction', 'missing_support', 'unavailable', 'bounds', 'policy_rejection']);
+    const allowedReasons = new Set(['obstruction', 'missing_support', 'unavailable', 'bounds', 'policy_rejection',
+        'insufficient_resources']);
     const allowedRemedies = new Set(['could_help_with_consent', 'cannot_help', 'unproven', 'does_not_resolve', 'unavailable']);
     const safeBlocker = blocker && typeof blocker.name === 'string'
         ? Object.freeze({ name: blocker.name.slice(0, 128), position: evidencePosition(blocker.position) }) : null;
+    const safeRequestedOrigin = evidencePosition(requestedOrigin);
+    const safePlacementOrigin = evidencePosition(placementOrigin);
+    const safeBaseOrigin = evidencePosition(baseOrigin);
+    const safeElevation = Number.isSafeInteger(elevation) && elevation >= 0 && elevation <= MAX_SCHEMATIC_ELEVATION
+        ? elevation : null;
+    const validShortfall = resourceShortfall && typeof resourceShortfall === 'object' && !Array.isArray(resourceShortfall)
+        ? resourceShortfall : null;
+    const required = validShortfall?.required;
+    const available = validShortfall?.available;
+    const missing = validShortfall?.missing;
+    const diagnostic = validShortfall?.diagnostic;
+    const validResourceContext = reason === 'insufficient_resources' && safeBaseOrigin && safePlacementOrigin &&
+        safeElevation !== null && safeBaseOrigin.x === safePlacementOrigin.x &&
+        safeBaseOrigin.z === safePlacementOrigin.z && safeBaseOrigin.y + safeElevation === safePlacementOrigin.y &&
+        Number.isSafeInteger(required) && required >= 0 && Number.isSafeInteger(available) && available >= 0 &&
+        Number.isSafeInteger(missing) && missing >= 0 && required > available && missing === required - available &&
+        typeof diagnostic === 'string' && diagnostic.trim().length > 0;
+    const normalizedReason = reason === 'insufficient_resources'
+        ? (validResourceContext ? reason : 'unavailable')
+        : (allowedReasons.has(reason) ? reason : 'policy_rejection');
+    const safeResourceShortfall = validResourceContext ? Object.freeze({ required, available, missing,
+        diagnostic: diagnostic.slice(0, 512) }) : null;
     return Object.freeze({
-        requestedOrigin: evidencePosition(requestedOrigin),
-        placementOrigin: evidencePosition(placementOrigin),
-        reason: allowedReasons.has(reason) ? reason : 'policy_rejection',
+        requestedOrigin: safeRequestedOrigin,
+        placementOrigin: safePlacementOrigin,
+        reason: normalizedReason,
+        baseOrigin: validResourceContext ? safeBaseOrigin : null,
+        elevation: validResourceContext ? safeElevation : null,
+        resourceShortfall: safeResourceShortfall,
         blocker: safeBlocker,
         observationPosition: evidencePosition(observationPosition),
         missingSupportCount: Number.isSafeInteger(missingSupportCount) && missingSupportCount >= 0 ? missingSupportCount : null,
