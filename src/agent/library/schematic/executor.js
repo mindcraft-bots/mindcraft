@@ -75,14 +75,41 @@ function temporaryBlockSupportsSensitiveFinalCell(bot, position, plan) {
     });
 }
 
+function temporaryBlockIsBotFooting(bot, position) {
+    const feet = bot?.entity?.position;
+    return Boolean(feet && Math.floor(feet.x) === position.x && Math.floor(feet.y) - 1 === position.y &&
+        Math.floor(feet.z) === position.z);
+}
+
+function temporaryBlockOccupiesBotBody(bot, position) {
+    const feet = bot?.entity?.position;
+    if (!feet) return false;
+    const x = Math.floor(feet.x);
+    const y = Math.floor(feet.y);
+    const z = Math.floor(feet.z);
+    return position.x === x && position.z === z && (position.y === y || position.y === y + 1);
+}
+
+function temporaryBlockSupportsOwnedTemporary(position, entry, entries, bot, Vec3Class) {
+    const entryIndex = entries.indexOf(entry);
+    return entries.slice(entryIndex + 1).some((dependent) => {
+        if (!['confirmed_placed', 'removal_pending'].includes(dependent.status) ||
+            Math.abs(dependent.position.x - position.x) + Math.abs(dependent.position.y - position.y) +
+            Math.abs(dependent.position.z - position.z) !== 1) return false;
+        return temporaryStateMatches(readExact(bot, Vec3Class, dependent.position), dependent.expectedState);
+    });
+}
+
 function temporaryPriorIsAir(state) {
     return schematicAirNames.has(persistedStateName(state));
 }
 
-function reviewedSpatialPolicyFor(plan) {
+function reviewedSpatialPolicyFor(plan, pillar = null) {
     if (!plan?.origin || !plan?.size || !Array.isArray(plan.cells)) return undefined;
     const { origin, size, cells } = plan;
-    const min = { x: origin.x - 1, y: origin.y - 1, z: origin.z - 1 };
+    const lowerY = Number.isSafeInteger(plan.baseOrigin?.y) ? plan.baseOrigin.y : origin.y;
+    const min = { x: origin.x - 1, y: Math.min(origin.y - 1, lowerY - 1,
+        Number.isSafeInteger(pillar?.anchor?.y) ? pillar.anchor.y : origin.y - 1), z: origin.z - 1 };
     const maxExclusive = { x: origin.x + size.x + 1, y: origin.y + size.y + 1, z: origin.z + size.z + 1 };
     if (![...Object.values(min), ...Object.values(maxExclusive)].every(Number.isSafeInteger)) {
         throw executionError('SCHEMATIC_ACCESS_FAILED', 'Reviewed schematic access envelope exceeds safe world coordinates');
@@ -143,8 +170,10 @@ export async function reconcileSchematicTemporaryBlocks({ bot, memory, memoryIde
         throw executionError('SCHEMATIC_PERSISTENCE_FAILED', 'Temporary-block cleanup phase could not be persisted');
     }
     const bounds = verifiedSchematicDimensionBounds(bot);
+    const recoveryPlacementOrder = new Map(entries.map((entry, index) => [entry, index]));
     for (const entry of [...entries].sort((left, right) => right.position.y - left.position.y ||
-        left.position.x - right.position.x || left.position.z - right.position.z)) {
+        recoveryPlacementOrder.get(right) - recoveryPlacementOrder.get(left) || left.position.x - right.position.x ||
+        left.position.z - right.position.z)) {
         assertCurrent();
         const key = positionKey(entry.position);
         if (entry.status === 'removed') continue;
@@ -192,6 +221,14 @@ export async function reconcileSchematicTemporaryBlocks({ bot, memory, memoryIde
             unresolved.push(`${key}: removal could damage a dependent final block`);
             continue;
         }
+        if (temporaryBlockIsBotFooting(bot, entry.position)) {
+            unresolved.push(`${key}: removal would remove bot footing`);
+            continue;
+        }
+        if (temporaryBlockSupportsOwnedTemporary(entry.position, entry, entries, bot, Vec3Class)) {
+            unresolved.push(`${key}: removal would remove support for an unresolved temporary access block`);
+            continue;
+        }
         if (!temporaryPriorIsAir(entry.priorState)) {
             unresolved.push(`${key}: journaled prior state is not air; preserving terrain or an anchor`);
             continue;
@@ -208,7 +245,7 @@ export async function reconcileSchematicTemporaryBlocks({ bot, memory, memoryIde
         assertCurrent();
         await removeTemporaryBlock(Object.freeze({ bot, position: Object.freeze({ ...entry.position }),
             expectedState: entry.expectedState, sourceIdentity: record, validateLifecycle: assertCurrent, recovery: true,
-            reviewedSpatialPolicy: reviewedSpatialPolicyFor(finalPlan) }));
+            reviewedSpatialPolicy: reviewedSpatialPolicyFor({ ...finalPlan, baseOrigin: record.baseOrigin }) }));
         assertCurrent();
         await settle({ bot, position: entry.position, temporary: true, recovery: true, phase: 'remove' });
         assertCurrent();
@@ -341,6 +378,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     let memoryIdentity = null;
     let candidate = continuationCandidate;
     let temporaryBlocks = [];
+    let executionSnapshots = null;
     let temporaryRecord = null;
     let temporaryCleanupComplete = true;
     const cleanupDiagnostics = [];
@@ -370,8 +408,33 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     throw executionError('SCHEMATIC_PERSISTENCE_FAILED', 'Temporary-block cleanup phase could not be persisted');
                 }
                 const cleanupBounds = verifiedSchematicDimensionBounds(bot);
+                const checkCleanupIdentity = () => {
+                    assertSchematicAttemptCurrent(bot, identity, () => false);
+                    if (operationMemory && !operationMemory.isCurrent(memoryIdentity)) {
+                        throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Temporary cleanup lost operation memory ownership');
+                    }
+                };
+                if (temporaryBlocks.some((entry) => entry.status !== 'removed' && temporaryBlockIsBotFooting(bot, entry.position)) &&
+                    typeof ensureAccess === 'function') {
+                    const lowest = [...temporaryBlocks].filter((entry) => entry.status !== 'removed')
+                        .sort((left, right) => left.position.y - right.position.y || left.position.x - right.position.x ||
+                            left.position.z - right.position.z)[0];
+                    const retreatSupport = candidate.site.pillar?.anchor ?? (lowest
+                        ? { x: lowest.position.x, y: lowest.position.y - 1, z: lowest.position.z } : null);
+                    const support = retreatSupport ? readExact(bot, Vec3Class, retreatSupport) : null;
+                    if (support?.boundingBox === 'block' && !schematicAirNames.has(support.name) &&
+                        !/(?:water|lava)/i.test(support.name)) {
+                        await ensureAccess(Object.freeze({ bot, position: retreatSupport, purpose: 'scaffold-retreat',
+                            Vec3Class, timeoutMs: Math.min(options.accessTimeoutMs ?? 30_000, 30_000),
+                            reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar),
+                            validateLifecycle: checkCleanupIdentity }));
+                        checkCleanupIdentity();
+                    }
+                }
+                const cleanupPlacementOrder = new Map(temporaryBlocks.map((entry, index) => [entry, index]));
                 for (const entry of [...temporaryBlocks].sort((left, right) => right.position.y - left.position.y ||
-                    left.position.x - right.position.x || left.position.z - right.position.z)) {
+                    cleanupPlacementOrder.get(right) - cleanupPlacementOrder.get(left) || left.position.x - right.position.x ||
+                    left.position.z - right.position.z)) {
                     if (entry.status === 'removed') continue;
                     if (entry.position.y < cleanupBounds.minY || entry.position.y >= cleanupBounds.maxYExclusive) {
                         temporaryCleanupComplete = false;
@@ -390,9 +453,11 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     const finalCells = candidate.site.plan.cells.filter((cell) => !schematicAirNames.has(cell.name));
                     if (entry.position.x === anchor.x && entry.position.y === anchor.y && entry.position.z === anchor.z ||
                         finalCells.some((cell) => positionKey(cell.position) === key) ||
-                        temporaryBlockSupportsSensitiveFinalCell(bot, entry.position, candidate.site.plan)) {
+                        temporaryBlockSupportsSensitiveFinalCell(bot, entry.position, candidate.site.plan) ||
+                        temporaryBlockIsBotFooting(bot, entry.position) ||
+                        temporaryBlockSupportsOwnedTemporary(entry.position, entry, temporaryBlocks, bot, Vec3Class)) {
                         temporaryCleanupComplete = false;
-                        cleanupDiagnostics.push(`${key}: protected anchor, final block, or dependent final block`);
+                        cleanupDiagnostics.push(`${key}: protected anchor, final block, dependent final block, bot footing, or unresolved temporary support`);
                         continue;
                     }
                     const observed = readExact(bot, Vec3Class, entry.position);
@@ -441,16 +506,10 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                         temporaryCleanupComplete = false;
                         throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Removal intent could not be persisted at ${positionKey(entry.position)}`);
                     }
-                    const checkCleanupIdentity = () => {
-                        assertSchematicAttemptCurrent(bot, identity, () => false);
-                        if (operationMemory && !operationMemory.isCurrent(memoryIdentity)) {
-                            throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Temporary cleanup lost operation memory ownership');
-                        }
-                    };
                     checkCleanupIdentity();
                     await removeTemporaryBlock(Object.freeze({ bot, position: entry.position,
                         expectedState: entry.expectedState, sourceIdentity, validateLifecycle: checkCleanupIdentity,
-                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan) }));
+                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar) }));
                     checkCleanupIdentity();
                     await settle({ bot, position: entry.position, temporary: true, phase: 'remove' });
                     checkCleanupIdentity();
@@ -489,7 +548,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         }
         check();
     };
-    const placeAccessTemporaryBlock = async ({ position, expectedState, priorState } = {}) => {
+    const placeAccessTemporaryBlock = async ({ position, expectedState, priorState, validateGroundSupport } = {}) => {
         check();
         if (!position || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis])) ||
             typeof expectedState !== 'string' || !/^(?:minecraft:)?[a-z0-9_]+$/.test(expectedState)) {
@@ -502,17 +561,59 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const key = positionKey(position);
         const finalPositions = new Set(candidate.site.plan.cells.filter((cell) => !schematicAirNames.has(cell.name))
             .map((cell) => positionKey(cell.position)));
-        if (finalPositions.has(key) || temporaryBlocks.some((entry) => positionKey(entry.position) === key)) {
+        const baseOrigin = candidate.site.plan.baseOrigin ?? candidate.site.plan.origin;
+        const groundAnchor = { x: baseOrigin.x, y: baseOrigin.y - 1, z: baseOrigin.z };
+        const plannedAnchor = candidate.site.pillar?.anchor;
+        if (finalPositions.has(key) || positionKey(groundAnchor) === key ||
+            plannedAnchor && positionKey(plannedAnchor) === key || temporaryBlockOccupiesBotBody(bot, position) ||
+            temporaryBlocks.some((entry) => positionKey(entry.position) === key)) {
             throw executionError('SCHEMATIC_ACCESS_FAILED', `Access scaffolding overlaps a final or temporary block at ${key}`);
         }
         const bounds = verifiedSchematicDimensionBounds(bot);
         if (!bounds || position.y < bounds.minY || position.y >= bounds.maxYExclusive) {
             throw executionError('SCHEMATIC_ACCESS_FAILED', `Access scaffolding is outside verified dimension bounds at ${key}`);
         }
-        const observed = readExact(bot, Vec3Class, position);
+        const spatial = reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar);
+        const withinEnvelope = (node) => node.x >= spatial.bounds.min.x && node.x < spatial.bounds.maxExclusive.x &&
+            node.y >= spatial.bounds.min.y && node.y < spatial.bounds.maxExclusive.y &&
+            node.z >= spatial.bounds.min.z && node.z < spatial.bounds.maxExclusive.z;
+        if (!withinEnvelope(position) || !withinEnvelope({ ...position, y: position.y + 1 })) {
+            throw executionError('SCHEMATIC_ACCESS_FAILED', `Access scaffold is outside the validated non-final access envelope at ${key}`);
+        }
+        const { block: observedBlock, snapshot: observed } = readExactBlock(bot, Vec3Class, position);
         const expectedPrior = priorState ?? `minecraft:${observed.name}`;
-        if (!temporaryStateMatches(observed, expectedPrior) || !temporaryPriorIsAir(expectedPrior)) {
+        if (!temporaryStateMatches(observed, expectedPrior) || !temporaryPriorIsAir(expectedPrior) ||
+            observedBlock?.entity != null || observedBlock?.blockEntity != null || observedBlock?.nbt != null ||
+            /(?:water|lava)/i.test(observed.name) || observed.attached !== '[null,null,null,null]') {
             throw executionError('SCHEMATIC_ACCESS_FAILED', `Access scaffolding prior state changed at ${key}`);
+        }
+        const materialName = persistedStateName(expectedState);
+        const material = bot.registry?.blocksByName?.[materialName];
+        const inventory = freshInventoryCounts(bot);
+        if (!material || material.name !== materialName || material.boundingBox !== 'block' || material.gravity === true ||
+            material.falling === true || material.blockEntity != null || material.blockEntityType != null ||
+            material.interactive === true || /(?:water|lava)/i.test(materialName) || !inventory) {
+            throw executionError('SCHEMATIC_INVENTORY_CHANGED', `Access material ${materialName} is not verified as an eligible disposable inventory block`);
+        }
+        const finalNeeds = new Map();
+        for (const cell of candidate.site.plan.cells) {
+            if (schematicAirNames.has(cell.name)) continue;
+            const current = executionSnapshots?.[cell.index];
+            if (!current || !schematicCellSatisfied(current, cell)) {
+                finalNeeds.set(cell.name, (finalNeeds.get(cell.name) ?? 0) + 1);
+            }
+        }
+        const pendingTemporaryNeeds = new Map();
+        for (const entry of temporaryBlocks) {
+            if (entry.status === 'planned' || entry.status === 'placement_pending') {
+                const name = persistedStateName(entry.expectedState);
+                pendingTemporaryNeeds.set(name, (pendingTemporaryNeeds.get(name) ?? 0) + 1);
+            }
+        }
+        const required = (finalNeeds.get(materialName) ?? 0) + (pendingTemporaryNeeds.get(materialName) ?? 0) + 1;
+        if ((inventory.get(materialName) ?? 0) < required) {
+            throw executionError('SCHEMATIC_INVENTORY_CHANGED',
+                `Combined pillar, scaffold, anchor, and schematic reservations require ${required} ${materialName}; ${inventory.get(materialName) ?? 0} are available`);
         }
         const entry = { position: { x: position.x, y: position.y, z: position.z },
             priorState: expectedPrior, expectedState: expectedState.startsWith('minecraft:') ? expectedState : `minecraft:${expectedState}`,
@@ -529,7 +630,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const cell = Object.freeze({ index: -1, name, stateId: definition.defaultState,
             properties: Object.freeze({}), position: entry.position });
         await placeCell(Object.freeze({ bot, cell, position: entry.position, Vec3Class, sourceIdentity,
-            temporary: true, access: true, validateLifecycle: check }));
+            temporary: true, access: true, reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan,
+                candidate.site.pillar), validateLifecycle: check, validateGroundSupport }));
         check();
         await settle({ bot, cell, position: entry.position, temporary: true, access: true, phase: 'place' });
         check();
@@ -574,6 +676,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             await revalidate(bot, candidate, lifecycleOptions);
         check();
         const snapshots = [...fresh.snapshots];
+        executionSnapshots = snapshots;
         const plan = candidate.site.plan;
         const capabilityOptions = Object.hasOwn(planOptions, 'allowMidAir') ? { allowMidAir: planOptions.allowMidAir } : {};
         const capabilities = resolveSchematicCapabilities(bot, capabilityOptions);
@@ -621,7 +724,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 const cell = Object.freeze({ index: -1, name, stateId: definition.defaultState,
                     properties: Object.freeze({}), position: entry.position });
                 await placeCell(Object.freeze({ bot, cell, position: entry.position, Vec3Class, sourceIdentity,
-                    temporary: true, validateLifecycle: check }));
+                    temporary: true, reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan,
+                        candidate.site.pillar), validateLifecycle: check }));
                 check();
                 await settle({ bot, cell, position: entry.position, temporary: true, phase: 'place' });
                 check();
@@ -745,7 +849,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 }
                 await digObstruction(Object.freeze({ bot, cell, position: cell.position, block: immediate.block, sourceIdentity,
                     candidate, policy: mode, validateLifecycle: check,
-                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan) }));
+                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar) }));
                 check();
                 expected = readExact(bot, Vec3Class, cell.position);
                 if (!schematicAirNames.has(expected.name)) {
@@ -772,7 +876,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     access = await Promise.race([ensureAccess(Object.freeze({ bot, cell, position: cell.position,
                         Vec3Class, timeoutMs,
                         purpose: 'schematic-placement', policy: mode, candidate,
-                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan),
+                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar),
                         temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
                         placeTemporaryBlock: placeAccessTemporaryBlock, validateLifecycle: check })),
                     new Promise((_, reject) => { timer = setTimeout(() => reject(executionError('SCHEMATIC_ACCESS_FAILED',
@@ -791,7 +895,10 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 throw executionError('SCHEMATIC_SITE_CHANGED', `Schematic target changed immediately before placement at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
             await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class, sourceIdentity,
-                validateLifecycle: check }));
+                validateLifecycle: check,
+                ...(typeof ensureAccess === 'function' ? { placeTemporaryBlock: placeAccessTemporaryBlock,
+                    temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
+                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar) } : {}) }));
             check();
             await settle({ bot, cell, position: cell.position });
             check();
@@ -800,6 +907,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Placement was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
             snapshots[cell.index] = placed;
+            executionSnapshots[cell.index] = placed;
             completed.add(cell.index);
         }
 

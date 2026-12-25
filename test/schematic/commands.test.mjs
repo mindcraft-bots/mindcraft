@@ -36,6 +36,10 @@ function minimalSponge(state = 'stone') {
         byteArray('BlockData', [0])]);
 }
 
+function groundedColumn(x, z, top = 63) {
+    return new Map(Array.from({ length: top + 1 }, (_, y) => [`${x},${y},${z}`, 'stone']));
+}
+
 async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 128,
     botPosition = { x: 0.5, y: 64, z: 0.5 }, entityHeight = 1.8,
     defaultBlock = 'air', schematicState = 'stone', onEquip = () => {}, inventoryItems = [],
@@ -86,6 +90,9 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
         equip: () => { onEquip({ bot, world }); return Promise.resolve(); },
         lookAt: () => Promise.resolve(), stopDigging() {}, chat() {},
         placeBlock(support, face) {
+            assert.equal(support?.boundingBox, 'block', 'every vanilla placement reference must be a solid block');
+            assert.ok(!['air', 'cave_air', 'void_air', 'water', 'lava'].includes(support?.name),
+                'air and liquid references are never sent to placeBlock');
             placements++;
             events.push('place');
             world.set(`${support.position.x + face.x},${support.position.y + face.y},${support.position.z + face.z}`, 'stone');
@@ -167,7 +174,7 @@ test('creative access bounds standoff attempts per action and stops retrying aft
 });
 
 test('fresh production builds use the reach adapter before distant edits and never auto-enable cheat', async (t) => {
-    const f = await productionBuildFixture(t, new Map(), { botPosition: { x: 0.5, y: 64, z: 0.5 },
+    const f = await productionBuildFixture(t, new Map([['0,79,0', 'stone']]), { botPosition: { x: 0.5, y: 64, z: 0.5 },
         onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; } });
     f.bot.game.gameMode = 'creative';
     const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
@@ -180,7 +187,7 @@ test('fresh production builds use the reach adapter before distant edits and nev
 });
 
 test('reviewed obstruction digging obtains fresh reach before digging and placement', async (t) => {
-    const f = await productionBuildFixture(t, new Map([['0,80,0', 'poppy']]), {
+    const f = await productionBuildFixture(t, new Map([['0,80,0', 'poppy'], ['0,79,0', 'stone']]), {
         allowTemporaryRemoval: true,
         onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
     });
@@ -414,10 +421,10 @@ test('production clearing and raise builds apply vertical elevation exactly once
     assert.equal(raised.world.get('0,67,0'), undefined, 'the offset is not applied a second time');
 });
 
-test('creative and active-flight command builds place anchorlessly while preserving material checks', async (t) => {
+test('creative and active-flight command builds require solid placement support while preserving material checks', async (t) => {
     for (const capability of ['creative', 'flight']) {
         await t.test(capability, async (subtest) => {
-            const f = await productionBuildFixture(subtest);
+            const f = await productionBuildFixture(subtest, new Map([['0,63,0', 'stone']]));
             if (capability === 'creative') {
                 useVersion(f.bot.version);
                 f.bot.game.gameMode = 'creative';
@@ -445,6 +452,139 @@ test('creative and active-flight command builds place anchorlessly while preserv
             assert.deepEqual(f.counts(), { placements: 1, digs: 0 });
         });
     }
+});
+
+test('creative builds journal a ground-connected anchor chain and refuse empty void without air references', async (t) => {
+    const anchored = await productionBuildFixture(t, groundedColumn(-1, 0), {
+        inventoryItems: [{ name: 'stone', count: 2, type: 1 }],
+        allowTemporaryRemoval: true,
+    });
+    anchored.bot.game.gameMode = 'creative';
+    const placed = await executeCommand(anchored.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+    assert.match(placed, /completed/);
+    assert.equal(anchored.world.get('-1,64,0'), 'air', 'the ground-connected temporary anchor is removed during cleanup');
+    assert.equal(anchored.world.get('0,64,0'), 'stone');
+    assert.deepEqual(anchored.counts(), { placements: 2, digs: 1 }, 'the journaled anchor is removed after final placement');
+
+    const voided = await productionBuildFixture(t, new Map(), {
+        inventoryItems: [{ name: 'stone', count: 2, type: 1 }],
+    });
+    voided.bot.game.gameMode = 'creative';
+    const refused = await executeCommand(voided.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+    assert.match(refused, /ground-connected anchor|authorized cheat behavior/i);
+    assert.deepEqual(voided.counts(), { placements: 0, digs: 0 }, 'void refusal emits no invalid placement packet');
+
+    const floating = await productionBuildFixture(t, new Map([['-1,63,0', 'stone']]), {
+        inventoryItems: [{ name: 'stone', count: 2, type: 1 }],
+    });
+    floating.bot.game.gameMode = 'creative';
+    const floatingResult = await executeCommand(floating.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+    assert.match(floatingResult, /ground-connected anchor|authorized cheat behavior/i);
+    assert.deepEqual(floating.counts(), { placements: 0, digs: 0 }, 'a floating solid cannot seed an anchor chain');
+});
+
+test('survival access builds bounded ground-connected scaffolding and steps only on confirmed supports', async (t) => {
+    const connected = groundedColumn(-2, 0);
+    connected.set('-1,63,0', 'stone');
+    const f = await productionBuildFixture(t, connected, {
+        botPosition: { x: 1.5, y: 64, z: 1.5 }, inventoryItems: [{ name: 'stone', count: 20, type: 1 }],
+    });
+    const registry = minecraftData('1.21.6');
+    f.bot.registry = { ...registry, dimensionsByName: f.bot.registry.dimensionsByName };
+    f.bot.inventory.items = () => [{ type: registry.itemsByName.stone.id, count: 20 }];
+    const policy = { bounds: { min: { x: -2, y: 63, z: -2 }, maxExclusive: { x: 2, y: 73, z: 2 } },
+        footprint: [{ name: 'stone', position: { x: 0, y: 71, z: 0 } }] };
+    const events = [];
+    let targetAttempts = 0;
+    f.bot.pathfinder = {
+        movements: null, goal: null,
+        setMovements(value) { this.movements = value; }, setGoal(value) { this.goal = value; },
+        goto(goal) {
+            if (goal.y === 71 && targetAttempts++ === 0) throw new Error('no grounded route');
+            const floorKey = `${goal.x},${goal.y - 1},${goal.z}`;
+            assert.equal(f.world.get(floorKey), 'stone', 'each scaffold step targets a confirmed support');
+            events.push(`step:${floorKey}`);
+            f.bot.entity.position = { x: goal.x + 0.5, y: goal.y, z: goal.z + 0.5 };
+            return Promise.resolve();
+        },
+    };
+    const access = createSchematicReachAccessAdapter({ bot: f.bot });
+    let placedScaffold = 0;
+    await access({ position: { x: 0, y: 71, z: 0 }, reviewedSpatialPolicy: policy, temporaryBlockLimit: 8,
+        placeTemporaryBlock: ({ position }) => {
+            assert.notEqual(`${position.x},${position.y},${position.z}`, '0,71,0', 'scaffolding cannot occupy the final cell');
+            events.push(`place:${position.y}`);
+            placedScaffold++;
+            f.world.set(`${position.x},${position.y},${position.z}`, 'stone');
+            return Promise.resolve();
+        } });
+    const placements = events.filter((event) => event.startsWith('place:'));
+    const steps = events.filter((event) => event.startsWith('step:'));
+    assert.ok(placements.length >= 3 && placements.length <= 8, 'bounded scaffold reaches the high target through the ground anchor');
+    assert.equal(placedScaffold, placements.length);
+    assert.equal(steps.length, 1 + Math.floor((placements.length - 1) / 2),
+        'the bot steps onto confirmed base/riser supports, not newly placed unconfirmed cells');
+    assert.equal(f.bot.pathfinder.movements, null, 'temporary movement constraints do not persist');
+
+    const exhausted = await productionBuildFixture(t, groundedColumn(-1, 0), {
+        botPosition: { x: 1.5, y: 64, z: 1.5 }, inventoryItems: [{ name: 'stone', count: 20, type: 1 }],
+    });
+    exhausted.bot.registry = { ...registry, dimensionsByName: exhausted.bot.registry.dimensionsByName };
+    exhausted.bot.inventory.items = () => [{ type: registry.itemsByName.stone.id, count: 20 }];
+    exhausted.bot.pathfinder = { setMovements() {}, setGoal() {}, goto(goal) {
+        if (goal.y === 71) return Promise.reject(new Error('no grounded route'));
+        exhausted.bot.entity.position = { x: goal.x + 0.5, y: goal.y, z: goal.z + 0.5 };
+        return Promise.resolve();
+    } };
+    let exhaustionPlacements = 0;
+    await assert.rejects(createSchematicReachAccessAdapter({ bot: exhausted.bot })({
+        position: { x: 0, y: 71, z: 0 }, reviewedSpatialPolicy: policy, temporaryBlockLimit: 1,
+        placeTemporaryBlock: ({ position }) => {
+            exhaustionPlacements++;
+            exhausted.world.set(`${position.x},${position.y},${position.z}`, 'stone');
+            return Promise.resolve();
+        },
+    }), /exhausted its bounded temporary-block budget/);
+    assert.equal(exhaustionPlacements, 1, 'budget exhaustion stops before creating an unreserved second step');
+});
+
+test('scaffold bases reject floating solids and unavailable dimension ground evidence', async (t) => {
+    for (const missingDimension of [false, true]) {
+        const world = missingDimension ? groundedColumn(-1, 0) : new Map([['-1,63,0', 'stone']]);
+        const f = await productionBuildFixture(t, world, { botPosition: { x: 1.5, y: 64, z: 1.5 } });
+        const registry = minecraftData('1.21.6');
+        f.bot.registry = { ...registry, dimensionsByName: missingDimension ? {} : f.bot.registry.dimensionsByName };
+        f.bot.inventory.items = () => [{ type: registry.itemsByName.stone.id, count: 20 }];
+        f.bot.pathfinder = { setMovements() {}, setGoal() {}, goto() { throw new Error('no grounded route'); } };
+        const policy = { bounds: { min: { x: -2, y: 63, z: -2 }, maxExclusive: { x: 2, y: 73, z: 2 } },
+            footprint: [{ name: 'stone', position: { x: 0, y: 71, z: 0 } }] };
+        let placements = 0;
+        await assert.rejects(createSchematicReachAccessAdapter({ bot: f.bot })({
+            position: { x: 0, y: 71, z: 0 }, reviewedSpatialPolicy: policy, temporaryBlockLimit: 8,
+            placeTemporaryBlock: () => { placements++; },
+        }), /no safe ground-connected scaffold base/);
+        assert.equal(placements, 0);
+    }
+});
+
+test('ground connection is rechecked immediately before a journaled anchor edit', async (t) => {
+    const world = groundedColumn(-1, 0);
+    const f = await productionBuildFixture(t, world, {
+        inventoryItems: [{ name: 'stone', count: 2, type: 1 }],
+        onEquip: () => world.set('-1,30,0', 'air'),
+    });
+    f.bot.game.gameMode = 'creative';
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+    assert.match(result, /ground-connected scaffold support changed or is unavailable/);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
 });
 
 test('production dispatch relocates delicate builds without digging and preserves exact placement when search is off', async (t) => {

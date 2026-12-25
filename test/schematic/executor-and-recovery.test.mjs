@@ -1073,6 +1073,21 @@ test('v2 recovery preserves anchors, final cells, dependencies, and unresolved d
     assert.deepEqual(unresolved.map(({ status }) => status), ['confirmed_placed', 'confirmed_placed', 'confirmed_placed']);
 });
 
+test('v2 recovery retains a temporary block that currently supports bot footing', async (t) => {
+    const fixture = executionFixture();
+    configureRecoveryDimension(fixture.bot);
+    fixture.bot.entity.position = { x: 0.5, y: 65, z: 0.5 };
+    fixture.world.set('0,64,0', fixture.block('stone'));
+    const { memory, identity, record } = await persistedRecovery(t, fixture);
+    let removals = 0;
+    await assert.rejects(reconcileSchematicTemporaryBlocks({ bot: fixture.bot, memory, memoryIdentity: identity,
+        record, Vec3Class: Vec3, finalPlan: recoveryPlan(), removeTemporaryBlock: () => { removals++; },
+        verifyTemporaryOwnership: () => true, validateRecoveryContext: () => true }), (error) =>
+        error.code === 'SCHEMATIC_CLEANUP_UNRESOLVED' && /bot footing/.test(error.message));
+    assert.equal(removals, 0);
+    assert.equal((await memory.read()).record.temporaryBlocks[0].status, 'confirmed_placed');
+});
+
 test('already-air removal is idempotent and a crash during teardown is recoverable', async (t) => {
     const fixture = executionFixture();
     configureRecoveryDimension(fixture.bot);
@@ -1901,19 +1916,47 @@ test('access hooks are bounded and route temporary scaffolding through the share
         },
         ensureAccess: async ({ placeTemporaryBlock, temporaryBlockLimit }) => {
             assert.equal(temporaryBlockLimit, 126, 'pillar reservations share the global temporary-block bound');
-            await placeTemporaryBlock({ position: { x: 2, y: 66, z: 0 }, expectedState: 'cobblestone' });
+            await placeTemporaryBlock({ position: { x: 1, y: 64, z: 0 }, expectedState: 'cobblestone' });
             return false;
         },
         removeTemporaryBlock: ({ position }) => {
-            timeline.push(`remove:${position.y}`);
+            timeline.push(`remove:${position.y}:${position.x}`);
             f.world.set(pointKey(position), f.block('air'));
         },
         verifyTemporaryOwnership: () => true,
     }), { code: 'SCHEMATIC_ACCESS_FAILED' });
-    assert.deepEqual(timeline, ['place:temporary', 'place:temporary', 'place:temporary', 'remove:66', 'remove:65', 'remove:64']);
+    assert.deepEqual(timeline, ['place:temporary', 'place:temporary', 'place:temporary', 'remove:65:0', 'remove:64:1', 'remove:64:0']);
     const saved = (await memory.read()).record;
     assert.equal(saved.schemaVersion, 2);
     assert.equal(saved.temporaryBlocks[0].status, 'removed');
+});
+
+test('elevated pillars and later access scaffolding consume one shared disposable inventory budget', async (t) => {
+    const f = elevatedExecutionFixture({ inventory: 2 });
+    let available = 2;
+    f.bot.inventory.items = () => available > 0 ? [{ type: 40, count: available }] : [];
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const placements = [];
+    await assert.rejects(executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+        placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+        operationRecord: testOperationRecord('shared-access-inventory'),
+        placeCell: ({ cell, position, temporary }) => {
+            placements.push({ position, temporary });
+            if (temporary) available--;
+            f.world.set(pointKey(position), f.block(cell.name));
+        },
+        ensureAccess: async ({ placeTemporaryBlock }) => {
+            await placeTemporaryBlock({ position: { x: 1, y: 64, z: 0 }, expectedState: 'cobblestone' });
+            return true;
+        },
+        removeTemporaryBlock: ({ position }) => f.world.set(pointKey(position), f.block('air')),
+        verifyTemporaryOwnership: () => true,
+    }), { code: 'SCHEMATIC_INVENTORY_CHANGED' });
+    assert.equal(placements.filter(({ temporary }) => temporary).length, 2, 'only the already reserved pillar was placed');
+    assert.equal((await memory.read()).record.temporaryBlocks.length, 2,
+        'rejected scaffolding does not expand the durable journal after its shared inventory is exhausted');
 });
 
 test('persistence failure and post-edit state changes stop later writes', async (t) => {
