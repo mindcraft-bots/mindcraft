@@ -5,7 +5,7 @@ The runtime loads compiled schematic files from an external content directory; t
 The schematic runtime is organized around clear boundaries:
 
 - The catalogue and NBT/format readers resolve exact content and validate it against the active Java registry before planning.
-- The planner uses bounded observations to evaluate the `delicate`, `raise`, and `clearing` placement policies.
+- The planner uses bounded observations to evaluate the `delicate`, `clearing`, `raise`, `grading`, and `destructive` placement policies.
 - The executor rechecks the world immediately before edits; clearing uses operation-scoped consent, and interrupted work is revalidated before explicit continuation.
 - The request parser and registered command metadata expose the same supported commands and normalized action fields. Explicit parameters take precedence over settings, which take precedence over built-in defaults; invalid values are rejected.
 

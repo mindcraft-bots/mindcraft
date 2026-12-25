@@ -1681,6 +1681,23 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         }
         assert.throws(() => resolveSchematicPlacementOptions({ elevation: 129 }, {}),
             (error) => error.field === 'elevation', 'the shared public option validator rejects values above 128');
+
+        const representativeHeading = 'Representative commands that are parsed and dispatched by the runtime:';
+        const representativeStart = guide.indexOf(representativeHeading);
+        const nextHeading = guide.indexOf('\n## ', representativeStart + representativeHeading.length);
+        const representativeSection = representativeStart < 0
+            ? ''
+            : guide.slice(representativeStart, nextHeading < 0 ? guide.length : nextHeading);
+        const representativeElevationCommand = 'Andy, find 3 spots for 02_bee_hot_air_balloon of pack1 facing east at height 12';
+        assert.ok(representativeSection.includes(representativeElevationCommand),
+            'representative commands include the elevation finder example');
+        assert.deepEqual(parseSchematicRequest(representativeElevationCommand, { botName: 'Andy' }), {
+            kind: 'request', commandName: '!findSchematicSite',
+            params: {
+                pack: 'pack1', name: '02_bee_hot_air_balloon', options: 3,
+                orientation: 'east', elevation: 12,
+            },
+        }, 'the representative elevation example parses as a read-only finder request');
     });
 }
 
@@ -3536,6 +3553,9 @@ const parse = (text) => parseSchematicRequest(text, { botName: 'Andy', knownBotN
 test('verified addressed finder families, count syntax, selectors, and optional modifiers normalize consistently', () => {
     const cases = [
         ['Andy, find 3 spots for 04 of pack1', { pack: 'pack1', prefix: '04', options: 3 }],
+        ['Andy, find house from pack1', { pack: 'pack1', name: 'house' }],
+        ['Andy, check schematic 02_bee_hot_air_balloon OF pack1', { pack: 'pack1', name: '02_bee_hot_air_balloon' }],
+        ['Andy, where can you build 04 from pack1', { pack: 'pack1', prefix: '04' }],
         ['Andy, find a spot pack1/house', { pack: 'pack1', name: 'house' }],
         ['Andy, find a flat spot for #02 from pack1', { pack: 'pack1', prefix: '02', search: true }],
         ['Andy, where can you build schematic #02 from pack1 facing east', { pack: 'pack1', prefix: '02', orientation: 'east' }],
@@ -3547,6 +3567,14 @@ test('verified addressed finder families, count syntax, selectors, and optional 
         assert.deepEqual(parsed, { kind: 'request', commandName: '!findSchematicSite', params }, input);
         assert.equal(buildCommand(parsed.commandName, parsed.params).error, undefined, input);
     }
+});
+
+test('named finder selectors reject unsafe, incomplete, and conflicting forms without broadening builds', () => {
+    for (const input of [
+        'Andy, find ../house of pack1', 'Andy, find house of ..', 'Andy, find house of',
+        'Andy, find #house of pack1', 'Andy, find house of pack1 prefix=02',
+        'Andy, find house of pack1 other/house', 'Andy, build house of pack1',
+    ]) assert.equal(parse(input).kind, 'error', input);
 });
 
 test('all declared policy synonyms map to exactly one build policy or finder ceiling', () => {
