@@ -364,3 +364,31 @@ this limitation. No live-server validation is claimed.
 **Task 3.2 verification:** `npm run test:schematic` passed (252 tests, 0
 failures), and `git diff --check` passed. No product code or task checklist is
 changed by this documentation batch.
+
+## Task 3.3 — integration audit
+
+The migration inventory accounts for all **173** original test/subtest
+identities: 45 from Task 1.1, 73 from Task 1.2, 47 from Task 1.3, and 8 from
+Task 1.4. All destinations are the four canonical suites in `package.json`:
+`core-formats.test.mjs`, `planner-and-site.test.mjs`,
+`executor-and-recovery.test.mjs`, and `commands.test.mjs`. The single intentional
+historical expectation change remains the valid addressed-finder refusal change
+documented under Task 2.5. The runner inventory test and repository search found
+no stale runner reference to a removed suite. The documented guide behavior was
+checked against the active design and integration, execution, ergonomic-search,
+documentation, and test-consolidation specs: both command surfaces, all 14
+phrases, zero-default/128-limit elevation, dimension bounds, capability modes,
+anchoring/pillar safety, cleanup/recovery, read-only finder behavior, and the
+separate bounded `raise` policy are represented.
+
+The final verification command is the exact three-command test sequence followed
+by strict ESLint for tracked branch changes and untracked additions. `Makefile`
+is the sole documented lint exception: there is no established Makefile parser
+for ESLint, so path enumeration excludes only `Makefile` and validates the test
+target independently with `make -n test`. ESLint's configured JavaScript,
+JSON, and Markdown support covers the enumerated supported paths; ignored
+OpenSpec Markdown modified by this audit is passed directly to strict ESLint.
+The historical preservation record is case-based, not an instrumentation
+percentage. Offline tests do not verify live-server physics, movement/pathfinder
+reachability, placement timing, permissions, or live inventory/world races; no
+live-server validation is claimed.
