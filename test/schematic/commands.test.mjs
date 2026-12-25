@@ -1396,9 +1396,12 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         const ordinary = [];
         const history = [];
         let failWhisper = false;
+        let delayedHistory = null;
+        let delayedWeb = null;
         const socket = { connected: true, emit: (...args) => {
             assert.ok(agent._schematicClearPrompt, 'pending consent exists before transport delivery');
             emissions.push(args);
+            return delayedWeb?.promise;
         } };
         serverProxy.getSocket = () => socket;
         const bot = new EventEmitter();
@@ -1413,7 +1416,7 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         const agent = Object.create(Agent.prototype);
         Object.assign(agent, {
             name: 'Andy', bot, shut_up: true, player_messages: [], _schematicClearPrompt: null,
-            history: { add(source, message) { history.push([source, message]); }, save() {} },
+            history: { add(source, message) { history.push([source, message]); return delayedHistory?.promise; }, save() {} },
             self_prompter: { isActive: () => false, shouldInterrupt: () => true },
         });
         await agent._setupEventHandlers(null, null);
@@ -1428,6 +1431,12 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         });
         const tick = () => new Promise((resolve) => setImmediate(resolve));
         const consentReply = (answer, pending = agent._schematicClearPrompt) => `${answer} ${pending.replyToken}`;
+        const deferred = () => {
+            let resolve;
+            let reject;
+            const promise = new Promise((resolvePromise, rejectPromise) => { resolve = resolvePromise; reject = rejectPromise; });
+            return { promise, resolve, reject };
+        };
 
         const adminApproved = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Admin prompt? yes/no' });
         await tick();
@@ -1446,6 +1455,31 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         assert.equal(await adminApproved, true, 'the matching web reply approves once');
         await serverProxy.handleWebMessage({ from: 'ADMIN', message: 'yes' });
         assert.equal(ordinary.length, 0, 'duplicate bare confirmation is not sent to ordinary command handling');
+
+        delayedHistory = deferred();
+        const historyRace = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Delayed History? yes/no' });
+        const historyPending = agent._schematicClearPrompt;
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('yes', historyPending) });
+        assert.equal(historyPending.deliveryReady, false, 'a reply cannot approve while History delivery is pending');
+        assert.strictEqual(agent._schematicClearPrompt, historyPending, 'premature reply is consumed without settling pending consent');
+        const historyFailure = delayedHistory;
+        delayedHistory = null;
+        historyFailure.reject(new Error('delayed History failure'));
+        assert.equal(await historyRace, false, 'a reply racing delayed History failure cannot authorize the action');
+        assert.equal(agent._schematicClearPrompt, null);
+
+        delayedWeb = deferred();
+        const webRace = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Delayed web? yes/no' });
+        await tick();
+        const webPending = agent._schematicClearPrompt;
+        assert.equal(webPending.deliveryReady, false, 'web transport completion is required before approval');
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('yes', webPending) });
+        assert.equal(agent._schematicClearPrompt, webPending, 'reply during web delivery does not settle the action');
+        const webFailure = delayedWeb;
+        delayedWeb = null;
+        webFailure.reject(new Error('delayed web transport failure'));
+        assert.equal(await webRace, false, 'a reply racing delayed web transport failure cannot authorize the action');
+        assert.equal(agent._schematicClearPrompt, null);
 
         const nextAdminApproval = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Next ADMIN prompt' });
         await tick();

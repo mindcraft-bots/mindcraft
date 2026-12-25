@@ -257,6 +257,7 @@ export class Agent {
         const pending = this._schematicClearPrompt;
         if (!pending || pending.source !== source || pending.channel !== channelContext?.channel) return true;
         if (reply[2] !== pending.replyToken) return true;
+        if (!pending.deliveryReady) return true;
         let current = false;
         try { current = pending.isCurrent(); } catch { /* fail closed */ }
         if (!current || this.bot?.interrupt_code || !(Date.now() < pending.expiresAt)) pending.finish(false);
@@ -303,7 +304,7 @@ export class Agent {
             };
             this._schematicClearPrompt = { source, channel, replyToken, message: promptMessage,
                 actionIdentity: isCurrent, isCurrent,
-                expiresAt: Date.now() + 30_000, finish, expire: () => finish(false) };
+                expiresAt: Date.now() + 30_000, deliveryReady: false, finish, expire: () => finish(false) };
             timeout = setTimeout(() => finish(false), 30_000);
             poll = setInterval(() => {
                 let current = false;
@@ -313,8 +314,13 @@ export class Agent {
             void (async () => {
                 try {
                     await this.history.add(this.name, promptMessage);
-                    if (!sendOutputToServer(this.name, promptMessage)) throw new Error('MindServer web output is unavailable');
-                    if (channel === 'whisper') this.bot.whisper(source, promptMessage);
+                    if (!await sendOutputToServer(this.name, promptMessage)) throw new Error('MindServer web output is unavailable');
+                    if (channel === 'whisper') await this.bot.whisper(source, promptMessage);
+                    if (settled || this._schematicClearPrompt?.finish !== finish) return;
+                    let current = false;
+                    try { current = isCurrent(); } catch { /* fail closed */ }
+                    if (!current || this.bot.interrupt_code) finish(false);
+                    else this._schematicClearPrompt.deliveryReady = true;
                 } catch (error) {
                     finish(false);
                     const diagnostic = `Schematic consent was not obtained because prompt delivery failed${error?.message ? `: ${error.message}` : '.'}`;

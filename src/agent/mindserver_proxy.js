@@ -224,7 +224,10 @@ export function sendOutputToServer(agentName, message) {
     const socket = serverProxy.getSocket();
     if (!socket?.connected || typeof socket.emit !== 'function') return false;
     try {
-        socket.emit('bot-output', agentName, message);
+        const delivery = socket.emit('bot-output', agentName, message);
+        if (delivery && typeof delivery.then === 'function') {
+            return Promise.resolve(delivery).then((result) => result !== false, () => false);
+        }
         return true;
     } catch {
         return false;
