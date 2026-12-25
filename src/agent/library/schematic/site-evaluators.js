@@ -144,8 +144,13 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
     if (result.site.tracker) result.site.tracker.reads = Math.max(result.site.tracker.reads, stats.reads);
     const capabilities = result.site.capabilities ?? resolveSchematicCapabilities(bot,
         Object.hasOwn(evaluation, 'allowMidAir') ? { allowMidAir: evaluation.allowMidAir } : {});
+    const effectiveOrigin = Object.freeze({ ...result.site.plan.origin });
+    const elevation = evaluation.elevation ?? 0;
+    const baseOrigin = result.site.plan.baseOrigin ?? Object.freeze({ ...effectiveOrigin,
+        y: effectiveOrigin.y - elevation });
     return Object.freeze({ ...result, site: Object.freeze({ ...result.site,
         capabilities, snapshots: Object.freeze([...result.site.snapshots]) }),
+    baseOrigin, effectiveOrigin, elevation,
     search: Object.freeze({ ...result.search, reads: stats.reads, scannedCells: stats.scannedCells,
         candidatesVisited: Math.max(result.search.candidatesVisited ?? 1, stats.candidatesVisited) }) });
 }
