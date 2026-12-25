@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
@@ -18,22 +20,19 @@ import { assertExactSchematicInterpretation, createSchematicReachAccessAdapter, 
     readSchematicFile } from '../../src/agent/commands/actions.js';
 import { cancelSchematicBuild } from '../../src/agent/commands/actions.js';
 import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
-import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
+import { createSchematicOperationMemory, SCHEMATIC_OPERATION_MEMORY_MAX_BYTES, validateSchematicOperationRecord } from '../../src/agent/library/schematic/operation-memory.js';
+import { executeSchematic } from '../../src/agent/library/schematic/executor.js';
 import { createSchematicSiteMemory } from '../../src/agent/library/schematic/site-memory.js';
-import { resolveSchematicPlacementOptions } from '../../src/agent/library/schematic/placement-options.js';
+import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS, SCHEMATIC_PLACEMENT_MODES, resolveSchematicPlacementOptions }
+    from '../../src/agent/library/schematic/placement-options.js';
 import { serverProxy } from '../../src/agent/mindserver_proxy.js';
 import settings, { setSettings } from '../../src/agent/settings.js';
 import { useVersion } from '../../src/utils/mcdata.js';
+import { dirs, getSessionGeneration, restoreSession, setDirs } from '../../src/mindcraft/sessions.js';
 import './destructive.spec.mjs';
-import './operation-memory.spec.mjs';
 import './recovery.spec.mjs';
 import './site-clear-consent.spec.mjs';
-import './site-evaluators.spec.mjs';
 import './site-feature-grammar.spec.mjs';
-import './site-feature-options.spec.mjs';
-import './site-finder.spec.mjs';
-import './site-memory.spec.mjs';
-import './terrain-grading.spec.mjs';
 import settings, { setSettings } from '../../src/agent/settings.js';
 
 const concat = (...parts) => Buffer.concat(parts);
@@ -2303,3 +2302,855 @@ await (async () => {
         assert.doesNotMatch(unresolved, /required 2,/);
     });
 })();
+
+
+// Migrated from site-feature-options.spec.mjs in Task 3.2; block scope preserves fixture isolation.
+{
+const FEATURE_SETTINGS = {
+    continuationPolicy: 'schematic_continuation_policy',
+    options: 'schematic_search_options',
+    maxTier: 'schematic_search_max_tier',
+    minSpacing: 'schematic_search_min_spacing',
+    gradingMaxCut: 'schematic_grading_max_cut',
+    gradingMaxFill: 'schematic_grading_max_fill',
+    gradingMaxReads: 'schematic_grading_max_reads',
+    gradingMaxEdits: 'schematic_grading_max_edits',
+};
+
+test('finder, continuation, and grading built-ins match the verified contracts', () => {
+    assert.deepEqual(DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS, {
+        mode: 'delicate',
+        continuationPolicy: 'ask',
+        radius: 4,
+        threshold: 9,
+        strategy: 'stepped',
+        step: 2,
+        selection: 'first_valid',
+        bisectDepth: 2,
+        options: 1,
+        maxTier: 'grading',
+        minSpacing: 6,
+        gradingMaxCut: 2,
+        gradingMaxFill: 2,
+        gradingMaxReads: 4096,
+        gradingMaxEdits: 128,
+    });
+    assert.deepEqual(SCHEMATIC_PLACEMENT_MODES,
+        ['delicate', 'clearing', 'raise', 'grading', 'destructive']);
+    assert.deepEqual(resolveSchematicPlacementOptions({}, {}).maxTier, 'grading');
+});
+
+test('feature settings and explicit arguments resolve independently with source precedence', () => {
+    const configured = {
+        schematic_continuation_policy: 'allow',
+        schematic_search_options: 3,
+        schematic_search_max_tier: 'destructive',
+        schematic_search_min_spacing: 12,
+        schematic_grading_max_cut: 0,
+        schematic_grading_max_fill: 3,
+        schematic_grading_max_reads: 5000,
+        schematic_grading_max_edits: 200,
+    };
+    const fromSettings = resolveSchematicPlacementOptions({}, configured);
+    assert.deepEqual(Object.fromEntries(Object.keys(FEATURE_SETTINGS)
+        .map((key) => [key, fromSettings[key]])), {
+        continuationPolicy: 'allow', options: 3, maxTier: 'destructive', minSpacing: 12,
+        gradingMaxCut: 0, gradingMaxFill: 3, gradingMaxReads: 5000, gradingMaxEdits: 200,
+    });
+    assert.equal(fromSettings.sources.mode, 'default');
+    for (const key of Object.keys(FEATURE_SETTINGS)) {
+        assert.equal(fromSettings.sources[key], 'settings', key);
+        assert.equal(resolveSchematicPlacementOptions({}, {}).sources[key], 'default', key);
+    }
+
+    const explicit = {
+        continuationPolicy: 'deny', options: 2, maxTier: 'raise', minSpacing: 2,
+        gradingMaxCut: 1, gradingMaxFill: 0, gradingMaxReads: 1, gradingMaxEdits: 1,
+    };
+    const overridden = resolveSchematicPlacementOptions(explicit, configured);
+    for (const [key, value] of Object.entries(explicit)) {
+        assert.equal(overridden[key], value);
+        assert.equal(overridden.sources[key], 'argument', key);
+    }
+    assert.equal(overridden.sources.mode, 'default');
+    assert.ok(Object.isFrozen(overridden.sources));
+});
+
+test('continuation, finder tiers, and finite count/spacing/grading limits validate', () => {
+    for (const continuationPolicy of ['ask', 'allow', 'deny', 'off']) {
+        assert.equal(resolveSchematicPlacementOptions({ continuationPolicy }, {}).continuationPolicy,
+            continuationPolicy);
+    }
+    for (const mode of SCHEMATIC_PLACEMENT_MODES) {
+        assert.equal(resolveSchematicPlacementOptions({ mode, maxTier: mode }, {}).mode, mode);
+        assert.equal(resolveSchematicPlacementOptions({ maxTier: mode }, {}).maxTier, mode);
+    }
+    const bounds = resolveSchematicPlacementOptions({
+        options: 1, minSpacing: 2, gradingMaxCut: 0, gradingMaxFill: 0,
+        gradingMaxReads: 1, gradingMaxEdits: 1,
+    }, {});
+    assert.deepEqual([bounds.options, bounds.minSpacing, bounds.gradingMaxCut, bounds.gradingMaxFill,
+        bounds.gradingMaxReads, bounds.gradingMaxEdits], [1, 2, 0, 0, 1, 1]);
+    const upperBounds = resolveSchematicPlacementOptions({ options: 5, minSpacing: 32,
+        gradingMaxCut: Number.MAX_SAFE_INTEGER, gradingMaxFill: Number.MAX_SAFE_INTEGER,
+        gradingMaxReads: Number.MAX_SAFE_INTEGER, gradingMaxEdits: Number.MAX_SAFE_INTEGER }, {});
+    assert.equal(upperBounds.options, 5);
+    assert.equal(upperBounds.minSpacing, 32);
+});
+
+test('invalid feature arguments and settings fail closed, including overridden bad settings', () => {
+    const invalidArguments = [
+        ['continuationPolicy', 'sometimes'], ['maxTier', 'balanced'],
+        ['options', 0], ['options', 6], ['options', 1.5],
+        ['minSpacing', 1], ['minSpacing', 33], ['minSpacing', Infinity],
+        ['gradingMaxCut', -1], ['gradingMaxCut', 1.5],
+        ['gradingMaxFill', -1], ['gradingMaxFill', Number.MAX_SAFE_INTEGER + 1],
+        ['gradingMaxReads', 0], ['gradingMaxReads', 1.5],
+        ['gradingMaxEdits', 0], ['gradingMaxEdits', Infinity],
+    ];
+    for (const [key, value] of invalidArguments) {
+        assert.throws(() => resolveSchematicPlacementOptions({ [key]: value }, {}),
+            (error) => error.code === 'SCHEMATIC_INVALID_OPTION' && error.field === key);
+    }
+
+    const invalidSettings = [
+        ['schematic_continuation_policy', 'sometimes'], ['schematic_search_max_tier', 'balanced'],
+        ['schematic_search_options', 0], ['schematic_search_options', 6],
+        ['schematic_search_min_spacing', 1], ['schematic_search_min_spacing', 33],
+        ['schematic_grading_max_cut', -1], ['schematic_grading_max_fill', 1.5],
+        ['schematic_grading_max_reads', 0], ['schematic_grading_max_edits', Number.MAX_SAFE_INTEGER + 1],
+    ];
+    for (const [key, value] of invalidSettings) {
+        assert.throws(() => resolveSchematicPlacementOptions({}, { [key]: value }),
+            (error) => error.code === 'SCHEMATIC_INVALID_CONFIG');
+    }
+    assert.throws(() => resolveSchematicPlacementOptions({ gradingMaxReads: 10 }, {
+        schematic_grading_max_reads: 0,
+    }), { code: 'SCHEMATIC_INVALID_CONFIG', field: 'gradingMaxReads' });
+});
+
+test('unsupported arguments and schematic setting aliases reject before resolution', () => {
+    assert.throws(() => resolveSchematicPlacementOptions({ siteFinder: true }, {}),
+        { code: 'SCHEMATIC_INVALID_OPTION', field: 'siteFinder' });
+    for (const key of ['schematic_balanced_radius', 'schematic_balanced_mode', 'schematic_unknown']) {
+        assert.throws(() => resolveSchematicPlacementOptions({}, { [key]: true }),
+            (error) => error.code === 'SCHEMATIC_INVALID_CONFIG' && error.field === key);
+    }
+});
+}
+
+
+// Migrated from site-memory.spec.mjs in Task 3.2; block scope preserves fixture isolation.
+{
+const sourceIdentity = Object.freeze({ catalogueGeneration: 4 });
+const attemptIdentity = Object.freeze({ scan: 9 });
+const sessionGeneration = 2;
+const identity = Object.freeze({ pack: 'pack1', name: '04_pagoda', release: 'r1', format: 'schem',
+    orientation: 'east', worldKey: 'server:overworld', sourceIdentity, attemptIdentity, sessionGeneration });
+const candidate = (index, more = {}) => ({ index, origin: { x: 100 + index, y: 64, z: -20 },
+    recommendedMode: 'clearing', summary: `Clear ${index} grass blocks`, stats: { tier: 3, reads: index * 4 }, ...more });
+
+function publish(memory, candidates = [candidate(1), candidate(2)]) {
+    const attempt = memory.beginDiscovery(identity);
+    return memory.publishDiscovery(attempt, { candidates }, { createdAt: 1000 });
+}
+
+test('publishes detached public summaries while retaining private validated snapshots', () => {
+    const memory = createSchematicSiteMemory({ now: () => 1000 });
+    const evidence = { plan: { origin: { x: 101, y: 64, z: -20 }, cells: [{ properties: { facing: 'north' } }] },
+        snapshots: [{ position: { x: 101, y: 64, z: -20 }, name: 'air', tags: ['natural'] }] };
+    const original = structuredClone(evidence);
+    const record = memory.publishDiscovery(memory.beginDiscovery(identity), {
+        candidates: [candidate(1, { snapshot: evidence, warnings: ['private/excluded'], requiresDemolitionConfirmation: false })],
+    });
+
+    evidence.snapshots[0].name = 'stone';
+    evidence.plan.cells[0].properties.facing = 'south';
+    assert.deepEqual(Object.keys(record), ['pack', 'name', 'release', 'format', 'orientation', 'createdAt', 'worldKey', 'candidates']);
+    assert.deepEqual(Object.keys(record.candidates[0]), ['index', 'origin', 'recommendedMode', 'summary', 'stats']);
+    assert.equal(record.candidates[0].warnings, undefined);
+    assert.deepEqual(memory.lookupOption(1, identity), record.candidates[0]);
+    const selected = memory.consumeOption(1, identity, { validateSnapshot: (_item, snapshot) => {
+        assert.deepEqual(snapshot, original);
+        assert.notEqual(snapshot, evidence);
+        assert.equal(Object.isFrozen(snapshot.plan.cells[0].properties), true);
+        return true;
+    } });
+    assert.deepEqual(selected.guard.snapshots, original);
+    assert.equal(selected.guard.attemptIdentity, attemptIdentity);
+    assert.equal(JSON.stringify(record).includes('snapshots'), false);
+    assert.equal(JSON.stringify(record).includes('attemptIdentity'), false);
+    assert.equal(Object.keys(memory).some((key) => /journal|filesystem|path|serialize/i.test(key)), false);
+    assert.equal(memory.hasRecord(), false, 'consumption is one-use');
+});
+
+test('enforces the positive one-based five-option bound and never substitutes a fallback candidate', () => {
+    const memory = createSchematicSiteMemory();
+    const record = publish(memory, Array.from({ length: 5 }, (_, index) => candidate(index + 1)));
+    assert.equal(record.candidates.length, 5);
+    assert.deepEqual(record.candidates.map(({ index }) => index), [1, 2, 3, 4, 5]);
+    for (const invalid of [0, -1, 1.5, 6, Number.MAX_SAFE_INTEGER + 1]) {
+        assert.throws(() => memory.lookupOption(invalid, identity), { code: 'SCHEMATIC_SITE_MEMORY_OUT_OF_RANGE' });
+    }
+    assert.throws(() => memory.lookupOption(1, { ...identity, worldKey: 'other-world' }),
+        { code: 'SCHEMATIC_SITE_MEMORY_STALE' });
+    assert.equal(memory.hasRecord(), false);
+    assert.throws(() => memory.lookupOption(1, identity), { code: 'SCHEMATIC_SITE_MEMORY_MISSING' });
+
+    const empty = createSchematicSiteMemory();
+    assert.equal(empty.publishDiscovery(empty.beginDiscovery(identity), { candidates: [] }).candidates.length, 0);
+    assert.throws(() => empty.lookupOption(1, identity), { code: 'SCHEMATIC_SITE_MEMORY_OUT_OF_RANGE' });
+    assert.equal(empty.hasRecord(), true, 'an empty list does not silently choose another site');
+});
+
+test('validates identity fields and invalidates on source, scan, session, orientation, or world changes', () => {
+    const memory = createSchematicSiteMemory();
+    assert.throws(() => memory.beginDiscovery({ ...identity, orientation: 'up' }), /orientation/);
+    assert.throws(() => memory.beginDiscovery({ ...identity, pack: '' }), /pack/);
+    const changes = [
+        { sourceIdentity: {} }, { attemptIdentity: {} }, { sessionGeneration: sessionGeneration + 1 },
+        { worldKey: 'server:nether' }, { orientation: 'south' }, { pack: 'other-pack' },
+        { name: 'other-name' }, { release: 'r2' }, { format: 'schematic' },
+    ];
+    for (const change of changes) {
+        publish(memory, [candidate(1)]);
+        assert.equal(memory.invalidateIfIdentityChanged({ ...identity, ...change }), true);
+        assert.equal(memory.hasRecord(), false, 'every bound identity component invalidates the options');
+    }
+});
+
+test('requires every identity binding at discovery and selection', () => {
+    const memory = createSchematicSiteMemory();
+    for (const key of Object.keys(identity)) {
+        const omitted = { ...identity };
+        delete omitted[key];
+        assert.throws(() => memory.beginDiscovery(omitted), TypeError, `${key} is required`);
+        for (const value of [undefined, null]) {
+            assert.throws(() => memory.beginDiscovery({ ...identity, [key]: value }), TypeError, `${key} cannot be ${value}`);
+        }
+        publish(memory, [candidate(1)]);
+        assert.throws(() => memory.consumeOption(1, omitted, { validateSnapshot: () => true }),
+            { code: 'SCHEMATIC_SITE_MEMORY_STALE' });
+        assert.equal(memory.hasRecord(), false);
+    }
+    for (const sessionGeneration of [-1, 1.5, NaN, Infinity, '2']) {
+        assert.throws(() => memory.beginDiscovery({ ...identity, sessionGeneration }), /sessionGeneration/);
+    }
+});
+
+test('consumption requires synchronous positive freshness validation', () => {
+    const memory = createSchematicSiteMemory();
+    for (const options of [undefined, {}, { validateSnapshot: null }]) {
+        publish(memory, [candidate(1, { snapshot: { snapshots: [{ name: 'air' }] } })]);
+        assert.throws(() => memory.consumeOption(1, identity, options), /snapshot validator/);
+        assert.equal(memory.hasRecord(), true, 'missing validation must not consume the option');
+    }
+    assert.equal(memory.consumeOption(1, identity, { validateSnapshot: () => true }).candidate.index, 1);
+    for (const validateSnapshot of [() => false, () => Promise.resolve(true), () => { throw new Error('changed'); }]) {
+        publish(memory, [candidate(1, { snapshot: { snapshots: [{ name: 'air' }] } })]);
+        assert.throws(() => memory.consumeOption(1, identity, { validateSnapshot }),
+            { code: 'SCHEMATIC_SITE_MEMORY_STALE' });
+        assert.equal(memory.hasRecord(), false);
+    }
+});
+
+test('remembered selection stays available during preparation and its guard dies on replacement or cancellation', async () => {
+    const memory = createSchematicSiteMemory();
+    publish(memory, [candidate(1, { snapshot: { snapshots: [{ name: 'air' }] } })]);
+    const selected = memory.selectOption(1, identity, { validateSnapshot: () => true });
+    assert.equal(memory.hasRecord(), true, 'reservation does not consume the option before preparation completes');
+    assert.equal(memory.isSelectionCurrent(selected), true);
+
+    await Promise.resolve();
+    assert.equal(memory.hasRecord(), true, 'async preparation may finish before the option is consumed');
+    const consumed = memory.consumeSelection(selected);
+    assert.equal(consumed.guard.attemptIdentity, attemptIdentity);
+    assert.equal(memory.hasRecord(), false);
+    assert.equal(memory.isSelectionCurrent(selected), true, 'the private guard remains live through execution');
+    memory.invalidateForCancellation();
+    assert.equal(memory.isSelectionCurrent(selected), false, 'explicit cancellation revokes the consumed selection guard');
+
+    publish(memory, [candidate(1)]);
+    const replaced = memory.selectOption(1, identity, { validateSnapshot: () => true });
+    assert.equal(memory.invalidateIfIdentityChanged({ ...identity, worldKey: 'replacement:overworld' }), true);
+    assert.equal(memory.isSelectionCurrent(replaced), false, 'world replacement revokes a reserved selection');
+    assert.throws(() => memory.consumeSelection(replaced), { code: 'SCHEMATIC_SITE_MEMORY_STALE' });
+});
+
+test('a validator cannot return a snapshot after replacing or invalidating its discovery', () => {
+    const memory = createSchematicSiteMemory();
+    publish(memory, [candidate(1)]);
+    assert.throws(() => memory.consumeOption(1, identity, { validateSnapshot: () => {
+        publish(memory, [candidate(1, { summary: 'Replacement' })]);
+        return true;
+    } }), { code: 'SCHEMATIC_SITE_MEMORY_STALE' });
+    assert.equal(memory.getRecord(identity).candidates[0].summary, 'Replacement');
+    assert.throws(() => memory.consumeOption(1, identity, { validateSnapshot: () => {
+        memory.invalidateForCancellation();
+        return true;
+    } }), { code: 'SCHEMATIC_SITE_MEMORY_STALE' });
+    assert.equal(memory.hasRecord(), false);
+});
+
+test('replacement scans invalidate immediately and cancellation cannot publish or revive stale work', () => {
+    const memory = createSchematicSiteMemory();
+    const oldAttempt = memory.beginDiscovery(identity);
+    memory.publishDiscovery(oldAttempt, { candidates: [candidate(1)] });
+    const replacementAttempt = memory.beginDiscovery(identity);
+    assert.equal(memory.getRecord(identity), null);
+    assert.throws(() => memory.lookupOption(1, identity), { code: 'SCHEMATIC_SITE_MEMORY_MISSING' });
+    assert.equal(memory.publishDiscovery(oldAttempt, { candidates: [candidate(1)] }), false,
+        'a completed older scan cannot publish over its replacement');
+    assert.equal(memory.publishDiscovery(replacementAttempt, { candidates: [candidate(1)] }).candidates.length, 1);
+
+    const cancelled = memory.beginDiscovery(identity);
+    assert.equal(memory.publishDiscovery(cancelled, { cancelled: true, candidates: [candidate(1)] }), false);
+    assert.equal(memory.hasRecord(), false);
+    const invalidated = memory.beginDiscovery(identity);
+    memory.invalidateForCancellation();
+    assert.equal(memory.publishDiscovery(invalidated, { candidates: [candidate(1)] }), false);
+    assert.equal(memory.hasRecord(), false);
+
+    const replacement = memory.beginDiscovery(identity);
+    assert.throws(() => memory.publishDiscovery(replacement, { candidates: [candidate(1), candidate(3)] }), /one-based/);
+    assert.equal(memory.hasRecord(), false, 'invalid lists never partially publish');
+    const complete = memory.beginDiscovery(identity);
+    assert.equal(memory.publishDiscovery(complete, { candidates: [candidate(1)] }).candidates.length, 1);
+});
+
+test('rejects conflicting overrides without consuming and invalidates stale snapshots', () => {
+    const memory = createSchematicSiteMemory();
+    publish(memory, [candidate(1)]);
+    const conflicts = [
+        { selector: 'another-pack/04_pagoda' }, { orientation: 'north' },
+        { coordinates: { x: 0, y: 64, z: 0 } }, { policy: 'destructive' },
+        { recommendedMode: 'destructive' }, { origin: { x: 0, y: 64, z: 0 } },
+    ];
+    for (const overrides of conflicts) {
+        assert.throws(() => memory.lookupOption(1, identity, { overrides }),
+            { code: 'SCHEMATIC_SITE_MEMORY_CONFLICT' });
+        assert.equal(memory.hasRecord(), true, 'a conflict does not consume a valid remembered option');
+    }
+    assert.doesNotThrow(() => memory.lookupOption(1, identity, { overrides: {
+        selector: 'pack1/04_pagoda', orientation: 'east', policy: 'clearing',
+        coordinates: { x: 101, y: 64, z: -20 },
+    } }));
+
+    assert.throws(() => memory.lookupOption(1, identity, { validateSnapshot: () => false }),
+        { code: 'SCHEMATIC_SITE_MEMORY_STALE' });
+    assert.equal(memory.hasRecord(), false, 'stale evidence invalidates the entire remembered list');
+    publish(memory, [candidate(1)]);
+    assert.throws(() => memory.consumeOption(1, identity, { validateSnapshot: () => { throw new Error('stale'); } }),
+        { code: 'SCHEMATIC_SITE_MEMORY_STALE' });
+    assert.equal(memory.hasRecord(), false);
+});
+
+test('rejects malformed candidate data, invalid timestamps, and lists over the strict bound', () => {
+    const memory = createSchematicSiteMemory();
+    const tooMany = memory.beginDiscovery(identity);
+    assert.equal(memory.publishDiscovery(tooMany, { candidates: Array.from({ length: 6 }, (_, i) => candidate(i + 1)) }), false);
+    for (const invalid of [
+        { createdAt: Infinity },
+        { candidates: [candidate(2)] },
+        { candidates: [candidate(1, { origin: { x: 1, y: 2 } })] },
+        { candidates: [candidate(1, { summary: '' })] },
+        { candidates: [candidate(1, { stats: { reads: NaN } })] },
+        { candidates: [candidate(1, { snapshot: (() => { const cycle = {}; cycle.self = cycle; return cycle; })() })] },
+    ]) {
+        const attempt = memory.beginDiscovery(identity);
+        if (invalid.createdAt !== undefined) {
+            assert.throws(() => memory.publishDiscovery(attempt, { candidates: [candidate(1)] }, invalid), /createdAt/);
+        } else {
+            assert.throws(() => memory.publishDiscovery(attempt, { candidates: invalid.candidates }), TypeError);
+        }
+        assert.equal(memory.hasRecord(), false);
+    }
+});
+
+test('restoring a session advances the in-process generation and invalidates an old selection identity', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'schematic-site-memory-'));
+    const priorDirs = { bots: dirs.bots, sessions: dirs.sessions };
+    const sessionDirectory = path.join(root, 'sessions', 'restore_test');
+    mkdirSync(sessionDirectory, { recursive: true });
+    writeFileSync(path.join(sessionDirectory, 'session.json'), JSON.stringify({ name: 'restore_test', agents: [] }));
+    const beforeDirectoryReplacement = getSessionGeneration();
+    setDirs({ bots: path.join(root, 'bots'), sessions: path.join(root, 'sessions') });
+    try {
+        assert.equal(getSessionGeneration(), beforeDirectoryReplacement + 1,
+            'replacing the active session roots invalidates session-scoped selections');
+        const memory = createSchematicSiteMemory();
+        const oldGeneration = getSessionGeneration();
+        const oldIdentity = { ...identity, sessionGeneration: oldGeneration };
+        const attempt = memory.beginDiscovery(oldIdentity);
+        memory.publishDiscovery(attempt, { candidates: [candidate(1)] });
+        assert.deepEqual(restoreSession('restore_test').session.name, 'restore_test');
+        const currentGeneration = getSessionGeneration();
+        assert.equal(currentGeneration, oldGeneration + 1);
+        assert.equal(memory.invalidateIfIdentityChanged({ ...oldIdentity, sessionGeneration: currentGeneration }), true);
+        assert.equal(memory.hasRecord(), false);
+        assert.throws(() => memory.lookupOption(1, { ...oldIdentity, sessionGeneration: currentGeneration }),
+            { code: 'SCHEMATIC_SITE_MEMORY_MISSING' });
+    } finally {
+        setDirs(priorDirs);
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+}
+
+
+// Migrated from operation-memory.spec.mjs in Task 3.2; block scope preserves fixture isolation.
+{
+const record = Object.freeze({
+    schemaVersion: 1,
+    pack: 'example-pack',
+    name: 'small-house',
+    release: '1.21.6',
+    format: 'sponge-v2',
+    origin: Object.freeze({ x: -12, y: 64, z: 35 }),
+    orientation: 'west',
+    mode: 'clearing',
+    owner: 'Builder',
+    worldIdentity: 'a'.repeat(64),
+    dimension: 'overworld',
+    contentFingerprint: 'b'.repeat(64),
+});
+
+async function temporaryRoot(t) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-operation-memory-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    return root;
+}
+
+function warningSink() {
+    const warnings = [];
+    return { warnings, warn: (warning) => warnings.push(warning) };
+}
+
+class Vec3 {
+    constructor(x, y, z) { Object.assign(this, { x, y, z }); }
+}
+
+const pointKey = ({ x, y, z }) => `${x},${y},${z}`;
+
+function executionFixture({ names = ['stone'], mode = 'delicate' } = {}) {
+    const allNames = [...new Set(['air', 'stone', 'dirt', 'poppy', 'chest', ...names])];
+    const definitions = Object.fromEntries(allNames.map((name, stateId) => [name, {
+        name, stateId, defaultState: stateId, diggable: true, boundingBox: name === 'air' ? 'empty' : 'block',
+    }]));
+    const registry = { blocksByName: definitions,
+        blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])) };
+    const block = (name) => ({ ...definitions[name], properties: {}, getProperties: () => ({}),
+        entity: null, blockEntity: null, nbt: null });
+    const world = new Map();
+    const bot = new EventEmitter();
+    Object.assign(bot, { world: {}, game: { dimension: 'overworld' }, _client: new EventEmitter(), entity: {},
+        version: '1.21.6', registry, health: 20, interrupt_code: false,
+        blockAt(position) { return world.get(pointKey(position)) ?? block('air'); },
+        pathfinder: { setGoal() {} }, stopDigging() {} });
+    world.set('0,63,0', block('stone'));
+    const schematic = { version: '1.21.6', origin: { x: 0, y: 64, z: 0 },
+        size: { x: names.length, y: 1, z: 1 }, cells: names.map((name, index) => ({ index,
+            position: { x: index, y: 64, z: 0 }, name, stateId: definitions[name].stateId, properties: {} })) };
+    return { bot, world, schematic, block, mode, Vec3Class: Vec3 };
+}
+
+test('explicit restart read returns the compact record and never runs it', async (t) => {
+    const root = await temporaryRoot(t);
+    const first = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const identity = first.beginOperation();
+    assert.equal(await first.update(identity, record), true);
+
+    const persisted = await fs.readFile(path.join(root, 'tmp', 'last_schematic_op.json'), 'utf8');
+    assert.deepEqual(Object.keys(JSON.parse(persisted)), [
+        'schemaVersion', 'pack', 'name', 'release', 'format', 'origin', 'orientation', 'mode',
+        'owner', 'worldIdentity', 'dimension', 'contentFingerprint',
+    ]);
+    const restarted = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    assert.deepEqual((await restarted.read()).record, record);
+});
+
+test('removed balanced operation records are rejected', () => {
+    assert.throws(() => validateSchematicOperationRecord({ ...record, mode: 'balanced' }), { kind: 'corrupt' });
+});
+
+test('bounded grading and destructive summaries persist no live progress or consent', async (t) => {
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    assert.throws(() => validateSchematicOperationRecord({ ...record, mode: 'balanced' }), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord({ ...record, consent: true }), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord({ ...record, journal: [] }), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord({ ...record, contentFingerprint: 'unknown' }), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord({ ...record, owner: undefined }), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord({ ...record, worldIdentity: 'test.local:25565' }), { kind: 'corrupt' },
+        'server addresses do not prove bot, connection, or world continuity');
+    assert.doesNotThrow(() => validateSchematicOperationRecord({ ...record, worldIdentity: 'unavailable' }),
+        'an explicitly unavailable identity remains detached but cannot authorize continuation');
+    assert.throws(() => memory.update(memory.beginOperation(), {
+        schemaVersion: 1, pack: 'p', name: 'n', release: '1.21.6', format: 'sponge',
+        origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate',
+    }), { kind: 'corrupt' }, 'new continuation records require complete persisted identity context');
+    const gradingOptions = { gradingMaxCut: 0, gradingMaxFill: 2, gradingMaxReads: 4096, gradingMaxEdits: 128 };
+    for (const mode of ['grading', 'destructive']) {
+        const summary = validateSchematicOperationRecord({ ...record, mode, gradingOptions });
+        assert.deepEqual(summary.gradingOptions, gradingOptions);
+        const identity = memory.beginOperation();
+        assert.equal(await memory.update(identity, summary), true);
+        assert.deepEqual((await memory.read()).record, summary);
+        const persisted = JSON.parse(await fs.readFile(path.join(root, 'tmp', 'last_schematic_op.json'), 'utf8'));
+        assert.equal(Object.hasOwn(persisted, 'completedWork'), false);
+        assert.equal(Object.hasOwn(persisted, 'consent'), false);
+        assert.equal(Object.hasOwn(persisted, 'journal'), false);
+    }
+    assert.throws(() => validateSchematicOperationRecord({ ...record, mode: 'grading' }), { kind: 'corrupt' });
+    assert.throws(() => validateSchematicOperationRecord({ ...record, mode: 'destructive',
+        gradingOptions: { ...gradingOptions, gradingMaxCut: -1 } }), { kind: 'corrupt' });
+});
+
+test('independent instances reread the latest shared record without reviving a stale generation', async (t) => {
+    const root = await temporaryRoot(t);
+    const first = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const second = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const firstIdentity = first.beginOperation();
+    assert.equal(await first.update(firstIdentity, record), true);
+    assert.deepEqual((await first.read()).record, record);
+
+    const latestRecord = { ...record, name: 'new-operation' };
+    const latestIdentity = second.beginOperation();
+    assert.equal(await second.update(latestIdentity, latestRecord), true);
+    assert.equal(await first.update(firstIdentity, record), false);
+    assert.equal(await first.delete(firstIdentity), false);
+
+    const latest = await first.read();
+    assert.deepEqual(latest.record, latestRecord);
+    assert.equal(latest.identity, latestIdentity);
+    assert.equal(first.isCurrent(latest.identity), true);
+    assert.equal(await first.update(firstIdentity, record), false);
+    assert.equal(await first.delete(firstIdentity), false);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, 'tmp', 'last_schematic_op.json'), 'utf8')), latestRecord);
+});
+
+test('a generation replaced during a journal read cannot select another generation record', async (t) => {
+    const root = await temporaryRoot(t);
+    const writer = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    assert.equal(await writer.update(writer.beginOperation(), record), true);
+    let started;
+    let resume;
+    const readStarted = new Promise((resolve) => { started = resolve; });
+    const gate = new Promise((resolve) => { resume = resolve; });
+    let delayed = true;
+    const filesystem = { ...fs, async lstat(target) {
+        if (delayed && target === root) {
+            delayed = false;
+            started();
+            await gate;
+        }
+        return fs.lstat(target);
+    } };
+    const reader = createSchematicOperationMemory({ rootDir: root, warn: () => {}, filesystem });
+    const reading = reader.read();
+    await readStarted;
+    const latest = writer.beginOperation();
+    const publishing = writer.update(latest, { ...record, name: 'new-operation' });
+    resume();
+    assert.equal((await reading).record, null);
+    assert.equal(await publishing, true);
+    assert.equal((await reader.read()).record.name, 'new-operation');
+});
+
+test('a journal replaced between validation and removal is restored instead of deleted', async (t) => {
+    const root = await temporaryRoot(t);
+    let startMove;
+    let resumeMove;
+    const moveStarted = new Promise((resolve) => { startMove = resolve; });
+    const moveGate = new Promise((resolve) => { resumeMove = resolve; });
+    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
+    const filesystem = { ...fs, async rename(from, to) {
+        if (from === journal) {
+            startMove();
+            await moveGate;
+        }
+        return fs.rename(from, to);
+    } };
+    await fs.mkdir(path.dirname(journal));
+    await fs.writeFile(journal, JSON.stringify(record));
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {}, filesystem });
+    const selected = await memory.read();
+    const deletion = memory.delete(memory.beginOperation({ invalidate: selected.identity }));
+    await moveStarted;
+    const latest = { ...record, name: 'new-operation' };
+    const incoming = path.join(root, 'tmp', 'incoming.json');
+    await fs.writeFile(incoming, JSON.stringify(latest));
+    await fs.rename(incoming, journal);
+    resumeMove();
+    await deletion;
+    assert.deepEqual((await memory.read()).record, latest);
+});
+
+test('restoring a raced selection never overwrites a still newer published journal', async (t) => {
+    const root = await temporaryRoot(t);
+    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
+    let resumeMove;
+    let startMove;
+    const moveStarted = new Promise((resolve) => { startMove = resolve; });
+    const moveGate = new Promise((resolve) => { resumeMove = resolve; });
+    let resumeRestore;
+    let startRestore;
+    const restoreStarted = new Promise((resolve) => { startRestore = resolve; });
+    const restoreGate = new Promise((resolve) => { resumeRestore = resolve; });
+    const filesystem = { ...fs, async rename(from, to) {
+        if (from === journal) { startMove(); await moveGate; }
+        return fs.rename(from, to);
+    }, async link(from, to) {
+        startRestore();
+        await restoreGate;
+        return fs.link(from, to);
+    } };
+    await fs.mkdir(path.dirname(journal));
+    await fs.writeFile(journal, JSON.stringify(record));
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {}, filesystem });
+    const selected = await memory.read();
+    const deletion = memory.delete(memory.beginOperation({ invalidate: selected.identity }));
+    await moveStarted;
+    const incoming = path.join(root, 'tmp', 'incoming.json');
+    await fs.writeFile(incoming, JSON.stringify({ ...record, name: 'replacement-b' }));
+    await fs.rename(incoming, journal);
+    resumeMove();
+    await restoreStarted;
+    const latest = { ...record, name: 'replacement-c' };
+    await fs.writeFile(incoming, JSON.stringify(latest));
+    await fs.rename(incoming, journal);
+    resumeRestore();
+    assert.equal(await deletion, false);
+    assert.deepEqual((await memory.read()).record, latest);
+});
+
+test('each explicit read validates externally replaced or removed journal data', async (t) => {
+    const root = await temporaryRoot(t);
+    const sink = warningSink();
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: sink.warn });
+    assert.equal(await memory.update(memory.beginOperation(), record), true);
+    assert.deepEqual((await memory.read()).record, record);
+
+    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
+    await fs.writeFile(journal, JSON.stringify({ ...record, name: 'external-operation' }));
+    assert.equal((await memory.read()).record.name, 'external-operation');
+    await fs.writeFile(journal, JSON.stringify({ ...record, schemaVersion: 2 }));
+    assert.equal((await memory.read()).record, null);
+    await fs.writeFile(journal, Buffer.alloc(SCHEMATIC_OPERATION_MEMORY_MAX_BYTES + 1));
+    assert.equal((await memory.read()).record, null);
+    await fs.unlink(journal);
+    const outside = path.join(root, 'outside.json');
+    await fs.writeFile(outside, JSON.stringify(record));
+    await fs.symlink(outside, journal);
+    assert.equal((await memory.read()).record, null);
+    await fs.unlink(journal);
+    assert.equal((await memory.read()).record, null);
+    assert.deepEqual(sink.warnings.map(({ code }) => code), [
+        'SCHEMATIC_MEMORY_CORRUPT', 'SCHEMATIC_MEMORY_UNSAFE', 'SCHEMATIC_MEMORY_ABSENT',
+    ]);
+});
+
+test('unsupported schema and malformed content disable memory with one deterministic warning', async (t) => {
+    const root = await temporaryRoot(t);
+    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
+    await fs.mkdir(path.dirname(journal));
+    await fs.writeFile(journal, JSON.stringify({ ...record, schemaVersion: 2 }));
+    const sink = warningSink();
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: sink.warn });
+
+    assert.equal((await memory.read()).record, null);
+    assert.equal((await memory.read()).record, null);
+    assert.deepEqual(sink.warnings, [{
+        code: 'SCHEMATIC_MEMORY_CORRUPT',
+        message: 'Remembered schematic operation is invalid; continuation is unavailable.',
+    }]);
+});
+
+test('oversized journal is rejected before an unbounded read', async (t) => {
+    const root = await temporaryRoot(t);
+    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
+    await fs.mkdir(path.dirname(journal));
+    await fs.writeFile(journal, Buffer.alloc(SCHEMATIC_OPERATION_MEMORY_MAX_BYTES + 1, 0x20));
+    const sink = warningSink();
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: sink.warn });
+
+    assert.equal((await memory.read()).record, null);
+    assert.equal(sink.warnings[0].code, 'SCHEMATIC_MEMORY_CORRUPT');
+});
+
+test('malformed UTF-8 and JSON are rejected as corrupt memory', async (t) => {
+    const root = await temporaryRoot(t);
+    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
+    await fs.mkdir(path.dirname(journal));
+    await fs.writeFile(journal, Buffer.from([0x7b, 0xff, 0x7d]));
+    const sink = warningSink();
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: sink.warn });
+
+    assert.equal((await memory.read()).record, null);
+    assert.equal(sink.warnings[0].code, 'SCHEMATIC_MEMORY_CORRUPT');
+});
+
+test('symlinked journal paths are rejected without following the link', async (t) => {
+    const root = await temporaryRoot(t);
+    const outside = path.join(root, 'outside.json');
+    const journal = path.join(root, 'tmp', 'last_schematic_op.json');
+    await fs.writeFile(outside, JSON.stringify(record));
+    await fs.mkdir(path.dirname(journal));
+    await fs.symlink(outside, journal);
+    const sink = warningSink();
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: sink.warn });
+
+    assert.equal((await memory.read()).record, null);
+    assert.equal(sink.warnings[0].code, 'SCHEMATIC_MEMORY_UNSAFE');
+    assert.equal(await fs.readFile(outside, 'utf8'), JSON.stringify(record));
+});
+
+test('stale updates and deletes cannot replace or remove a newer operation', async (t) => {
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const stale = memory.beginOperation();
+    const staleUpdate = memory.update(stale, { ...record, name: 'old-operation' });
+    const secondWriter = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const latest = secondWriter.beginOperation();
+    const latestUpdate = secondWriter.update(latest, { ...record, name: 'new-operation' });
+
+    assert.equal(await staleUpdate, false);
+    assert.equal(await latestUpdate, true);
+    assert.equal(await memory.delete(stale), false);
+    const restarted = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    assert.equal((await restarted.read()).record.name, 'new-operation');
+});
+
+test('a generation claimed during atomic publication invalidates the in-flight stale write', async (t) => {
+    const root = await temporaryRoot(t);
+    let startRename;
+    let allowRename;
+    const renameStarted = new Promise((resolve) => { startRename = resolve; });
+    const renameGate = new Promise((resolve) => { allowRename = resolve; });
+    const delayedFilesystem = {
+        ...fs,
+        rename: async (from, to) => {
+            startRename();
+            await renameGate;
+            await fs.rename(from, to);
+        },
+    };
+    const firstWriter = createSchematicOperationMemory({ rootDir: root, warn: () => {}, filesystem: delayedFilesystem });
+    const secondWriter = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const stale = firstWriter.beginOperation();
+    const staleWrite = firstWriter.update(stale, { ...record, name: 'stale-during-rename' });
+    await renameStarted;
+    const latest = secondWriter.beginOperation();
+    allowRename();
+
+    assert.equal(await staleWrite, false);
+    assert.equal(await fs.stat(path.join(root, 'tmp', 'last_schematic_op.json')).then(() => true, () => false), false);
+    assert.equal(await secondWriter.update(latest, { ...record, name: 'latest-operation' }), true);
+    const restarted = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    assert.equal((await restarted.read()).record.name, 'latest-operation');
+});
+
+test('write failures report deterministic memory-unavailable warnings', async (t) => {
+    const root = await temporaryRoot(t);
+    const sink = warningSink();
+    const failingFilesystem = {
+        ...fs,
+        // eslint-disable-next-line require-await -- preserve the asynchronous callback contract
+        rename: async () => { throw Object.assign(new Error('private OS detail'), { code: 'EIO' }); },
+    };
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: sink.warn, filesystem: failingFilesystem });
+    const identity = memory.beginOperation();
+
+    assert.equal(await memory.update(identity, record), false);
+    assert.deepEqual(sink.warnings, [{
+        code: 'SCHEMATIC_MEMORY_WRITE_FAILED',
+        message: 'Remembered schematic operation could not be saved; memory is unavailable.',
+    }]);
+    assert.deepEqual(await fs.readdir(path.join(root, 'tmp')), []);
+});
+
+test('missing journal warns once while leaving ordinary operation writes available', async (t) => {
+    const root = await temporaryRoot(t);
+    const sink = warningSink();
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: sink.warn });
+    const missing = await memory.read();
+    assert.equal(missing.record, null);
+    assert.equal((await memory.read()).record, null);
+    assert.equal(sink.warnings[0].code, 'SCHEMATIC_MEMORY_ABSENT');
+    assert.equal(await memory.update(memory.beginOperation(), record), true);
+});
+
+test('owned execution stops before a later edit when its exact world state changes', async () => {
+    const f = executionFixture({ names: ['stone', 'stone'] });
+    const writes = [];
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+        placeCell: ({ cell, position }) => {
+            writes.push(cell.index);
+            f.world.set(pointKey(position), f.block(cell.name));
+            if (cell.index === 0) f.world.set('1,64,0', f.block('chest'));
+        } }), { code: 'SCHEMATIC_SITE_CHANGED' });
+    assert.deepEqual(writes, [0]);
+});
+
+test('owned execution stops on world identity change and never resumes automatically', async () => {
+    const f = executionFixture({ names: ['stone', 'stone'] });
+    const writes = [];
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+        placeCell: ({ cell, position }) => {
+            writes.push(cell.index);
+            f.world.set(pointKey(position), f.block(cell.name));
+            if (cell.index === 0) f.bot.world = {};
+        } }), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+    assert.deepEqual(writes, [0]);
+});
+
+test('explicit clearing intent skips redundant consent but still confirms each world edit', async () => {
+    const f = executionFixture({ names: ['stone'], mode: 'clearing' });
+    f.world.set('0,64,0', f.block('poppy'));
+    let digs = 0;
+    let placements = 0;
+    const result = await executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'clearing', radius: 0, threshold: 2 },
+        clearSite: true,
+        requestClearConsent: () => { throw new Error('explicit clearing must not prompt twice'); },
+        digObstruction: ({ position }) => { digs++; f.world.set(pointKey(position), f.block('air')); },
+        placeCell: ({ cell, position }) => { placements++; f.world.set(pointKey(position), f.block(cell.name)); } });
+    assert.equal(result.status, 'completed');
+    assert.equal(digs, 1);
+    assert.equal(placements, 1);
+});
+
+test('clearing vegetation from an authored-air cell does not place a replacement', async () => {
+    const f = executionFixture({ names: ['air'], mode: 'clearing' });
+    f.world.set('0,64,0', f.block('poppy'));
+    let digs = 0;
+    let placements = 0;
+    const result = await executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'clearing', radius: 0, threshold: 2 },
+        requestClearConsent: () => true,
+        digObstruction: ({ position }) => { digs++; f.world.set(pointKey(position), f.block('air')); },
+        placeCell: () => { placements++; } });
+    assert.equal(result.status, 'completed');
+    assert.equal(digs, 1);
+    assert.equal(placements, 0);
+});
+
+test('overlapping executions cannot authorize one another', async () => {
+    const f = executionFixture();
+    let release;
+    let started;
+    const startedPromise = new Promise((resolve) => { started = resolve; });
+    const gate = new Promise((resolve) => { release = resolve; });
+    const first = executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+        placeCell: async ({ cell, position }) => { started(); await gate; f.world.set(pointKey(position), f.block(cell.name)); } });
+    await startedPromise;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        cleanup: () => {}, placementOptions: { mode: 'delicate' }, placeCell: () => {} }),
+    { code: 'SCHEMATIC_OPERATION_BUSY' });
+    release();
+    await assert.rejects(first, { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+});
+}
