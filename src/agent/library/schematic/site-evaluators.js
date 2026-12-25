@@ -121,7 +121,10 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
         }
         case 'grading': {
             const { planTerrainGradingSite } = await import('./terrain-grading.js');
-            return planTerrainGradingSite(bot, candidateSchematic, fixed);
+            candidate = await planTerrainGradingSite(bot,
+                applySchematicElevation(candidateSchematic, evaluation.elevation ?? 0), fixed);
+            return evaluation.elevation
+                ? Object.freeze({ ...candidate, dy: (candidate.dy ?? 0) + evaluation.elevation }) : candidate;
         }
         case 'destructive':
             return planDestructiveSchematicSite(bot, candidateSchematic, fixed);
