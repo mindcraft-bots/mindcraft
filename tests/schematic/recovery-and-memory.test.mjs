@@ -13,12 +13,105 @@ import { analyzeSchematicContinuation, continueRememberedSchematic, reconstructS
 import { createSchematicOperationMemory, SCHEMATIC_OPERATION_MEMORY_MAX_BYTES,
     SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS, SCHEMATIC_OPERATION_MEMORY_V2_MAX_BYTES,
     validateSchematicOperationRecord } from '../../src/agent/library/schematic/operation-memory.js';
-import { executeSchematic, reconcileSchematicTemporaryBlocks } from '../../src/agent/library/schematic/executor.js';
+import { cancelSchematicExecution, describeSchematicRecovery, executeSchematic,
+    reconcileSchematicTemporaryBlocks } from '../../src/agent/library/schematic/executor.js';
+import { snapshotSchematicRecoveryOptions } from '../../src/agent/library/schematic/recovery.js';
 
 // Migrated from continuation.test.mjs; block scope preserves that module's fixture isolation.
 {
 class Vec3 {
     constructor(x, y, z) { Object.assign(this, { x, y, z }); }
+}
+
+
+// Recovery handles keep caller options detached and resume only eligible interrupted work.
+{
+class Vec3 {
+    constructor(x, y, z) { Object.assign(this, { x, y, z }); }
+}
+
+const key = ({ x, y, z }) => `${x},${y},${z}`;
+const definitions = Object.fromEntries(['air', 'stone'].map((name, stateId) => [name, {
+    name, stateId, defaultState: stateId, diggable: true, boundingBox: name === 'air' ? 'empty' : 'block',
+}]));
+const registry = { blocksByName: definitions,
+    blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])) };
+
+function block(name) {
+    return { ...definitions[name], properties: {}, getProperties: () => ({}), entity: null, blockEntity: null, nbt: null };
+}
+
+function fixture() {
+    const world = new Map();
+    const bot = new EventEmitter();
+    Object.assign(bot, { world: {}, game: { dimension: 'overworld' }, _client: Object.assign(new EventEmitter(), { socket: {} }),
+        entity: { position: { x: 0.5, y: 64, z: 0.5 }, eyeHeight: 1.62, width: 0.6, height: 1.8 },
+        version: '1.21.6', registry, health: 20, interrupt_code: false,
+        blockAt(position) { return world.get(key(position)) ?? block('air'); },
+        pathfinder: { setGoal() {} }, stopDigging() {} });
+    world.set('0,63,0', block('stone'));
+    const schematic = { version: '1.21.6', origin: { x: 0, y: 64, z: 0 }, size: { x: 1, y: 1, z: 1 },
+        cells: [{ index: 0, position: { x: 0, y: 64, z: 0 }, name: 'stone', stateId: definitions.stone.stateId, properties: {} }] };
+    return { bot, world, schematic };
+}
+
+test('recovery options are detached bounded plain data', () => {
+    const source = { mode: 'clearing', nested: [1, { value: true }] };
+    const copy = snapshotSchematicRecoveryOptions(source);
+    source.nested[1].value = false;
+    assert.equal(copy.nested[1].value, true);
+    assert.equal(Object.isFrozen(copy.nested), true);
+    const cyclic = {};
+    cyclic.self = cyclic;
+    assert.throws(() => snapshotSchematicRecoveryOptions(cyclic), /cyclic/);
+    const accessor = Object.defineProperty({}, 'secret', { enumerable: true, get: () => 1 });
+    assert.throws(() => snapshotSchematicRecoveryOptions(accessor), /accessors/);
+});
+
+test('eligible interruption cleans before returning same-source progress and can resume that site', async () => {
+    const f = fixture();
+    const placements = [];
+    const cleanups = [];
+    let cleanupComplete = false;
+    const common = { config: {}, placementOptions: { mode: 'delicate' }, Vec3Class: Vec3,
+        now: () => 0, yieldControl: async () => {},
+        cleanup: async ({ reason }) => { await Promise.resolve(); cleanups.push(reason); cleanupComplete = true; },
+        placeCell: async ({ bot, cell, position }) => {
+            await Promise.resolve();
+            assert.equal(cleanupComplete, placements.length > 0, 'resumption follows completed cleanup');
+            placements.push(cell.index);
+            f.world.set(key(position), block(cell.name));
+            bot.interrupt_code = true;
+        } };
+    const paused = await executeSchematic(f.bot, f.schematic, { ...common, isTemporaryInterruption: () => true });
+    assert.equal(paused.status, 'interrupted');
+    assert.deepEqual(paused.completedWork, [0]);
+    assert.deepEqual(describeSchematicRecovery(paused.recovery).origin, f.schematic.origin);
+    assert.deepEqual(describeSchematicRecovery(paused.recovery).completedWork, [0]);
+    assert.deepEqual(placements, [0]);
+
+    f.bot.interrupt_code = false;
+    cleanupComplete = false;
+    const resumed = await executeSchematic(f.bot, f.schematic, { ...common, recovery: paused.recovery });
+    assert.equal(resumed.status, 'completed');
+    assert.deepEqual(resumed.completedWork, [0]);
+    assert.deepEqual(placements, [0]);
+    assert.deepEqual(cleanups, ['SCHEMATIC_CLEAR_CANCELLED', 'completed']);
+});
+
+test('explicitly cancelled paused work is terminal and cannot be resumed', async () => {
+    const f = fixture();
+    const paused = await executeSchematic(f.bot, f.schematic, { config: {}, placementOptions: { mode: 'delicate' },
+        Vec3Class: Vec3, now: () => 0, yieldControl: async () => {}, isTemporaryInterruption: () => true,
+        placeCell: ({ bot, cell, position }) => { f.world.set(key(position), block(cell.name)); bot.interrupt_code = true; },
+        cleanup: () => {} });
+    assert.equal(paused.status, 'interrupted');
+    assert.equal(cancelSchematicExecution(f.bot, paused.recovery, 'explicit-stop'), true);
+    f.bot.interrupt_code = false;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { config: {}, placementOptions: { mode: 'delicate' },
+        Vec3Class: Vec3, now: () => 0, yieldControl: async () => {}, recovery: paused.recovery,
+        placeCell: () => {}, cleanup: () => {} }), { code: 'SCHEMATIC_RECOVERY_INVALID' });
+});
 }
 
 const key = ({ x, y, z }) => `${x},${y},${z}`;
@@ -1290,25 +1383,4 @@ test('explicit continuation refuses legacy records without persisted owner, worl
     assert.equal(worldReads, 0, 'unproven persisted identity refuses before world inspection');
 });
 
-test('executor reports its operation owner before work so cancellation can invalidate only that journal generation', async () => {
-    const fixture = executionFixture();
-    let ownedIdentity;
-    const deleted = [];
-    const memory = {
-        beginOperation({ invalidate } = {}) {
-            assert.equal(invalidate, undefined);
-            return ownedIdentity = Object.freeze({ generation: 1 });
-        },
-        isCurrent(identity) { return identity === ownedIdentity; },
-        delete(identity) { deleted.push(identity); return identity === ownedIdentity; },
-        update(identity) { return identity === ownedIdentity; },
-    };
-
-    await executeSchematic(fixture.bot, fixture.schematic, {
-        Vec3Class: fixture.Vec3Class, config: {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
-        operationMemory: memory, onOperationStarted: ({ identity }) => { assert.strictEqual(identity, ownedIdentity); },
-        placeCell: ({ cell, position }) => fixture.world.set(pointKey(position), fixture.block(cell.name)),
-    });
-    assert.strictEqual(deleted[0], ownedIdentity, 'execution invalidates its own prior continuation record');
-});
 }

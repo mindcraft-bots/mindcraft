@@ -119,6 +119,28 @@ test('overlapping executions cannot authorize one another', async () => {
     release();
     await assert.rejects(first, { code: 'SCHEMATIC_CLEAR_CANCELLED' });
 });
+
+test('executor reports its operation owner before work so cancellation can invalidate only that journal generation', async () => {
+    const f = executionFixture();
+    let ownedIdentity;
+    const deleted = [];
+    const memory = {
+        beginOperation({ invalidate } = {}) {
+            assert.equal(invalidate, undefined);
+            return ownedIdentity = Object.freeze({ generation: 1 });
+        },
+        isCurrent(identity) { return identity === ownedIdentity; },
+        delete(identity) { deleted.push(identity); return identity === ownedIdentity; },
+        update(identity) { return identity === ownedIdentity; },
+    };
+
+    await executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+        operationMemory: memory, onOperationStarted: ({ identity }) => { assert.strictEqual(identity, ownedIdentity); },
+        placeCell: ({ cell, position }) => f.world.set(pointKey(position), f.block(cell.name)),
+    });
+    assert.strictEqual(deleted[0], ownedIdentity, 'execution invalidates its own prior continuation record');
+});
 }
 
 // Migrated from ownership.test.mjs; block scope preserves that module's fixture isolation.
