@@ -16,6 +16,7 @@ import { parseSchematicRequest } from '../../src/agent/commands/schematic-reques
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 import { resolveSchematicPlacementOptions } from '../../src/agent/library/schematic/placement-options.js';
 import { serverProxy } from '../../src/agent/mindserver_proxy.js';
+import { useVersion } from '../../src/utils/mcdata.js';
 
 const concat = (...parts) => Buffer.concat(parts);
 const byte = (value) => Buffer.from([value & 0xff]);
@@ -205,6 +206,72 @@ test('finder trusts live bot capability observations, not request-supplied capab
     assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
     assert.ok(f.observations().blockReads > 0, 'the finder still validates the actual schematic footprint');
     await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
+});
+
+test('finder normalizes capability metadata for every advertised placement policy', async (t) => {
+    for (const mode of ['delicate', 'clearing', 'raise']) {
+        await t.test(mode, async (subtest) => {
+            const f = await productionBuildFixture(subtest, new Map([['0,63,0', 'stone']]));
+            const result = await executeCommand(f.agent, buildCommand('!findSchematicSite', {
+                pack: 'pack', name: 'house', mode, x: 0, y: 64, z: 0,
+            }));
+            assert.match(result, /Schematic site found/);
+            assert.match(result, /grounded_survival/);
+            assert.match(result, /read-only preview/i);
+            assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+        });
+    }
+});
+
+test('production clearing and raise builds apply vertical elevation exactly once', async (t) => {
+    const clearing = await productionBuildFixture(t, new Map([['1,66,0', 'stone']]));
+    const clearingResult = await executeCommand(clearing.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', mode: 'clearing', elevation: 2, x: 0, y: 64, z: 0,
+    }));
+    assert.match(clearingResult, /completed .* at 0,66,0/);
+    assert.equal(clearing.world.get('0,66,0'), 'stone');
+    assert.equal(clearing.world.has('0,68,0'), false);
+
+    const raised = await productionBuildFixture(t, new Map([['0,65,0', 'stone']]));
+    const raisedResult = await executeCommand(raised.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', mode: 'raise', elevation: 2, x: 0, y: 64, z: 0,
+    }));
+    assert.match(raisedResult, /completed .* at 0,66,0/);
+    assert.equal(raised.world.get('0,66,0'), 'stone');
+    assert.equal(raised.world.get('0,67,0'), undefined, 'the offset is not applied a second time');
+});
+
+test('creative and active-flight command builds place anchorlessly while preserving material checks', async (t) => {
+    for (const capability of ['creative', 'flight']) {
+        await t.test(capability, async (subtest) => {
+            const f = await productionBuildFixture(subtest);
+            if (capability === 'creative') {
+                useVersion(f.bot.version);
+                f.bot.game.gameMode = 'creative';
+                f.bot.inventory.findInventoryItem = () => null;
+                let assignedSlot = null;
+                f.bot.creative = { setInventorySlot(slot, item) {
+                    assignedSlot = slot;
+                    assert.equal(item.name, 'stone');
+                    f.bot.inventory.findInventoryItem = (name) => ({ name });
+                    return Promise.resolve();
+                } };
+                const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+                    pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+                }));
+                assert.match(result, /completed .* at 0,64,0/);
+                assert.equal(assignedSlot, 36, 'creative placement equips the required creative inventory slot');
+            } else {
+                f.bot.entity.isFlying = true;
+                const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+                    pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+                }));
+                assert.match(result, /completed .* at 0,64,0/);
+            }
+            assert.equal(f.world.get('0,64,0'), 'stone');
+            assert.deepEqual(f.counts(), { placements: 1, digs: 0 });
+        });
+    }
 });
 
 test('production dispatch relocates delicate builds without digging and preserves exact placement when search is off', async (t) => {

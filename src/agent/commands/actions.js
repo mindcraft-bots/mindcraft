@@ -20,6 +20,7 @@ import { transformSchematic } from '../library/schematic/transforms.js';
 import { cancelSchematicExecution, executeSchematic } from '../library/schematic/executor.js';
 import { resolveSchematicPlacementOptions } from '../library/schematic/placement-options.js';
 import { evaluateSchematicSite } from '../library/schematic/site-evaluators.js';
+import { resolveSchematicCapabilities } from '../library/schematic/site-validation.js';
 import { continueRememberedSchematic } from '../library/schematic/continuation.js';
 import { createSchematicOperationMemory } from '../library/schematic/operation-memory.js';
 import { Vec3 } from 'vec3';
@@ -344,8 +345,9 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         if (onTemporaryPlaced) onTemporaryPlaced({ position, expectedState: `minecraft:${cell.name}` });
         return;
     }
+    const creativeMode = bot.game?.gameMode === 'creative' || bot.player?.gamemode === 1;
     let item = bot.inventory?.findInventoryItem?.(cell.name);
-    if (!item && bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function') {
+    if (!item && creativeMode && typeof bot.creative?.setInventorySlot === 'function') {
         await bot.creative.setInventorySlot(36, makeItem(cell.name, 1));
         item = bot.inventory?.findInventoryItem?.(cell.name);
     }
@@ -358,10 +360,16 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         { offset: [0, -1, 0], face: [0, 1, 0] }, { offset: [0, 1, 0], face: [0, -1, 0] },
         { offset: [0, 0, -1], face: [0, 0, 1] }, { offset: [0, 0, 1], face: [0, 0, -1] },
     ];
+    const capabilities = resolveSchematicCapabilities(bot);
     const support = supports.map(({ offset, face }) => ({
         offset, block: bot.blockAt(targetPosition.offset(...offset)), face: new Vec3Class(...face),
     })).find(({ block }) => block?.boundingBox === 'block' && !schematicAir.has(block.name));
-    if (!support) throw new Error(`no solid adjacent support for safe placement at ${position.x},${position.y},${position.z}`);
+    const reference = support ?? (capabilities.canPlaceMidAir
+        ? supports.map(({ offset, face }) => ({ offset, block: bot.blockAt(targetPosition.offset(...offset)), face: new Vec3Class(...face) }))
+            .find(({ block }) => block && schematicAir.has(block.name))
+        : null);
+    if (!reference) throw new Error(`no solid adjacent support for safe placement at ${position.x},${position.y},${position.z}`);
+    const anchorless = !support;
     await bot.equip(item, 'hand');
     validateLifecycle();
     if (bot.interrupt_code) throw new Error('schematic placement interrupted while equipping');
@@ -369,15 +377,20 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
     validateLifecycle();
     if (bot.interrupt_code) throw new Error('schematic placement interrupted while aiming');
     const currentTarget = bot.blockAt(targetPosition);
-    const currentSupport = bot.blockAt(targetPosition.offset(...support.offset));
+    const currentSupport = bot.blockAt(targetPosition.offset(...reference.offset));
     if (!samePlacementState(target, currentTarget) || !schematicAir.has(currentTarget?.name)) {
         throw new Error(`refusing to place into a changed target at ${position.x},${position.y},${position.z}`);
     }
-    if (!samePlacementState(support.block, currentSupport) || currentSupport?.boundingBox !== 'block' || schematicAir.has(currentSupport.name)) {
+    if (anchorless && !resolveSchematicCapabilities(bot).canPlaceMidAir) {
+        throw new Error('mid-air placement capability changed before the schematic edit');
+    }
+    if (!samePlacementState(reference.block, currentSupport) || (anchorless
+        ? !schematicAir.has(currentSupport?.name)
+        : currentSupport?.boundingBox !== 'block' || schematicAir.has(currentSupport.name))) {
         throw new Error(`refusing to place against changed support at ${position.x},${position.y},${position.z}`);
     }
     validateLifecycle();
-    await bot.placeBlock(currentSupport, support.face);
+    await bot.placeBlock(currentSupport, reference.face);
     if (onTemporaryPlaced) onTemporaryPlaced({ position, expectedState: `minecraft:${cell.name}` });
 }
 

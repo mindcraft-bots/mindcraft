@@ -1,7 +1,7 @@
 import { createSchematicScanContext, planClearingSchematicSite, planRaiseSchematicSite, planSchematicSite } from './planner.js';
 import { raisePlannerLimits } from './raise-planner.js';
 import { assertSchematicHasOccupiedCells, planDelicateSchematicSite,
-    validateDelicatePlacementSupport } from './site-validation.js';
+    applySchematicElevation, resolveSchematicCapabilities, validateDelicatePlacementSupport } from './site-validation.js';
 
 const EVALUATORS = Object.freeze(['delicate', 'clearing', 'raise']);
 const evaluatorError = (code, message) => Object.assign(new Error(message), { code });
@@ -26,6 +26,13 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
     }
     scanContext.enableSnapshotReuse();
     const evaluation = { ...options, attemptIdentity: scanContext.identity, scanContext, policy };
+    const normalizeRaisedCandidate = (candidate, elevation) => {
+        if (!elevation) return candidate;
+        const plan = candidate.site.plan;
+        const baseOrigin = Object.freeze({ x: plan.origin.x, y: plan.origin.y - elevation, z: plan.origin.z });
+        return Object.freeze({ ...candidate, site: Object.freeze({ ...candidate.site,
+            plan: Object.freeze({ ...plan, baseOrigin }) }) });
+    };
     const evaluateFixedSite = async (candidateSchematic, sharedContext) => {
         const fixed = { ...evaluation, attemptIdentity: sharedContext.identity, scanContext: sharedContext,
             search: false, horizontalSearch: false };
@@ -46,11 +53,11 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
         case 'clearing':
             return planClearingSchematicSite(bot, candidateSchematic, fixed);
         case 'raise':
-            return planRaiseSchematicSite(bot, candidateSchematic, {
+            return normalizeRaisedCandidate(await planRaiseSchematicSite(bot, candidateSchematic, {
                 ...fixed,
                 requestedOrigin: schematic.origin,
                 maxOriginY: schematic.origin.y + raisePlannerLimits.maxRise,
-            });
+            }), evaluation.elevation ?? 0);
         }
     };
 
@@ -77,18 +84,28 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
             });
             break;
         case 'clearing':
-            result = await planClearingSchematicSite(bot, schematic, evaluation);
+            result = await planClearingSchematicSite(bot,
+                applySchematicElevation(schematic, evaluation.elevation ?? 0), evaluation);
+            if (evaluation.elevation) result = Object.freeze({ ...result, dy: (result.dy ?? 0) + evaluation.elevation });
             break;
         case 'raise':
-            result = await planRaiseSchematicSite(bot, schematic, evaluation);
+            result = normalizeRaisedCandidate(await planRaiseSchematicSite(bot,
+                applySchematicElevation(schematic, evaluation.elevation ?? 0), {
+                    ...evaluation,
+                    requestedOrigin: schematic.origin,
+                    maxOriginY: schematic.origin.y + raisePlannerLimits.maxRise,
+                }), evaluation.elevation ?? 0);
+            if (evaluation.elevation) result = Object.freeze({ ...result, dy: result.dy + evaluation.elevation });
             break;
         }
     }
     scanContext.check();
     const stats = scanContext.stats;
     if (result.site.tracker) result.site.tracker.reads = Math.max(result.site.tracker.reads, stats.reads);
+    const capabilities = result.site.capabilities ?? resolveSchematicCapabilities(bot,
+        Object.hasOwn(evaluation, 'allowMidAir') ? { allowMidAir: evaluation.allowMidAir } : {});
     return Object.freeze({ ...result, site: Object.freeze({ ...result.site,
-        snapshots: Object.freeze([...result.site.snapshots]) }),
+        capabilities, snapshots: Object.freeze([...result.site.snapshots]) }),
     search: Object.freeze({ ...result.search, reads: stats.reads, scannedCells: stats.scannedCells,
         candidatesVisited: Math.max(result.search.candidatesVisited ?? 1, stats.candidatesVisited) }) });
 }

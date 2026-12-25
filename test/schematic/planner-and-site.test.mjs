@@ -1162,6 +1162,22 @@ function fixture({ originY = 64, groundY = 61, groundName = 'dirt', cells = ['st
     return { bot, schematic, world, reads, placed, digs, common };
 }
 
+test('fixed clearing and raise evaluations apply elevation once and expose capability metadata', async (t) => {
+    for (const policy of ['clearing', 'raise']) {
+        await t.test(policy, async () => {
+            const f = fixture();
+            const candidate = await evaluateSchematicSite(f.bot, f.schematic, {
+                ...f.common, policy, elevation: 2,
+            });
+            assert.equal(candidate.site.plan.origin.y, 66);
+            assert.equal(candidate.site.plan.baseOrigin.y, 64);
+            assert.equal(candidate.dy, 2);
+            assert.equal(candidate.site.capabilities.mode, 'grounded_survival');
+            assert.equal(candidate.site.capabilities.canPlaceMidAir, false);
+        });
+    }
+});
+
 test('raise evaluation uses the shared scan context and deterministic vertical origins', async () => {
     const f = fixture();
     const scanContext = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: async () => {} });
