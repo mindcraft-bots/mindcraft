@@ -3,18 +3,17 @@ import { Buffer } from 'node:buffer';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import test from 'node:test';
-import './site-feature-integration.spec.mjs';
-import './site-feature-guide.spec.mjs';
 import minecraftData from 'minecraft-data';
 import pathfinderPlugin from 'mineflayer-pathfinder';
 import { Agent } from '../../src/agent/agent.js';
-import { buildCommand, executeCommand, getCommand, getCommandSpec } from '../../src/agent/commands/index.js';
+import { buildCommand, executeCommand, getCommand, getCommandSpec, parseLegacyCommand } from '../../src/agent/commands/index.js';
 import { parseCommandBlock } from '../../src/agent/commands/index.js';
 import { assertExactSchematicInterpretation, createSchematicReachAccessAdapter, discoverCommandSchematics,
     readSchematicFile } from '../../src/agent/commands/actions.js';
@@ -22,6 +21,7 @@ import { cancelSchematicBuild } from '../../src/agent/commands/actions.js';
 import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
 import { createSchematicOperationMemory, SCHEMATIC_OPERATION_MEMORY_MAX_BYTES, validateSchematicOperationRecord } from '../../src/agent/library/schematic/operation-memory.js';
 import { executeSchematic } from '../../src/agent/library/schematic/executor.js';
+import { getSchematicRecoveryRecord } from '../../src/agent/library/schematic/recovery.js';
 import { createSchematicSiteMemory } from '../../src/agent/library/schematic/site-memory.js';
 import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS, SCHEMATIC_PLACEMENT_MODES, resolveSchematicPlacementOptions }
     from '../../src/agent/library/schematic/placement-options.js';
@@ -29,10 +29,6 @@ import { serverProxy } from '../../src/agent/mindserver_proxy.js';
 import settings, { setSettings } from '../../src/agent/settings.js';
 import { useVersion } from '../../src/utils/mcdata.js';
 import { dirs, getSessionGeneration, restoreSession, setDirs } from '../../src/mindcraft/sessions.js';
-import './destructive.spec.mjs';
-import './recovery.spec.mjs';
-import './site-clear-consent.spec.mjs';
-import './site-feature-grammar.spec.mjs';
 import settings, { setSettings } from '../../src/agent/settings.js';
 
 const concat = (...parts) => Buffer.concat(parts);
@@ -3152,5 +3148,726 @@ test('overlapping executions cannot authorize one another', async () => {
     { code: 'SCHEMATIC_OPERATION_BUSY' });
     release();
     await assert.rejects(first, { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+});
+}
+
+
+// Migrated from site-clear-consent.spec.mjs; block scope preserves source fixture isolation.
+{
+class Vec3 {
+    constructor(x, y, z) { Object.assign(this, { x, y, z }); }
+}
+
+const names = ['air', 'stone', 'short_grass', 'dirt', 'chest', 'fern'];
+const definitions = Object.fromEntries(names.map((name, stateId) => [name, { name, stateId }]));
+const registry = {
+    blocksByName: definitions,
+    blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
+};
+const key = ({ x, y, z }) => `${x},${y},${z}`;
+
+function block(name) {
+    const definition = definitions[name] ?? { stateId: 99 };
+    return { name, stateId: definition.stateId, diggable: true, hardness: 1,
+        boundingBox: name === 'air' ? 'empty' : 'block', getProperties: () => ({}) };
+}
+
+function fixture({ count = 1, initial = ['short_grass'] } = {}) {
+    const world = new Map(initial.map((name, index) => [`${index},64,0`, block(name)]));
+    const bot = {
+        world: {}, game: { dimension: 'overworld' }, _client: { socket: {} }, entity: {}, version: '1.21.6',
+        registry, health: 20, interrupt_code: false, blockAt(position) { return world.get(key(position)) ?? block('air'); },
+    };
+    const schematic = { version: '1.21.6', origin: { x: 0, y: 64, z: 0 }, size: { x: count, y: 1, z: 1 },
+        cells: Array.from({ length: count }, (_, index) => ({ index, position: { x: index, y: 64, z: 0 },
+            name: 'stone', stateId: definitions.stone.stateId, properties: {} })) };
+    const calls = { prompts: 0, digs: 0, placements: 0 };
+    const common = {
+        Vec3Class: Vec3, placementOptions: { mode: 'clearing', radius: 0, threshold: count + 1 }, now: () => 0,
+        yieldControl: async () => {},
+        requestClearConsent: () => { calls.prompts++; return true; },
+        isClearSiteCurrent: () => true,
+        digObstruction: ({ position }) => { calls.digs++; world.set(key(position), block('air')); },
+        placeCell: ({ cell }) => { calls.placements++; world.set(key(cell.position), block(cell.name)); },
+        cleanup: () => {},
+    };
+    return { bot, schematic, world, calls, common };
+}
+
+test('clearing mode clears only the reviewed plant after fresh per-operation consent', async () => {
+    const f = fixture();
+    const outcome = await executeSchematic(f.bot, f.schematic, f.common);
+    assert.equal(outcome.status, 'completed');
+    assert.deepEqual(f.calls, { prompts: 1, digs: 1, placements: 1 });
+    assert.equal(f.world.get('0,64,0').name, 'stone');
+});
+
+test('initial clearSite intent is transient for this execution and skips the prompt', async () => {
+    const f = fixture();
+    await executeSchematic(f.bot, f.schematic, { ...f.common, clearSite: true });
+    assert.deepEqual(f.calls, { prompts: 0, digs: 1, placements: 1 });
+});
+
+test('unclassified obstruction anywhere in the declared volume rejects before prompt or first dig', async () => {
+    const f = fixture({ count: 2, initial: ['short_grass', 'dirt'] });
+    await assert.rejects(executeSchematic(f.bot, f.schematic, f.common), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.deepEqual(f.calls, { prompts: 0, digs: 0, placements: 0 });
+});
+
+test('protected, unknown, and unavailable cells reject the complete volume before any dig', async (t) => {
+    for (const [label, name] of [['protected', 'chest'], ['unknown', 'not_registered'], ['unavailable', null]]) {
+        await t.test(label, async () => {
+            const f = fixture({ count: 2, initial: ['short_grass', 'air'] });
+            if (name === null) {
+                const read = f.bot.blockAt.bind(f.bot);
+                f.bot.blockAt = (position) => position.x === 1 ? null : read(position);
+            } else {
+                f.world.set('1,64,0', block(name));
+            }
+            await assert.rejects(executeSchematic(f.bot, f.schematic, f.common), { code: 'SCHEMATIC_SITE_UNSAFE' });
+            assert.deepEqual(f.calls, { prompts: 0, digs: 0, placements: 0 });
+        });
+    }
+});
+
+test('clearing mode requires a fresh consent callback', async () => {
+    const f = fixture();
+    await executeSchematic(f.bot, f.schematic, f.common);
+    assert.deepEqual(f.calls, { prompts: 1, digs: 1, placements: 1 });
+});
+
+test('source, site, or world changes invalidate the one-build authorization', async (t) => {
+    await t.test('world identity changes', async () => {
+        const f = fixture();
+        await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common,
+            onSiteSelected: () => { f.bot.world = {}; },
+        }), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+        assert.equal(f.calls.digs, 0);
+    });
+    await t.test('source/build identity changes', async () => {
+        const f = fixture();
+        await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common,
+            isClearSiteCurrent: () => false,
+        }), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+        assert.equal(f.calls.digs, 0);
+    });
+    await t.test('site changes', async () => {
+        const f = fixture();
+        await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common,
+            onSiteSelected: () => { f.world.set('0,64,0', block('dirt')); },
+        }), { code: 'SCHEMATIC_SITE_CHANGED' });
+        assert.equal(f.calls.digs, 0);
+    });
+});
+
+test('selected obstruction is re-read immediately before digging', async () => {
+    const f = fixture();
+    const originalBlockAt = f.bot.blockAt.bind(f.bot);
+    let reads = 0;
+    f.bot.blockAt = (position) => {
+        if (++reads === 5) return block('dirt');
+        return originalBlockAt(position);
+    };
+    await assert.rejects(executeSchematic(f.bot, f.schematic, f.common), { code: 'SCHEMATIC_SITE_CHANGED' });
+    assert.equal(f.calls.digs, 0);
+    assert.equal(f.calls.placements, 0);
+});
+
+test('an allowlisted plant changing to another after review is never dug', async (t) => {
+    for (const [label, changedRead] of [['volume revalidation', 4], ['immediate dig read', 5]]) {
+        for (const explicit of [false, true]) await t.test(`${label}, clearSite ${explicit}`, async () => {
+            const f = fixture();
+            const originalBlockAt = f.bot.blockAt.bind(f.bot);
+            let reads = 0;
+            f.bot.blockAt = (position) => {
+                if (++reads === changedRead) f.world.set('0,64,0', block('fern'));
+                return originalBlockAt(position);
+            };
+            await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common, clearSite: explicit }),
+                { code: 'SCHEMATIC_SITE_CHANGED' });
+            assert.deepEqual(f.calls, { prompts: explicit ? 0 : 1, digs: 0, placements: 0 });
+            assert.equal(f.world.get('0,64,0').name, 'fern');
+        });
+    }
+});
+
+test('a later reviewed plant changing to another stops before that plant is dug', async () => {
+    const f = fixture({ count: 2, initial: ['short_grass', 'short_grass'] });
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common,
+        placeCell: ({ cell }) => {
+            f.calls.placements++;
+            f.world.set(key(cell.position), block(cell.name));
+            f.world.set('1,64,0', block('fern'));
+        },
+    }), { code: 'SCHEMATIC_SITE_CHANGED' });
+    assert.deepEqual(f.calls, { prompts: 1, digs: 1, placements: 1 });
+    assert.equal(f.world.get('1,64,0').name, 'fern');
+});
+
+test('interrupted clearing retains only the original reviewed states', async (t) => {
+    for (const scenario of ['unchanged plant', 'changed plant', 'changed plant with refreshed candidate']) await t.test(scenario, async () => {
+        const f = fixture({ count: 2, initial: ['short_grass', 'short_grass'] });
+        f.bot = Object.assign(new EventEmitter(), f.bot);
+        f.bot._client = Object.assign(new EventEmitter(), { socket: {} });
+        f.common.placeCell = ({ bot, cell }) => {
+            f.calls.placements++;
+            f.world.set(key(cell.position), block(cell.name));
+            if (cell.index === 0) bot.interrupt_code = true;
+        };
+        const paused = await executeSchematic(f.bot, f.schematic, { ...f.common, isTemporaryInterruption: () => true });
+        assert.equal(paused.status, 'interrupted');
+        assert.deepEqual(paused.completedWork, [0]);
+        f.bot.interrupt_code = false;
+        if (scenario !== 'unchanged plant') f.world.set('1,64,0', block('fern'));
+        if (scenario === 'changed plant with refreshed candidate') {
+            const record = getSchematicRecoveryRecord(paused.recovery);
+            const snapshots = [...record.candidate.site.snapshots];
+            snapshots[1] = Object.freeze({ ...snapshots[1], name: 'fern', stateId: definitions.fern.stateId });
+            record.candidate = Object.freeze({ ...record.candidate, site: Object.freeze({ ...record.candidate.site,
+                snapshots: Object.freeze(snapshots) }) });
+        }
+        const resumed = executeSchematic(f.bot, f.schematic, { ...f.common, recovery: paused.recovery });
+        if (scenario === 'changed plant with refreshed candidate') {
+            await assert.rejects(resumed, { code: 'SCHEMATIC_RECOVERY_INVALID' });
+            assert.deepEqual(f.calls, { prompts: 1, digs: 1, placements: 1 });
+            assert.equal(f.world.get('1,64,0').name, 'fern');
+        } else if (scenario !== 'unchanged plant') {
+            await assert.rejects(resumed, { code: 'SCHEMATIC_SITE_CHANGED' });
+            assert.deepEqual(f.calls, { prompts: 1, digs: 1, placements: 1 });
+            assert.equal(f.world.get('1,64,0').name, 'fern');
+        } else {
+            assert.equal((await resumed).status, 'completed');
+            assert.deepEqual(f.calls, { prompts: 2, digs: 2, placements: 2 });
+        }
+    });
+});
+
+test('a dig that does not produce air is unconfirmed and prevents placement', async () => {
+    const f = fixture();
+    await assert.rejects(executeSchematic(f.bot, f.schematic, {
+        ...f.common, digObstruction: () => { f.calls.digs++; },
+    }), { code: 'SCHEMATIC_EDIT_UNCERTAIN' });
+    assert.equal(f.calls.digs, 1);
+    assert.equal(f.calls.placements, 0);
+});
+
+test('clearing consent and clearSite never authorize a destructive rebuild', async () => {
+    const f = fixture();
+    f.bot.entity.position = { x: 20.5, y: 80, z: 20.5 };
+    f.world.set('20,79,20', block('stone'));
+    let destructivePrompts = 0;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common,
+        placementOptions: { mode: 'destructive' }, clearSite: true, destructiveIntent: false,
+        validateDigTool: () => true,
+        requestDestructiveConsent: () => { destructivePrompts++; return false; },
+    }), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+    assert.equal(destructivePrompts, 1);
+    assert.deepEqual(f.calls, { prompts: 0, digs: 0, placements: 0 });
+});
+
+test('destructive command wording requires separate per-build confirmation', async () => {
+    const request = parseSchematicRequest('Andy, build pack1/house destructive', { botName: 'Andy' });
+    assert.deepEqual(request.params, { pack: 'pack1', name: 'house', mode: 'destructive' });
+    assert.equal(buildCommand(request.commandName, request.params).error, undefined);
+    const f = fixture();
+    f.bot.entity.position = { x: 20.5, y: 80, z: 20.5 };
+    f.world.set('20,79,20', block('stone'));
+    let prompts = 0;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common,
+        placementOptions: { mode: request.params.mode },
+        validateDigTool: () => true,
+        requestDestructiveConsent: () => { prompts++; return false; },
+    }), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+    assert.equal(prompts, 1);
+    assert.deepEqual(f.calls, { prompts: 0, digs: 0, placements: 0 });
+});
+
+test('the common destructive preflight rejects hazards before either consent lifecycle runs', async () => {
+    const f = fixture();
+    f.bot.entity.position = { x: 20.5, y: 80, z: 20.5 };
+    f.world.set('0,64,0', block('chest'));
+    f.world.set('20,79,20', block('stone'));
+    let clearPrompts = 0;
+    let demolitionPrompts = 0;
+
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { ...f.common,
+        placementOptions: { mode: 'destructive' }, clearSite: true, destructiveIntent: false,
+        requestClearConsent: () => { clearPrompts++; return true; },
+        requestDestructiveConsent: () => { demolitionPrompts++; return true; },
+    }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.equal(clearPrompts, 0);
+    assert.equal(demolitionPrompts, 0);
+    assert.deepEqual(f.calls, { prompts: 0, digs: 0, placements: 0 });
+});
+
+test('destructive human approval is separate, one-shot, and applies only to the current attempt', async () => {
+    const f = fixture();
+    f.bot.entity.position = { x: 20.5, y: 80, z: 20.5 };
+    f.world.set('20,79,20', block('stone'));
+    let promptContext;
+    let guardContext;
+    const result = await executeSchematic(f.bot, f.schematic, { ...f.common,
+        placementOptions: { mode: 'destructive' }, destructiveIntent: false,
+        validateDigTool: () => true,
+        requestDestructiveConsent: (context) => { promptContext = context; return true; },
+        isDestructiveConsentCurrent: (context) => { guardContext = context; return true; },
+    });
+    assert.equal(result.status, 'completed');
+    assert.equal(promptContext.occupied, 1);
+    assert.equal(guardContext, promptContext);
+    assert.deepEqual(f.calls, { prompts: 0, digs: 1, placements: 1 });
+});
+}
+
+
+// Migrated from site-feature-grammar.spec.mjs; block scope preserves source fixture isolation.
+{
+const parse = (text) => parseSchematicRequest(text, { botName: 'Andy', knownBotNames: ['Alex'] });
+
+test('verified addressed finder families, count syntax, selectors, and optional modifiers normalize consistently', () => {
+    const cases = [
+        ['Andy, find 3 spots for 04 of pack1', { pack: 'pack1', prefix: '04', options: 3 }],
+        ['Andy, find a spot pack1/house', { pack: 'pack1', name: 'house' }],
+        ['Andy, find a flat spot for #02 from pack1', { pack: 'pack1', prefix: '02', search: true }],
+        ['Andy, where can you build schematic #02 from pack1 facing east', { pack: 'pack1', prefix: '02', orientation: 'east' }],
+        ['Andy, check pack1/house including demolition', { pack: 'pack1', name: 'house', maxTier: 'destructive' }],
+        ['Andy, find pack1/house nearby minSpacing=8 maxTier=grading', { pack: 'pack1', name: 'house', search: true, minSpacing: 8, maxTier: 'grading' }],
+    ];
+    for (const [input, params] of cases) {
+        const parsed = parse(input);
+        assert.deepEqual(parsed, { kind: 'request', commandName: '!findSchematicSite', params }, input);
+        assert.equal(buildCommand(parsed.commandName, parsed.params).error, undefined, input);
+    }
+});
+
+test('all declared policy synonyms map to exactly one build policy or finder ceiling', () => {
+    const policies = [
+        [['exact'], 'delicate'], [['without', 'clearing'], 'delicate'], [["don't", 'dig'], 'delicate'], [['delicate'], 'delicate'],
+        [['clear', 'vegetation'], 'clearing'], [['clear', 'plants'], 'clearing'], [['clear', 'grass'], 'clearing'], [['clearing'], 'clearing'],
+        [['with', 'a', 'foundation'], 'raise'], [['above', 'ground'], 'raise'], [['raise'], 'raise'],
+        [['level', 'the', 'ground'], 'grading'], [['flatten', 'terrain'], 'grading'], [['grade', 'the', 'slope'], 'grading'], [['grading'], 'grading'],
+        [['demolish', 'and', 'rebuild'], 'destructive'], [['tear', 'down', 'and', 'build'], 'destructive'],
+        [['replace', 'existing'], 'destructive'], [['destructive'], 'destructive'],
+    ];
+    for (const [phrase, mode] of policies) {
+        const parsed = parse(`Andy, build pack1/house ${phrase.join(' ')}`);
+        assert.deepEqual(parsed.params, { pack: 'pack1', name: 'house', mode }, phrase.join(' '));
+        assert.equal(buildCommand(parsed.commandName, parsed.params).error, undefined, phrase.join(' '));
+        const finder = parse(`Andy, find pack1/house ${phrase.join(' ')}`);
+        assert.equal(finder.params.maxTier, mode, phrase.join(' '));
+    }
+    assert.equal(parse('Andy, build pack1/house grading destructive').kind, 'error');
+    assert.deepEqual(parse('Andy, build pack1/house lift 2').params,
+        { pack: 'pack1', name: 'house', elevation: 2 }, 'lift is a bounded elevation alias, not a raise policy synonym');
+    assert.equal(parse('Andy, find pack1/house including demolition').params.maxTier, 'destructive');
+    assert.equal(parse('Andy, build pack1/house including demolition').kind, 'error');
+});
+
+test('natural policy phrases cannot be combined with assignment or another tier-ceiling form', () => {
+    const rejected = [
+        'Andy, build pack1/house delicate mode=destructive',
+        'Andy, build pack1/house mode=destructive delicate',
+        'Andy, build pack1/house grading mode=grading',
+        'Andy, find pack1/house destructive maxTier=grading',
+        'Andy, find pack1/house maxTier=grading destructive',
+        'Andy, find pack1/house including demolition maxTier=grading',
+        'Andy, find pack1/house maxTier=grading including demolition',
+        'Andy, find pack1/house maxTier=grading maxTier=destructive',
+        'Andy, find #04 from pack1 prefix=05',
+        'Andy, find pack1/house prefix=05',
+    ];
+    for (const input of rejected) assert.equal(parse(input).kind, 'error', input);
+
+    for (const input of [
+        'Andy, build pack1/house delicate',
+        'Andy, build pack1/house mode=destructive',
+        'Andy, find pack1/house maxTier=grading',
+        'Andy, find pack1/house including demolition',
+    ]) assert.equal(parse(input).kind, 'request', input);
+});
+
+test('requested benign phrases are position-specific and never substitute for selectors', () => {
+    const accepted = [
+        'Andy, could you please find a cozy cottage pack1/house nearby around here',
+        'Andy, please build a small house pack1/house',
+        'Andy, build pack1/house please',
+        'Andy, find a cozy cottage pack1/house',
+    ];
+    for (const input of accepted) assert.equal(parse(input).kind, 'request', input);
+    for (const input of [
+        'Andy, build a small house',
+        'Andy, find a cozy cottage',
+        'Andy, please build pack1/house and demolish nearby buildings',
+        'Andy, build pack1/house please guess',
+    ]) assert.equal(parse(input).kind, 'error', input);
+});
+
+test('indexed selection has exact one-based forms and rejects overrides and malformed tails', () => {
+    for (const input of ['Andy, build option 2', 'Andy, use spot 2', 'Andy, go with #2', '!buildSchematic option=2']) {
+        const parsed = parse(input);
+        assert.deepEqual(parsed, { kind: 'request', commandName: '!buildSchematic', params: { option: 2 } }, input);
+        assert.equal(buildCommand(parsed.commandName, parsed.params).error, undefined, input);
+    }
+    for (const input of ['Andy, build option 0', 'Andy, build option 6', 'Andy, use spot 1 at 0 64 0',
+        'Andy, go with 2 please', '!buildSchematic option=2 east', '!buildSchematic option=0']) {
+        assert.equal(parse(input).kind, 'error', input);
+    }
+});
+
+test('parser outputs agree with registered metadata and reject unknown, conflicting, or incomplete syntax', () => {
+    const valid = [
+        '!findSchematicSite pack1 house east options=3 maxTier=destructive search=true radius=8 strategy=all step=1 bisectDepth=3 minSpacing=8 gradingMaxCut=0 gradingMaxFill=2 gradingMaxReads=5000 gradingMaxEdits=64',
+        '!buildSchematic pack1 house mode=grading gradingMaxCut=1 gradingMaxFill=2 gradingMaxReads=3000 gradingMaxEdits=64 x=1 y=64 z=-2',
+        'Andy, build pack1/house format=sponge facing south at x=1 y=64 z=-2',
+    ];
+    for (const input of valid) {
+        const parsed = parse(input);
+        assert.equal(parsed.kind, 'request', input);
+        assert.equal(buildCommand(parsed.commandName, parsed.params).error, undefined, input);
+    }
+    assert.ok(getCommand('findSchematicSite'));
+    assert.ok(getCommand('buildSchematic'));
+    for (const input of [
+        'Andy, find 0 spots pack1/house', 'Andy, find 6 spots pack1/house', 'Andy, find pack1/house words',
+        'Andy, find pack1/house mode=grading', 'Andy, find pack1/house threshold=4',
+        'Andy, build pack1/house gradingMaxCut=1', 'Andy, build pack1/house at x=1 y=2',
+        'Andy, build pack1/house orientation=up', 'Andy, find pack1/house minSpacing=1',
+        'Andy, build pack1/house option=2', 'Andy, build pack1/house selector=wrong',
+        '!findSchematicSite pack1 house mode=grading', '!findSchematicSite pack1 house options=2 trailing',
+    ]) assert.equal(parse(input).kind, 'error', input);
+    assert.equal(parse('casual chat about a cottage').kind, 'no-match');
+    assert.equal(parse('Alex, build pack1/house').kind, 'other-bot');
+});
+}
+
+
+// Migrated from site-feature-guide.spec.mjs; block scope preserves source fixture isolation.
+{
+const guideUrl = new URL('../../schematics/USER_GUIDE.md', import.meta.url);
+const parse = (text) => parseSchematicRequest(text, { botName: 'Andy', knownBotNames: ['Alex'] });
+
+function assertDispatchableRequest(input, commandName, params) {
+    const parsed = parse(input);
+    assert.deepEqual(parsed, { kind: 'request', commandName, params }, input);
+    assert.ok(getCommand(commandName.slice(1)), `${commandName} is registered`);
+    assert.equal(buildCommand(commandName, params).error, undefined, input);
+}
+
+function assertDispatchableLegacyCommand(input, params) {
+    const parsed = parseLegacyCommand(input);
+    assert.equal(parsed.commandName, '!previewSchematicMaterials', input);
+    assert.deepEqual(parsed.params, params, input);
+    assert.ok(getCommand(parsed.commandName), `${parsed.commandName} is registered`);
+}
+
+test('documented preview examples dispatch through the actual player legacy-command parser', async () => {
+    const guide = await readFile(guideUrl, 'utf8');
+    const examples = [
+        ['!previewSchematicMaterials("pack1", "house")', { pack: 'pack1', name: 'house' }],
+        ['!previewSchematicMaterials("pack1", "house", "sponge")',
+            { pack: 'pack1', name: 'house', format: 'sponge' }],
+    ];
+
+    for (const [input, params] of examples) {
+        assert.ok(guide.includes(input), `player guide documents: ${input}`);
+        assertDispatchableLegacyCommand(input, params);
+    }
+
+    assert.ok(parseLegacyCommand('!previewSchematicMaterials pack1 house').error,
+        'unsupported whitespace-separated preview syntax fails through player ingress');
+});
+
+test('documented finder, grading, destructive, selector, coordinate, and indexed forms dispatch as written', async () => {
+    const guide = await readFile(guideUrl, 'utf8');
+    const examples = [
+        ['Andy, find 3 spots for 04 of pack1 grade the slope to the north at 120 64 -30', '!findSchematicSite',
+            { pack: 'pack1', prefix: '04', options: 3, maxTier: 'grading', orientation: 'north', x: 120, y: 64, z: -30 }],
+        ['!findSchematicSite pack1 04_pagoda east options=3 maxTier=destructive', '!findSchematicSite',
+            { pack: 'pack1', name: '04_pagoda', orientation: 'east', options: 3, maxTier: 'destructive' }],
+        ['Andy, build pack1/04_pagoda grading gradingMaxCut=1 gradingMaxFill=2 gradingMaxReads=3000 gradingMaxEdits=64',
+            '!buildSchematic', { pack: 'pack1', name: '04_pagoda', mode: 'grading', gradingMaxCut: 1,
+                gradingMaxFill: 2, gradingMaxReads: 3000, gradingMaxEdits: 64 }],
+        ['Andy, build option 2', '!buildSchematic', { option: 2 }],
+        ['!buildSchematic option=2', '!buildSchematic', { option: 2 }],
+        ['Andy, could you please find a cozy cottage pack1/house nearby around here', '!findSchematicSite',
+            { pack: 'pack1', name: 'house', search: true }],
+        ['Andy, please build a small house pack1/house', '!buildSchematic', { pack: 'pack1', name: 'house' }],
+        ['Andy, find a spot pack1/house', '!findSchematicSite', { pack: 'pack1', name: 'house' }],
+        ['Andy, find a flat spot for #02 from pack1', '!findSchematicSite', { pack: 'pack1', prefix: '02', search: true }],
+        ['Andy, check pack1/house including demolition', '!findSchematicSite',
+            { pack: 'pack1', name: 'house', maxTier: 'destructive' }],
+        ['Andy, where can you build schematic #02 from pack1 facing east', '!findSchematicSite',
+            { pack: 'pack1', prefix: '02', orientation: 'east' }],
+        ['Andy, build pack1/house format=sponge facing south at x=1 y=64 z=-2', '!buildSchematic',
+            { pack: 'pack1', name: 'house', format: 'sponge', orientation: 'south', x: 1, y: 64, z: -2 }],
+    ];
+    for (const [input, commandName, params] of examples) {
+        assert.ok(guide.includes(input), `player guide documents: ${input}`);
+        assertDispatchableRequest(input, commandName, params);
+    }
+});
+
+test('documented policy synonyms, requested benign phrases, and continuation phrases match parser behavior', async () => {
+    const guide = await readFile(guideUrl, 'utf8');
+    const policies = [
+        [['delicate'], 'delicate'], [['exact'], 'delicate'], [["don't", 'dig'], 'delicate'], [['without', 'clearing'], 'delicate'],
+        [['clearing'], 'clearing'], [['clear', 'vegetation'], 'clearing'], [['clear', 'plants'], 'clearing'], [['clear', 'grass'], 'clearing'],
+        [['raise'], 'raise'], [['with', 'a', 'foundation'], 'raise'], [['above', 'ground'], 'raise'],
+        [['grading'], 'grading'], [['level', 'the', 'ground'], 'grading'], [['flatten', 'terrain'], 'grading'], [['grade', 'the', 'slope'], 'grading'],
+        [['destructive'], 'destructive'], [['demolish', 'and', 'rebuild'], 'destructive'],
+        [['tear', 'down', 'and', 'build'], 'destructive'], [['replace', 'existing'], 'destructive'],
+    ];
+    for (const [words, mode] of policies) {
+        const phrase = words.join(' ');
+        assert.ok(guide.includes(phrase), `guide lists policy phrase: ${phrase}`);
+        const build = parse(`Andy, build pack1/house ${phrase}`);
+        assert.equal(build.kind, 'request', phrase);
+        assert.equal(build.params.mode, mode, phrase);
+        assert.equal(buildCommand(build.commandName, build.params).error, undefined, phrase);
+        const finder = parse(`Andy, find pack1/house ${phrase}`);
+        assert.equal(finder.kind, 'request', phrase);
+        assert.equal(finder.params.maxTier, mode, phrase);
+        assert.equal(buildCommand(finder.commandName, finder.params).error, undefined, phrase);
+    }
+    assert.equal(parse('Andy, find pack1/house including demolition').params.maxTier, 'destructive');
+    assert.equal(parse('Andy, build pack1/house including demolition').kind, 'error');
+
+    for (const phrase of ['could you please', 'please', 'a cozy cottage', 'a small house', 'around here']) {
+        assert.ok(guide.includes(phrase), `guide documents requested benign phrase: ${phrase}`);
+    }
+    for (const input of [
+        'Andy, could you please find a cozy cottage pack1/house nearby around here',
+        'Andy, please build a small house pack1/house',
+        'Andy, build pack1/house please',
+    ]) assert.equal(parse(input).kind, 'request', input);
+    for (const input of ['Andy, build a small house', 'Andy, find a cozy cottage',
+        'Andy, find pack1/house please guess', 'Andy, build pack1/house and remove anything dangerous']) {
+        assert.equal(parse(input).kind, 'error', input);
+    }
+
+    const continuations = ['continue the last schematic', 'continue building', 'resume the build', 'resume building',
+        'finish the schematic', 'finish schematic'];
+    for (const phrase of continuations) {
+        assert.ok(guide.includes(phrase), `guide lists continuation phrase: ${phrase}`);
+        assertDispatchableRequest(`Andy, ${phrase}`, '!continueSchematic', {});
+    }
+});
+
+test('guide explains advisory tiers, bounded budgets, invalidation, consent, and fail-closed unknown words', async () => {
+    const guide = await readFile(guideUrl, 'utf8');
+    for (const phrase of [
+        'read-only', 'maximum discovery tier', '250,000-world-read', '2,000 ms', 'gradingMaxCut',
+        'gradingMaxFill', 'gradingMaxReads', 'gradingMaxEdits', 'stale snapshot', 'session-private',
+        'fresh validation', 'Approve this build only?', '30 seconds', 'explicit cancellation',
+        'Unaddressed casual chat is ignored.', 'rejected rather than stripped or guessed.',
+    ]) assert.ok(guide.includes(phrase), `guide covers safety contract: ${phrase}`);
+
+    for (const input of [
+        'Andy, find pack1/house please guess',
+        'Andy, find 6 spots pack1/house',
+        'Andy, build option 2 at 1 2 3',
+        'Andy, build pack1/house gradingMaxCut=1',
+        'Andy, find pack1/house mode=grading',
+    ]) assert.equal(parse(input).kind, 'error', input);
+    assert.equal(parse('ordinary chat about a cottage').kind, 'no-match');
+});
+}
+
+
+// Migrated from site-feature-integration.spec.mjs; block scope preserves source fixture isolation.
+{
+const concat = (...parts) => Buffer.concat(parts);
+const byte = (value) => Buffer.from([value & 0xff]);
+const short = (value) => { const output = Buffer.alloc(2); output.writeInt16BE(value); return output; };
+const int = (value) => { const output = Buffer.alloc(4); output.writeInt32BE(value); return output; };
+const string = (value) => { const data = Buffer.from(value); const size = Buffer.alloc(2); size.writeUInt16BE(data.length); return concat(size, data); };
+const tag = (type, name, payload) => concat(byte(type), string(name), payload);
+const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
+const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buffer.from(values)));
+
+function twoCellSchematic() {
+    return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
+        tag(2, 'Width', short(2)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
+        tag(3, 'PaletteMax', int(1)), compound('Palette', [tag(3, 'minecraft:stone', int(0))]),
+        byteArray('BlockData', [0, 0])]);
+}
+
+class Vec3 {
+    constructor(x, y, z) { Object.assign(this, { x, y, z }); }
+    offset(x, y, z) { return new Vec3(this.x + x, this.y + y, this.z + z); }
+}
+
+function integrationFixture(root, { interruptAfterFirst = true, changeSupportAfterFirst = false } = {}) {
+    const directory = path.join(root, 'pack', 'house');
+    const definitions = Object.fromEntries(['air', 'stone'].map((name, stateId) => [name, {
+        name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
+        diggable: true, boundingBox: name === 'air' ? 'empty' : 'block', hardness: 1,
+        tags: name === 'stone' ? ['minecraft:natural_terrain'] : [],
+    }]));
+    const runtimeBlock = (name) => ({ ...definitions[name], properties: {}, getProperties: () => ({}),
+        entity: null, blockEntity: null, nbt: null });
+    const blocks = new Map();
+    for (let z = -1; z <= 1; z++) for (let x = -1; x <= 2; x++) {
+        for (let y = 60; y <= 63; y++) blocks.set(`${x},${y},${z}`, runtimeBlock('stone'));
+    }
+    const bot = new EventEmitter();
+    let aimed;
+    let placements = 0;
+    Object.assign(bot, {
+        version: '1.21.6', registry: { version: { dataVersion: 1234 }, blocksByName: definitions,
+            blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])) },
+        world: {}, game: { dimension: 'overworld', gameMode: 'survival' },
+        _client: Object.assign(new EventEmitter(), { host: 'integration.test', port: 25565 }),
+        entity: { position: new Vec3(0.5, 64, 0.5) }, interrupt_code: false, health: 20,
+        inventory: { findInventoryItem: (name) => ({ name }), items: () => [{ name: 'stone', count: 2 }] },
+        modes: { behavior_log: '', isOn: () => false },
+        blockAt(position) { return blocks.get(`${position.x},${position.y},${position.z}`) ?? runtimeBlock('air'); },
+        equip: async () => {}, lookAt(position) { aimed = position; }, stopDigging() {}, chat() {},
+        placeBlock() {
+            placements++;
+            const target = new Vec3(Math.floor(aimed.x), Math.floor(aimed.y), Math.floor(aimed.z));
+            blocks.set(`${target.x},${target.y},${target.z}`, runtimeBlock('stone'));
+            if (placements === 1 && interruptAfterFirst) {
+                bot.in_combat = true;
+                bot.interrupt_code = true;
+            }
+            if (placements === 1 && changeSupportAfterFirst) blocks.set('2,64,0', runtimeBlock('stone'));
+        },
+    });
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const agent = Object.assign(Object.create(Agent.prototype), {
+        name: 'Andy', bot, schematicOperationMemory: memory, shut_up: false,
+        routeResponse() {},
+        actions: { async runAction(_name, callback) {
+            await callback();
+            const message = bot.output;
+            bot.output = '';
+            return { message, interrupted: false, timedout: false };
+        } },
+    });
+    return { agent, bot, blocks, memory, placements: () => placements, runtimeBlock };
+}
+
+async function prepareFixture(t, fixtureOptions) {
+    const previousDirectory = process.env.SCHEMATICS_DIR;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'site-feature-integration-'));
+    process.env.SCHEMATICS_DIR = root;
+    t.after(async () => {
+        if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+        else process.env.SCHEMATICS_DIR = previousDirectory;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const fixture = integrationFixture(root, fixtureOptions);
+    await fs.mkdir(path.join(root, 'pack', 'house'), { recursive: true });
+    await fs.writeFile(path.join(root, 'pack', 'house', '1.21.6.schem'), twoCellSchematic());
+    fixture.agent._schematicCommandSource = 'Builder';
+    return fixture;
+}
+
+test('eligible interrupted builds retain player/source/site/progress ownership and resume only after fresh validation', async (t) => {
+    const fixture = await prepareFixture(t);
+    const command = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'delicate' });
+    assert.equal(command.error, undefined);
+
+    const paused = await fixture.agent.runUserCommand('Builder', command);
+    assert.match(paused, /paused after 1 confirmed cells/);
+    assert.equal(fixture.placements(), 1);
+    const remembered = (await fixture.memory.read()).record;
+    assert.equal(remembered.owner, 'Builder');
+    assert.deepEqual(remembered.origin, { x: 0, y: 64, z: 0 });
+    assert.equal(remembered.dimension, 'overworld');
+    assert.equal(remembered.contentFingerprint.length, 64);
+
+    fixture.bot.interrupt_code = false;
+    fixture.bot.in_combat = false;
+    const completed = await fixture.agent.runUserCommand('Builder', command);
+    assert.match(completed, /completed/);
+    assert.equal(fixture.placements(), 2, 'only the unfinished cell is placed after the retained recovery is revalidated');
+    assert.equal(fixture.blocks.get('0,64,0').name, 'stone');
+    assert.equal(fixture.blocks.get('1,64,0').name, 'stone');
+});
+
+test('finder discovery does not replace an interrupted build; changed progress fails closed on continuation', async (t) => {
+    const fixture = await prepareFixture(t);
+    const build = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'delicate' });
+    const finder = buildCommand('!findSchematicSite', { pack: 'pack', name: 'house', radius: 0, x: 0, y: 64, z: 0 });
+    assert.equal(build.error, undefined);
+    assert.equal(finder.error, undefined);
+    assert.match(await fixture.agent.runUserCommand('Builder', build), /paused after 1 confirmed cells/);
+    assert.equal(fixture.placements(), 1);
+
+    fixture.blocks.set('0,64,0', fixture.runtimeBlock('air'));
+    fixture.bot.interrupt_code = false;
+    fixture.bot.in_combat = false;
+    assert.match(await fixture.agent.runUserCommand('Builder', finder), /Schematic sites|No complete safe site/);
+    assert.equal(fixture.placements(), 1, 'finder remains read-only while a build recovery is owned');
+
+    const refused = await fixture.agent.runUserCommand('Builder', build);
+    assert.match(refused, /recovery|changed|fresh/i);
+    assert.equal(fixture.placements(), 1, 'stale recovery cannot replay or replace completed progress');
+    assert.equal(fixture.blocks.get('0,64,0').name, 'air');
+});
+
+test('grading command completes adjacent schematic placements using confirmed support', async (t) => {
+    const fixture = await prepareFixture(t, { interruptAfterFirst: false });
+    const command = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'grading' });
+    assert.equal(command.error, undefined);
+
+    const completed = await fixture.agent.runUserCommand('Builder', command);
+    assert.match(completed, /completed/);
+    assert.equal(fixture.placements(), 2);
+    assert.equal(fixture.blocks.get('0,64,0').name, 'stone');
+    assert.equal(fixture.blocks.get('1,64,0').name, 'stone');
+});
+
+test('grading command rejects an external support change between adjacent placements', async (t) => {
+    const fixture = await prepareFixture(t, { interruptAfterFirst: false, changeSupportAfterFirst: true });
+    const command = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'grading' });
+    assert.equal(command.error, undefined);
+
+    const failed = await fixture.agent.runUserCommand('Builder', command);
+    assert.match(failed, /changed/i);
+    assert.equal(fixture.placements(), 1);
+    assert.equal(fixture.blocks.get('2,64,0').name, 'stone');
+});
+
+test('remembered-option preparation fails closed on world replacement and explicit cancellation', async (t) => {
+    const fixture = await prepareFixture(t, { interruptAfterFirst: false });
+    const finder = buildCommand('!findSchematicSite', { pack: 'pack', name: 'house', radius: 0, x: 0, y: 64, z: 0 });
+    const rememberedBuild = buildCommand('!buildSchematic', { option: 1 });
+    assert.equal(finder.error, undefined);
+    assert.equal(rememberedBuild.error, undefined);
+
+    const findOption = async () => {
+        assert.match(await fixture.agent.runUserCommand('Builder', finder), /Schematic sites/);
+    };
+    const runPreparationRace = async (invalidate) => {
+        let resolveSelection;
+        const selectionReached = new Promise((resolve) => { resolveSelection = resolve; });
+        const versionDescriptor = Object.getOwnPropertyDescriptor(fixture.bot, 'version');
+        let versionReads = 0;
+        Object.defineProperty(fixture.bot, 'version', { configurable: true, get() {
+            versionReads++;
+            if (versionReads === 2) resolveSelection();
+            return versionDescriptor.value;
+        } });
+        const pendingBuild = fixture.agent.runUserCommand('Builder', rememberedBuild);
+        await selectionReached;
+        invalidate();
+        Object.defineProperty(fixture.bot, 'version', versionDescriptor);
+        return pendingBuild;
+    };
+
+    await findOption();
+    const originalWorld = fixture.bot.world;
+    const replaced = await runPreparationRace(() => { fixture.bot.world = {}; });
+    assert.match(replaced, /remembered site (?:selection.*cancelled|changed)|No remembered site options are available; find sites again\./i);
+    assert.equal(fixture.placements(), 0, 'world replacement during preparation prevents all placements');
+    fixture.bot.world = originalWorld;
+
+    await findOption();
+    const cancelled = await runPreparationRace(() => cancelSchematicBuild(fixture.agent, 'explicit-stop'));
+    assert.match(cancelled, /remembered site (?:selection.*cancelled|changed)|No remembered site options are available; find sites again\./i);
+    assert.equal(fixture.placements(), 0, 'explicit cancellation during preparation prevents all placements');
 });
 }
