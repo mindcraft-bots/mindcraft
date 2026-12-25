@@ -251,20 +251,45 @@ test('creative flight rejects obstructed body/head corridors and permits clear b
     assert.equal(clear.events.filter((event) => event === 'fly').length, 1);
 });
 
-test('fresh production builds use the reach adapter before distant edits and never auto-enable cheat', async (t) => {
+test('creative flight checks fractional standing height for ceiling collisions', async (t) => {
+    const ceiling = new Map([['0,66,0', 'stone']]);
+    const f = await productionBuildFixture(t, ceiling, { botPosition: { x: 0.5, y: 64.25, z: 0.5 },
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; } });
+    f.bot.entity.isFlying = true;
+
+    await assert.rejects(createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: { x: 8, y: 65, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy(),
+    }), /no collision-safe creative flight route/);
+    assert.equal(f.events.includes('fly'), false, 'fractional body overlap with the ceiling must refuse before flight');
+});
+
+test('creative flight refuses route segments that cross into the reviewed envelope', async (t) => {
+    const f = await productionBuildFixture(t, new Map(), { botPosition: { x: -0.5, y: 64, z: 0.5 },
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; } });
+    f.bot.entity.isFlying = true;
+
+    await assert.rejects(createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: { x: 5, y: 80, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy([], {
+            min: { x: 0, y: 0, z: -8 }, maxExclusive: { x: 9, y: 128, z: 9 },
+        }),
+    }), /no collision-safe creative flight route/);
+    assert.equal(f.events.includes('fly'), false, 'a route beginning outside reviewed bounds must not be flown');
+});
+
+test('fresh production builds refuse flight outside the reviewed envelope without editing or auto-enabling cheat', async (t) => {
     const f = await productionBuildFixture(t, new Map([['0,79,0', 'stone']]), { botPosition: { x: 0.5, y: 64, z: 0.5 },
         onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; } });
     f.bot.game.gameMode = 'creative';
     const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
         pack: 'pack', name: 'house', x: 0, y: 80, z: 0,
     }));
-    assert.match(result, /completed/);
-    assert.ok(f.events.indexOf('fly') >= 0 && f.events.indexOf('fly') < f.events.indexOf('place'),
-        'movement must establish reach before the production placement adapter edits');
+    assert.match(result, /no collision-safe creative flight route/);
+    assert.equal(f.events.includes('fly'), false, 'out-of-envelope movement must be refused before flight');
+    assert.equal(f.counts().placements, 0, 'refused access must not place schematic blocks');
     assert.equal(f.bot.modes?.isOn?.('cheat') ?? false, false, 'physical access never mutates the cheat mode');
 });
 
-test('reviewed obstruction digging obtains fresh reach before digging and placement', async (t) => {
+test('reviewed obstruction digging refuses out-of-envelope flight before digging or placement', async (t) => {
     const f = await productionBuildFixture(t, new Map([['0,80,0', 'poppy'], ['0,79,0', 'stone']]), {
         allowTemporaryRemoval: true,
         onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
@@ -274,9 +299,10 @@ test('reviewed obstruction digging obtains fresh reach before digging and placem
     const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
         pack: 'pack', name: 'house', mode: 'clearing', x: 0, y: 80, z: 0,
     }));
-    assert.match(result, /completed/);
-    assert.ok(f.events.indexOf('fly') < f.events.indexOf('dig'), 'out-of-reach obstruction must not be dug before movement');
-    assert.ok(f.events.indexOf('dig') < f.events.indexOf('place'), 'reviewed obstruction removal precedes final placement');
+    assert.match(result, /no collision-safe creative flight route/);
+    assert.equal(f.events.includes('fly'), false, 'out-of-envelope movement must be refused before flight');
+    assert.equal(f.counts().digs, 0, 'refused access must not dig a reviewed obstruction remotely');
+    assert.equal(f.counts().placements, 0, 'refused access must not place schematic blocks');
 });
 
 test('survival obstruction access uses the reviewed envelope before digging and rejects changed targets', async (t) => {

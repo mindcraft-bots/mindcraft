@@ -402,34 +402,40 @@ function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatial
     const start = bot.entity?.position;
     if (!start || ![start.x, start.y, start.z, destination.x, destination.y, destination.z].every(Number.isFinite)) return false;
     const distance = Math.hypot(destination.x - start.x, destination.y - start.y, destination.z - start.z);
-    const samples = Math.ceil(distance * 4);
-    if (!Number.isSafeInteger(samples) || samples > 8192) return false;
     const halfWidth = Number.isFinite(bot.entity.width) && bot.entity.width > 0 ? bot.entity.width / 2 : 0.3;
+    const bodyHeight = Number.isFinite(bot.entity.height) && bot.entity.height > 0 ? bot.entity.height : 1.8;
+    // Keep samples no farther apart than either body dimension or the previous quarter-block
+    // resolution, so translating the body cannot skip a collision/envelope intersection.
+    const sampleStep = Math.min(0.25, halfWidth * 2, bodyHeight);
+    const samples = Math.ceil(distance / sampleStep);
+    if (!Number.isSafeInteger(samples) || samples > 8192) return false;
     const occupied = new Set(reviewedSpatialPolicy.footprint.filter((cell) => cell && !schematicAir.has(cell.name))
         .map((cell) => `${cell.position.x},${cell.position.y},${cell.position.z}`));
-    const withinBounds = (x, y, z) => x >= bounds.min.x && x < bounds.maxExclusive.x &&
-        y >= bounds.min.y && y < bounds.maxExclusive.y && z >= bounds.min.z && z < bounds.maxExclusive.z;
     for (let index = 0; index <= samples; index++) {
         const ratio = samples === 0 ? 1 : index / samples;
         const x = start.x + (destination.x - start.x) * ratio;
         const y = start.y + (destination.y - start.y) * ratio;
         const z = start.z + (destination.z - start.z) * ratio;
-        const feetY = Math.floor(y);
+        const bodyMaxY = y + bodyHeight;
+        // Every point in the swept standing body must remain inside the reviewed envelope;
+        // entering the envelope from an unreviewed route is not permitted.
+        if (x - halfWidth < bounds.min.x || x + halfWidth > bounds.maxExclusive.x ||
+            y < bounds.min.y || bodyMaxY > bounds.maxExclusive.y ||
+            z - halfWidth < bounds.min.z || z + halfWidth > bounds.maxExclusive.z) return false;
         const minX = Math.floor(x - halfWidth);
-        const maxX = Math.floor(x + halfWidth);
+        const maxX = Math.ceil(x + halfWidth) - 1;
         const minZ = Math.floor(z - halfWidth);
-        const maxZ = Math.floor(z + halfWidth);
+        const maxZ = Math.ceil(z + halfWidth) - 1;
+        const minY = Math.floor(y);
+        const maxY = Math.ceil(bodyMaxY) - 1;
         for (let blockX = minX; blockX <= maxX; blockX++) {
             for (let blockZ = minZ; blockZ <= maxZ; blockZ++) {
-                const feet = { x: blockX, y: feetY, z: blockZ };
-                const head = { ...feet, y: feetY + 1 };
-                // The route may begin outside the schematic envelope, but any segment that enters it
-                // must remain within reviewed, unoccupied access cells.
-                if ((withinBounds(feet.x, feet.y, feet.z) && occupied.has(accessPositionKey(feet))) ||
-                    (withinBounds(head.x, head.y, head.z) && occupied.has(accessPositionKey(head)))) return false;
-                const bodyBlock = bot.blockAt(new Vec3Class(feet.x, feet.y, feet.z));
-                const headBlock = bot.blockAt(new Vec3Class(head.x, head.y, head.z));
-                if (!bodyBlock || !headBlock || !schematicAir.has(bodyBlock.name) || !schematicAir.has(headBlock.name)) return false;
+                for (let blockY = minY; blockY <= maxY; blockY++) {
+                    const bodyCell = { x: blockX, y: blockY, z: blockZ };
+                    if (occupied.has(accessPositionKey(bodyCell))) return false;
+                    const bodyBlock = bot.blockAt(new Vec3Class(blockX, blockY, blockZ));
+                    if (!bodyBlock || !schematicAir.has(bodyBlock.name)) return false;
+                }
             }
         }
     }
