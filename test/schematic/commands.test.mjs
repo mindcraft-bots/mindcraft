@@ -18,6 +18,7 @@ import { parseSchematicRequest } from '../../src/agent/commands/schematic-reques
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 import { resolveSchematicPlacementOptions } from '../../src/agent/library/schematic/placement-options.js';
 import { serverProxy } from '../../src/agent/mindserver_proxy.js';
+import settings, { setSettings } from '../../src/agent/settings.js';
 import { useVersion } from '../../src/utils/mcdata.js';
 
 const concat = (...parts) => Buffer.concat(parts);
@@ -1137,6 +1138,111 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
 
         assert.equal(await agent.handleMessage('player', 'Alex, build pack1/hall'), false);
         assert.equal(dispatches.length, 1, 'another bot address is not handled locally');
+    });
+
+    test('shared chat ingress preserves public and whisper context for the same speaker', async (t) => {
+        const previousSettings = { ...settings };
+        const previousAgents = serverProxy.agents;
+        const previousAgent = serverProxy.agent;
+        setSettings({ ...previousSettings, only_chat_with: [], listen_cooldown: 0, max_commands: 1 });
+        serverProxy.agents = [{ name: 'Andy', in_game: true }, { name: 'Alex', in_game: false }];
+        t.after(() => {
+            setSettings(previousSettings);
+            serverProxy.agents = previousAgents;
+            serverProxy.agent = previousAgent;
+        });
+
+        const dispatches = [];
+        const ingressCalls = [];
+        const bot = new EventEmitter();
+        Object.assign(bot, {
+            autoEat: { eat() {} },
+            modes: { behavior_log: '', flushBehaviorLog: () => '' },
+        });
+        const agent = Object.create(Agent.prototype);
+        Object.assign(agent, {
+            name: 'Andy', bot, shut_up: true, player_messages: [],
+            history: { async add() {}, save() {} },
+            self_prompter: { isActive: () => false, shouldInterrupt: () => true },
+            routeResponse() {},
+            runUserCommand(...args) { dispatches.push(args); return 'done'; },
+        });
+        await agent._setupEventHandlers(null, null);
+        const originalHandleMessage = agent.handleMessage.bind(agent);
+        agent.handleMessage = (...args) => {
+            const call = { args, result: originalHandleMessage(...args) };
+            ingressCalls.push(call);
+            return call.result;
+        };
+        serverProxy.setAgent(agent);
+
+        const send = async (event, ...args) => {
+            const previousCount = ingressCalls.length;
+            bot.emit(event, ...args);
+            while (ingressCalls.length === previousCount) await new Promise((resolve) => setImmediate(resolve));
+            return ingressCalls.at(-1);
+        };
+
+        const publicCall = await send('chat', 'Builder', 'build pack1/hall');
+        assert.equal(await publicCall.result, false);
+        assert.deepEqual(publicCall.args[3], { channel: 'public', direct: false });
+        assert.equal(dispatches.length, 0, 'an unprefixed public request stays non-intercepting');
+
+        const whisperCall = await send('whisper', 'Builder', 'build pack1/hall');
+        assert.equal(await whisperCall.result, true);
+        assert.deepEqual(whisperCall.args[3], { channel: 'whisper', direct: true });
+        assert.equal(dispatches.length, 1, 'the same speaker can issue the request in a whisper');
+    });
+
+    test('ADMIN web conversation is direct, missing context stays public, and named commands dispatch once', async (t) => {
+        const previousSettings = { ...settings };
+        const previousAgents = serverProxy.agents;
+        const previousAgent = serverProxy.agent;
+        setSettings({ ...previousSettings, only_chat_with: [], listen_cooldown: 0, max_commands: 1 });
+        serverProxy.agents = [{ name: 'Andy', in_game: true }, { name: 'Alex', in_game: false }];
+        t.after(() => {
+            setSettings(previousSettings);
+            serverProxy.agents = previousAgents;
+            serverProxy.agent = previousAgent;
+        });
+
+        const dispatches = [];
+        const bot = new EventEmitter();
+        Object.assign(bot, { autoEat: { eat() {} }, modes: { behavior_log: '', flushBehaviorLog: () => '' } });
+        const agent = Object.create(Agent.prototype);
+        Object.assign(agent, {
+            name: 'Andy', bot, shut_up: true, player_messages: [],
+            history: { async add() {}, save() {} },
+            self_prompter: { isActive: () => false, shouldInterrupt: () => true },
+            routeResponse() {},
+            runUserCommand(...args) { dispatches.push(args); return 'done'; },
+        });
+        await agent._setupEventHandlers(null, null);
+        serverProxy.setAgent(agent);
+
+        assert.equal(await agent.handleMessage('Builder', 'build pack1/hall'), false,
+            'callers without explicit metadata retain public-safe parsing');
+        assert.equal(dispatches.length, 0);
+
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: 'build pack1/hall' });
+        assert.equal(dispatches.length, 1, 'web conversational text enters the direct parser exactly once');
+        assert.equal(dispatches[0][0], 'ADMIN');
+        assert.equal(dispatches[0][1].commandName, '!buildSchematic');
+        assert.equal(dispatches[0][2], 'build pack1/hall');
+
+        const named = await serverProxy.runNamedCommand('ADMIN', {
+            name: '!buildSchematic', params: { pack: 'pack1', name: 'hall' },
+        });
+        assert.deepEqual(named, { result: 'done', error: null });
+        assert.equal(dispatches.length, 2, 'the separate named-command route executes only its own request');
+        assert.equal(dispatches[1][0], 'ADMIN');
+        assert.equal(dispatches[1].length, 2, 'the named-command route omits the message argument');
+        assert.equal(dispatches[1][2], undefined);
+
+        assert.equal(await agent.handleMessage('Builder', 'Alex, build pack1/hall'), false);
+        assert.equal(dispatches.length, 2, 'another known bot address is excluded in public mode');
+        assert.equal(await agent.handleMessage('ADMIN', 'Alex, build pack1/hall', null, { channel: 'web', direct: true }), false);
+        assert.equal(dispatches.length, 2, 'another known bot address is excluded in direct mode');
     });
 
     test('model command blocks remain on the existing named-parameter validation path', () => {

@@ -156,7 +156,7 @@ export class Agent {
             "Gamerule "
         ];
         
-        const respondFunc = async (username, message) => {
+        const respondFunc = async (username, message, channelContext = undefined) => {
             if (message === "") return;
             if (username === this.name) return;
             // bots talk to each other with !messageBot only: what another bot says in chat is not for this one
@@ -170,7 +170,7 @@ export class Agent {
                 console.log(this.name, 'received message from', username, ':', message);
 
                 let translation = await handleEnglishTranslation(message);
-                this.gatherMessage(username, translation);
+                return this.gatherMessage(username, translation, channelContext);
             } catch (error) {
                 console.error('Error handling message:', error);
             }
@@ -178,16 +178,17 @@ export class Agent {
 
 		this.respondFunc = respondFunc;
 
-        const respondOrConfirmSchematic = (username, message) => {
+        const respondOrConfirmSchematic = (username, message, channelContext = undefined) => {
             const pending = this._schematicClearPrompt;
             if (pending && username === pending.source) {
                 const answer = String(message).trim().toLowerCase();
                 if (/^(?:yes|y)$/.test(answer)) { pending.finish(true); return; }
                 if (/^(?:no|n)$/.test(answer)) { pending.finish(false); return; }
             }
-            respondFunc(username, message);
+            return respondFunc(username, message, channelContext);
         };
-        this.bot.on('whisper', respondOrConfirmSchematic);
+        this.bot.on('whisper', (username, message) => respondOrConfirmSchematic(username, message,
+            { channel: 'whisper', direct: true }));
         
         this.bot.on('chat', (username, message, translate) => {
             // the output of another player's command, like "[steve: Set the time to 1000]", looks like chat from them
@@ -195,7 +196,7 @@ export class Agent {
             // open chat is answered only by a bot that is the one agent in the game: with more, every one of them
             // would answer, so they are whispered to. An agent that is not in the game does not count
             if (serverProxy.getNumOtherAgents() > 0) return;
-            respondOrConfirmSchematic(username, message);
+            return respondOrConfirmSchematic(username, message, { channel: 'public', direct: false });
         });
 
         // Set up auto-eat
@@ -307,7 +308,7 @@ export class Agent {
         }
     }
 
-    async handleMessage(source, message, max_responses=null) {
+    async handleMessage(source, message, max_responses=null, channelContext=undefined) {
         if (!source || !message) {
             console.warn('Received empty message from', source);
             return false;
@@ -328,6 +329,7 @@ export class Agent {
             const schematicRequest = parseSchematicRequest(message, {
                 botName: this.name,
                 knownBotNames: (serverProxy.getAgents?.() ?? []).map((agent) => agent.name),
+                direct: channelContext?.direct === true,
             });
             if (schematicRequest.kind === 'other-bot') return false;
             if (schematicRequest.kind === 'error') {
@@ -647,10 +649,10 @@ export class Agent {
      * answer and not one each. A command a player typed (like !stop) is not held back, and with a cooldown of 0
      * nothing is.
      */
-    gatherMessage(source, message) {
+    gatherMessage(source, message, channelContext = undefined) {
         const cooldown = settings.listen_cooldown ?? 1000;
-        if (!(cooldown > 0) || containsLegacyCommand(message)) return this.handleMessage(source, message);
-        this.player_messages.push({ source, message });
+        if (!(cooldown > 0) || containsLegacyCommand(message)) return this.handleMessage(source, message, null, channelContext);
+        this.player_messages.push({ source, message, channelContext });
         this.player_message_timer ??= setTimeout(async () => {
             this.player_message_timer = null;
             const messages = this.player_messages.splice(0);
@@ -659,7 +661,7 @@ export class Agent {
             try {
                 // the earlier ones go into the history as they were said, and the last one is what gets answered
                 for (const m of messages) await this.history.add(m.source, m.message);
-                await this.handleMessage(last.source, last.message);
+                await this.handleMessage(last.source, last.message, null, last.channelContext);
             } catch (error) {
                 console.error('Error handling message:', error);
             }

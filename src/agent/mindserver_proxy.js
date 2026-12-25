@@ -54,7 +54,7 @@ class MindServerProxy {
 		
         this.socket.on('send-message', (data) => {
             try {
-                this.agent.respondFunc(data.from, data.message);
+                this.handleWebMessage(data);
             } catch (error) {
                 console.error('Error: ', JSON.stringify(error, Object.getOwnPropertyNames(error)));
             }
@@ -101,9 +101,7 @@ class MindServerProxy {
         // a command picked in the MindServer page, as {name, params}. answers once it has finished, with what it reported
         this.socket.on('run-command', async (from, command, callback) => {
             try {
-                const built = buildCommand(command?.name, command?.params);
-                const result = await this.agent.runUserCommand(from, built);
-                callback({ result: result ?? null, error: built.error ?? null });
+                callback(await this.runNamedCommand(from, command));
             } catch (error) {
                 callback({ error: error.message });
             }
@@ -146,6 +144,18 @@ class MindServerProxy {
 
     setAgent(agent) {
         this.agent = agent;
+    }
+
+    /** Routes MindServer conversational input through the shared agent ingress as a direct message. */
+    handleWebMessage(data) {
+        return this.agent.respondFunc(data?.from, data?.message, { channel: 'web', direct: true });
+    }
+
+    /** Keeps the MindServer's named-command route separate from conversational message parsing. */
+    async runNamedCommand(from, command) {
+        const built = buildCommand(command?.name, command?.params);
+        const result = await this.agent.runUserCommand(from, built);
+        return { result: result ?? null, error: built.error ?? null };
     }
 
     getAgents() {
