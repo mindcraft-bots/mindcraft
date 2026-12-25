@@ -65,6 +65,9 @@ function rankSiteRejection(requestedOrigin, placementOrigin, evidence, rank) {
         requestedOrigin,
         placementOrigin: evaluatedOrigin,
         reason: evidence?.reason,
+        baseOrigin: evidence?.baseOrigin,
+        elevation: evidence?.elevation,
+        resourceShortfall: evidence?.resourceShortfall,
         blocker: evidence?.blocker,
         observationPosition: evidence?.observationPosition,
         missingSupportCount: evidence?.missingSupportCount,
@@ -266,11 +269,13 @@ export async function findSchematicSites(bot, schematic, options = {}) {
             ...evidence,
             ...(typeof message === 'string' ? { diagnostic: evidence.diagnostic ?? message.slice(0, 512) } : {}),
         }, rank);
+        const suppliedResourceEvidence = evidence.reason === 'insufficient_resources';
         const rejection = Object.freeze({ ...ranked,
             mode,
             effectiveOrigin: Object.freeze({ ...evaluatedOrigin }),
-            baseOrigin: Object.freeze({ x: evaluatedOrigin.x, y: evaluatedOrigin.y - resolved.elevation, z: evaluatedOrigin.z }),
-            elevation: resolved.elevation,
+            baseOrigin: suppliedResourceEvidence ? ranked.baseOrigin :
+                Object.freeze({ x: evaluatedOrigin.x, y: evaluatedOrigin.y - resolved.elevation, z: evaluatedOrigin.z }),
+            elevation: suppliedResourceEvidence ? ranked.elevation : resolved.elevation,
         });
         if (isCloserSiteRejection(rejection, closestRejection)) closestRejection = rejection;
     }

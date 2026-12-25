@@ -1162,6 +1162,13 @@ function validatedResourceEvidence(error) {
     return { evidence, shortfall };
 }
 
+function formatMissingResourceDiagnostic(shortfall) {
+    const diagnostic = shortfall.diagnostic.trim();
+    const withMissing = diagnostic.replace(/(\b\d+\s+are available)\./,
+        `$1; ${shortfall.missing} more are needed.`);
+    return withMissing === diagnostic ? `${diagnostic} ${shortfall.missing} more are needed.` : withMissing;
+}
+
 function formatSchematicSearchEvidence(error) {
     const evidence = error?.evidence;
     if (!evidence || typeof evidence !== 'object') return '';
@@ -1176,11 +1183,7 @@ function formatSchematicSearchEvidence(error) {
         const base = coordinate(evidence.baseOrigin);
         const effective = coordinate(evidence.placementOrigin);
         lines.push(`Site geometry at ${effective} (base ${base}, elevation ${evidence.elevation}) is suitable: the anchor, elevation shaft, build volume, and required support checks are clear.`);
-        const diagnostic = shortfall.diagnostic.trim();
-        const withMissing = diagnostic.replace(/(\b\d+\s+are available)\./,
-            `$1; ${shortfall.missing} more are needed.`);
-        lines.push(`Missing survival resources: ${withMissing === diagnostic
-            ? `${diagnostic} ${shortfall.missing} more are needed.` : withMissing}`);
+        lines.push(`Missing survival resources: ${formatMissingResourceDiagnostic(shortfall)}`);
     } else if (placement) lines.push(`Nearest evaluated candidate placement: ${placement}.`);
     else if (requested) lines.push(`Requested placement: ${requested}.`);
     if (!resource && evidence.reason === 'obstruction' && typeof evidence.blocker?.name === 'string') {
@@ -1322,12 +1325,24 @@ async function findSchematicSite(agent, { pack, name, prefix, format, orientatio
             format: base.entry.format, orientation: base.orientation, elevation: effectiveElevation });
         const lines = [`Schematic sites for ${base.pack}/${base.name}@${base.entry.version} (${base.orientation}):`];
         if (!published.candidates.length) {
-            lines.push('- No complete safe site was found.');
-            if (result.closestRejection) {
+            const selected = result.closestRejection;
+            const resource = selected ? validatedResourceEvidence({ evidence: selected }) : null;
+            if (resource) {
+                const coordinate = (point) => `${point.x}, ${point.y}, ${point.z}`;
+                lines.push(`Suitable site geometry found at ${coordinate(selected.placementOrigin)} (base ${coordinate(selected.baseOrigin)}; elevation ${selected.elevation}); anchor and build volume are clear.`);
+                lines.push(`Missing survival resources: ${formatMissingResourceDiagnostic(resource.shortfall)}`);
+            } else {
+                lines.push('- No complete safe site was found.');
+            }
+            if (selected && !resource) {
                 const rejection = result.closestRejection;
                 const effective = rejection.effectiveOrigin;
                 const baseOrigin = rejection.baseOrigin;
-                const location = `${effective.x}, ${effective.y}, ${effective.z} (base ${baseOrigin.x}, ${baseOrigin.y}, ${baseOrigin.z}; elevation ${rejection.elevation})`;
+                const validPoint = (point) => point && ['x', 'y', 'z'].every((axis) => Number.isSafeInteger(point[axis]));
+                const placement = validPoint(effective) ? `${effective.x}, ${effective.y}, ${effective.z}` : 'unknown placement';
+                const baseContext = validPoint(baseOrigin) && Number.isSafeInteger(rejection.elevation)
+                    ? ` (base ${baseOrigin.x}, ${baseOrigin.y}, ${baseOrigin.z}; elevation ${rejection.elevation})` : '';
+                const location = `${placement}${baseContext}`;
                 const reason = rejection.diagnostic ?? `rejected for ${rejection.reason.replaceAll('_', ' ')}`;
                 let guidance = 'Try a different location or adjust elevation.';
                 if (rejection.reason === 'missing_support' || /solid ground anchor/i.test(rejection.diagnostic ?? '')) guidance = 'Choose a location with a safe solid ground anchor, or adjust location/elevation.';
@@ -1347,7 +1362,9 @@ async function findSchematicSite(agent, { pack, name, prefix, format, orientatio
         }
         if (result.status === 'fewer_than_requested') lines.push(`Only ${published.candidates.length} of ${result.requested} requested complete sites were found.`);
         if (result.truncation) lines.push(`Discovery stopped at its ${result.truncation.reason} limit: ${result.truncation.message}`);
-        lines.push('Choose a current site with “build option N”; remembered sites are revalidated before any build.');
+        if (published.candidates.length) {
+            lines.push('Choose a current site with “build option N”; remembered sites are revalidated before any build.');
+        }
         const message = lines.join('\n');
         skills.log(agent.bot, message);
         return message;
