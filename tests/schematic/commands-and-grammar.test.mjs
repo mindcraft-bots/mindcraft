@@ -29,7 +29,6 @@ import { serverProxy } from '../../src/agent/mindserver_proxy.js';
 import settings, { setSettings } from '../../src/agent/settings.js';
 import { useVersion } from '../../src/utils/mcdata.js';
 import { dirs, getSessionGeneration, restoreSession, setDirs } from '../../src/mindcraft/sessions.js';
-import settings, { setSettings } from '../../src/agent/settings.js';
 
 const concat = (...parts) => Buffer.concat(parts);
 const byte = (value) => Buffer.from([value & 0xff]);
@@ -938,6 +937,35 @@ test('named build command hands resolved placement metadata to the executor exac
     assert.equal(placements, 1, 'explicit cancellation during remembered-option preparation causes zero placements');
 });
 
+test('continuation loses edit authority when its claimed generation is replaced or cancelled', async (t) => {
+    for (const cause of ['replacement', 'explicit-stop']) {
+        await t.test(cause, async (t) => {
+            let active = false;
+            let triggered = false;
+            let replacement;
+            const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), {
+                onEquip: () => {
+                    if (!active || triggered) return;
+                    triggered = true;
+                    if (cause === 'replacement') replacement = f.memory.beginOperation();
+                    else cancelSchematicBuild(f.agent, 'explicit-stop');
+                },
+            });
+            const build = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', x: 0, y: 64, z: 0 });
+            assert.match(await executeCommand(f.agent, build), /completed/);
+            f.world.set('0,64,0', 'air');
+            active = true;
+            const result = await executeCommand(f.agent, buildCommand('!continueSchematic', {}));
+            assert.match(result, /Schematic continuation failed:/);
+            assert.equal(triggered, true, 'the race occurs after the continuation claims its execution generation');
+            assert.equal(f.world.get('0,64,0'), 'air');
+            assert.deepEqual(f.counts(), { placements: 1, digs: 0 });
+            if (replacement) assert.equal(f.memory.isCurrent(replacement), true, 'the newer generation is not revoked');
+            else assert.equal((await f.memory.read()).record, null, 'explicit stop removes the cancelled journal');
+        });
+    }
+});
+
 test('preview and build action handlers resolve minecraft-data block metadata without schematicStates', async (t) => {
     const previousDirectory = process.env.SCHEMATICS_DIR;
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-action-active-registry-'));
@@ -1166,6 +1194,30 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         });
     });
 
+    test('direct chat accepts PR2 natural commands without an address while public parsing stays safe', () => {
+        const direct = (text) => parseSchematicRequest(text, {
+            botName: 'Andy', knownBotNames: ['Alex'], direct: true,
+        });
+        const requests = [
+            ['find pack1/house', '!findSchematicSite', { pack: 'pack1', name: 'house' }],
+            ['check pack1/house', '!findSchematicSite', { pack: 'pack1', name: 'house' }],
+            ['where can you build pack1/house', '!findSchematicSite', { pack: 'pack1', name: 'house' }],
+            ['build option 2', '!buildSchematic', { option: 2 }],
+            ['use spot 2', '!buildSchematic', { option: 2 }],
+            ['go with 2', '!buildSchematic', { option: 2 }],
+        ];
+        for (const [text, commandName, params] of requests) {
+            assert.deepEqual(direct(text), { kind: 'request', commandName, params }, text);
+            assert.equal(parseSchematicRequest(text, { botName: 'Andy', knownBotNames: ['Alex'] }).kind,
+                'no-match', `${text} remains non-intercepting without direct-channel context`);
+        }
+        assert.equal(direct('Alex, find pack1/house').kind, 'other-bot',
+            'direct channel mode does not override an explicit different-bot address');
+        assert.equal(parseSchematicRequest('Alex, find pack1/house', {
+            botName: 'Andy', knownBotNames: ['Alex'],
+        }).kind, 'other-bot', 'public parsing also preserves explicit different-bot routing');
+    });
+
     test('local addressed build ingress dispatches normalized requests and rejects before world work', async (t) => {
         const previousAgents = serverProxy.agents;
         serverProxy.agents = [{ name: 'Alex', in_game: true }];
@@ -1331,9 +1383,9 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
             await fs.rm(root, { recursive: true, force: true });
         });
 
-        setSettings({ ...previousSettings, only_chat_with: [], speak: false, chat_ingame: true,
+        setSettings({ ...previousSettings, language: 'en', only_chat_with: [], speak: false, chat_ingame: true,
             max_ingame_chat_chars: 500, show_command_syntax: 'none' });
-        assert.equal(await agent.handleMessage('Builder', 'Andy, build pack1/hall grading'), false);
+        assert.equal(await agent.handleMessage('Builder', 'Andy, build pack1/hall option=2'), false);
         const refusal = history.find(([, message]) => /Schematic request refused/.test(message))?.[1];
         assert.ok(refusal, 'the parser refusal is recorded in History');
         assert.equal(history.filter(([, message]) => message === refusal).length, 1);
@@ -1948,14 +2000,14 @@ test('direct destructive commands require fresh owner-scoped confirmation before
     const runtimeBlock = (name) => ({ ...definitions[name], properties: {}, getProperties: () => ({}),
         entity: null, blockEntity: null, nbt: null });
     const world = new Map([['0,64,0', runtimeBlock('dirt')], ['0,63,0', runtimeBlock('stone')],
-        ['20,79,20', runtimeBlock('stone')]]);
+        ['2,63,0', runtimeBlock('stone')]]);
     const edits = [];
     const bot = Object.assign(new EventEmitter(), {
         version: '1.21.6', registry: { version: { dataVersion: 1234 }, blocksByName: definitions,
             blocksByStateId: Object.fromEntries(Object.values(definitions).map((block) => [block.stateId, block])) },
         world: {}, game: { dimension: 'overworld', gameMode: 'survival' },
         _client: Object.assign(new EventEmitter(), { host: 'test.local', port: 25565 }),
-        entity: { position: { x: 20.5, y: 80, z: 20.5 } }, health: 20, interrupt_code: false,
+        entity: { position: { x: 2.5, y: 64, z: 0.5 } }, health: 20, interrupt_code: false,
         inventory: { findInventoryItem: (name) => ({ name }) },
         blockAt(position) { return world.get(`${position.x},${position.y},${position.z}`) ?? runtimeBlock('air'); },
         dig() { edits.push('dig'); world.set('0,64,0', runtimeBlock('air')); },
@@ -2086,8 +2138,8 @@ test('!listSchematics queries the compiled catalogue directly', async (t) => {
 });
 
 test('production destructive command requires fresh owner-scoped consent before editing', async (t) => {
-    const f = await productionBuildFixture(t, new Map([['0,64,0', 'dirt'], ['0,63,0', 'stone'], ['5,63,5', 'stone']]), {
-        allowTemporaryRemoval: true, botPosition: { x: 5.5, y: 64, z: 5.5 },
+    const f = await productionBuildFixture(t, new Map([['0,64,0', 'dirt'], ['0,63,0', 'stone'], ['2,63,0', 'stone']]), {
+        allowTemporaryRemoval: true, botPosition: { x: 2.5, y: 64, z: 0.5 },
     });
     const request = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'destructive', x: 0, y: 64, z: 0 });
     assert.equal(request.error, undefined);
@@ -2359,7 +2411,7 @@ await (async () => {
 })();
 
 
-// Migrated from site-feature-options.spec.mjs in Task 3.2; block scope preserves fixture isolation.
+// Migrated from site-feature-options.spec.mjs; block scope preserves fixture isolation.
 {
 const FEATURE_SETTINGS = {
     continuationPolicy: 'schematic_continuation_policy',
@@ -2495,7 +2547,7 @@ test('unsupported arguments and schematic setting aliases reject before resoluti
 }
 
 
-// Migrated from site-memory.spec.mjs in Task 3.2; block scope preserves fixture isolation.
+// Migrated from site-memory.spec.mjs; block scope preserves fixture isolation.
 {
 const sourceIdentity = Object.freeze({ catalogueGeneration: 4 });
 const attemptIdentity = Object.freeze({ scan: 9 });
@@ -2753,7 +2805,7 @@ test('restoring a session advances the in-process generation and invalidates an 
 }
 
 
-// Migrated from operation-memory.spec.mjs in Task 3.2; block scope preserves fixture isolation.
+// Migrated from operation-memory.spec.mjs; block scope preserves fixture isolation.
 {
 const record = Object.freeze({
     schemaVersion: 1,
