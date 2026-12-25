@@ -19,6 +19,7 @@ import { assertExactSchematicInterpretation, createSchematicReachAccessAdapter, 
 import { cancelSchematicBuild } from '../../src/agent/commands/actions.js';
 import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
+import { createSchematicSiteMemory } from '../../src/agent/library/schematic/site-memory.js';
 import { resolveSchematicPlacementOptions } from '../../src/agent/library/schematic/placement-options.js';
 import { serverProxy } from '../../src/agent/mindserver_proxy.js';
 import settings, { setSettings } from '../../src/agent/settings.js';
@@ -2106,4 +2107,91 @@ test('registry validates incoming finder bounds and grading/destructive build po
     assert.match(buildCommand('findSchematicSite', { pack: 'p', name: 'n', minSpacing: 1 }).error, /must be in/);
     assert.equal(buildCommand('buildSchematic', { pack: 'p', name: 'n', mode: 'grading', gradingMaxCut: 1 }).error, undefined);
     assert.equal(buildCommand('buildSchematic', { pack: 'p', name: 'n', mode: 'destructive' }).error, undefined);
+});
+
+test('remembered site placement contract defaults legacy candidates to zero elevation', () => {
+    const identity = { pack: 'pack', name: 'house', release: '1.21.6', format: 'sponge', orientation: 'north',
+        worldKey: 'server:overworld', sourceIdentity: 'source-1', attemptIdentity: 'attempt-1', sessionGeneration: 3 };
+    const memory = createSchematicSiteMemory();
+    const candidate = { index: 1, origin: { x: 12, y: 70, z: -8 }, recommendedMode: 'clearing',
+        summary: 'Clear the site', stats: { reads: 4 } };
+    const record = memory.publishDiscovery(memory.beginDiscovery(identity), { candidates: [candidate] });
+    const option = record.candidates[0];
+
+    assert.deepEqual(option.baseOrigin, candidate.origin);
+    assert.deepEqual(option.effectiveOrigin, candidate.origin);
+    assert.equal(option.elevation, 0);
+    assert.equal(Object.isFrozen(option.baseOrigin), true);
+    assert.equal(Object.keys(option).includes('baseOrigin'), false,
+        'legacy records keep their enumerable public key set while exposing deterministic placement defaults');
+});
+
+test('remembered site placement fields are explicit, cloned, and isolated from caller mutation', () => {
+    const identity = { pack: 'pack', name: 'house', release: '1.21.6', format: 'sponge', orientation: 'east',
+        worldKey: 'server:overworld', sourceIdentity: 'source-2', attemptIdentity: 'attempt-2', sessionGeneration: 4 };
+    const memory = createSchematicSiteMemory();
+    const input = { index: 1, origin: { x: 12, y: 74, z: -8 }, baseOrigin: { x: 12, y: 70, z: -8 },
+        effectiveOrigin: { x: 12, y: 74, z: -8 }, elevation: 4, recommendedMode: 'grading',
+        gradingOptions: { gradingMaxCut: 2, gradingMaxFill: 3, gradingMaxReads: 500, gradingMaxEdits: 20 },
+        summary: 'Grade the site', stats: { reads: 7 },
+        snapshot: { plan: { origin: { x: 12, y: 74, z: -8 }, baseOrigin: { x: 12, y: 70, z: -8 } },
+            snapshots: [{ position: { x: 12, y: 74, z: -8 }, state: { name: 'air' } }] } };
+    const record = memory.publishDiscovery(memory.beginDiscovery(identity), { candidates: [input] });
+    const option = record.candidates[0];
+
+    assert.deepEqual(Object.keys(option), ['index', 'origin', 'recommendedMode', 'gradingMaxCut', 'gradingMaxFill',
+        'gradingMaxReads', 'gradingMaxEdits', 'summary', 'stats', 'baseOrigin', 'effectiveOrigin', 'elevation']);
+    assert.deepEqual(option.baseOrigin, { x: 12, y: 70, z: -8 });
+    assert.deepEqual(option.effectiveOrigin, { x: 12, y: 74, z: -8 });
+    assert.equal(option.elevation, 4);
+    assert.equal(option.recommendedMode, 'grading');
+    assert.equal(option.gradingMaxCut, 2);
+    assert.equal(option.gradingMaxFill, 3);
+    assert.equal(option.gradingMaxReads, 500);
+    assert.equal(option.gradingMaxEdits, 20);
+    input.origin.y = 999;
+    input.baseOrigin.y = 999;
+    input.effectiveOrigin.y = 999;
+    input.gradingOptions.gradingMaxCut = 99;
+    input.stats.reads = 999;
+    input.snapshot.snapshots[0].state.name = 'stone';
+    assert.equal(option.origin.y, 74);
+    assert.equal(option.baseOrigin.y, 70);
+    assert.equal(option.effectiveOrigin.y, 74);
+    assert.equal(option.gradingMaxCut, 2);
+    assert.equal(option.stats.reads, 7);
+    const selected = memory.consumeOption(1, identity, { validateSnapshot: (_candidate, snapshot, boundIdentity) => {
+        assert.deepEqual(snapshot.snapshots[0].state, { name: 'air' });
+        assert.equal(boundIdentity.sourceIdentity, identity.sourceIdentity);
+        assert.equal(boundIdentity.attemptIdentity, identity.attemptIdentity);
+        assert.equal(boundIdentity.sessionGeneration, identity.sessionGeneration);
+        return true;
+    } });
+    assert.equal(selected.guard.worldKey, identity.worldKey);
+});
+
+test('legacy remembered placement uses trusted elevation once and rejects inconsistent metadata', () => {
+    const identity = { pack: 'pack', name: 'house', release: '1.21.6', format: 'sponge', orientation: 'south',
+        worldKey: 'server:overworld', sourceIdentity: 'source-3', attemptIdentity: 'attempt-3', sessionGeneration: 5 };
+    const memory = createSchematicSiteMemory();
+    const legacy = { index: 1, origin: { x: 1, y: 68, z: 2 }, recommendedMode: 'delicate',
+        summary: 'Safe site', stats: { reads: 1 } };
+    const record = memory.publishDiscovery(memory.beginDiscovery(identity), { candidates: [legacy] },
+        { placementContext: { elevation: 4 } });
+    assert.deepEqual(record.candidates[0].effectiveOrigin, { x: 1, y: 68, z: 2 });
+    assert.deepEqual(record.candidates[0].baseOrigin, { x: 1, y: 64, z: 2 });
+    assert.equal(record.candidates[0].elevation, 4);
+
+    const inconsistentMemory = createSchematicSiteMemory();
+    const attempt = inconsistentMemory.beginDiscovery(identity);
+    assert.throws(() => inconsistentMemory.publishDiscovery(attempt, { candidates: [{ ...legacy,
+        baseOrigin: { x: 1, y: 65, z: 2 }, effectiveOrigin: { x: 1, y: 68, z: 2 }, elevation: 4 }] }),
+    /conflict with elevation/);
+    assert.equal(inconsistentMemory.hasRecord(), false);
+
+    assert.throws(() => inconsistentMemory.publishDiscovery(attempt, { candidates: [{ ...legacy,
+        baseOrigin: { x: 1, y: 64, z: 2 }, elevation: 4,
+        snapshot: { plan: { origin: { x: 1, y: 68, z: 2 }, baseOrigin: { x: 1, y: 63, z: 2 } } } }] }),
+    /base origin must match the evaluated base origin/);
+    assert.equal(inconsistentMemory.hasRecord(), false);
 });
