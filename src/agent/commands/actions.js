@@ -1275,15 +1275,10 @@ async function findSchematicSite(agent, { pack, name, prefix, format, orientatio
     schematicSiteContexts.delete(agent);
     try {
         const base = await prepareSchematicBuild(agent, pack, name, format, {
-            placementOptions: { elevation, lift },
+            placementOptions: { elevation, lift, gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits },
             orientation, coordinates: [x, y, z], prefix,
         });
         const effectiveElevation = base.resolvedPlacement.elevation;
-        const schematic = effectiveElevation === 0 ? base.schematic : Object.freeze({ ...base.schematic,
-            origin: Object.freeze({ ...base.schematic.origin, y: base.schematic.origin.y + effectiveElevation }),
-            cells: Object.freeze(base.schematic.cells.map((cell) => Object.freeze({ ...cell,
-                position: Object.freeze({ ...cell.position, y: cell.position.y + effectiveElevation }) }))),
-        });
         const identity = Object.freeze({
             pack: base.pack,
             name: base.name,
@@ -1296,10 +1291,11 @@ async function findSchematicSite(agent, { pack, name, prefix, format, orientatio
             sessionGeneration: getSessionGeneration(),
         });
         const attempt = memory.beginDiscovery(identity);
-        const result = await findSchematicSites(agent.bot, schematic, {
+        const result = await findSchematicSites(agent.bot, base.schematic, {
             options, maxTier, search, horizontalSearch: search,
             radius, strategy, step, bisectDepth, minSpacing,
             gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits,
+            elevation: effectiveElevation,
             config: settings,
             attemptIdentity: identity.attemptIdentity,
             isInterrupted: () => agent.bot?.interrupt_code === true ||
@@ -1312,7 +1308,15 @@ async function findSchematicSite(agent, { pack, name, prefix, format, orientatio
             memory.invalidateForCancellation();
             throw new Error('Site discovery was cancelled or its world/session identity changed; find sites again.');
         }
-        const published = memory.publishDiscovery(attempt, result);
+        const publishedCandidates = result.candidates.map((candidate) => candidate.recommendedMode === 'grading'
+            ? { ...candidate, gradingOptions: {
+                gradingMaxCut: base.resolvedPlacement.gradingMaxCut,
+                gradingMaxFill: base.resolvedPlacement.gradingMaxFill,
+                gradingMaxReads: base.resolvedPlacement.gradingMaxReads,
+                gradingMaxEdits: base.resolvedPlacement.gradingMaxEdits,
+            } } : candidate);
+        const published = memory.publishDiscovery(attempt, { ...result, candidates: publishedCandidates },
+            { placementContext: { elevation: effectiveElevation } });
         if (!published) throw new Error('Site discovery could not be remembered; find sites again.');
         schematicSiteContexts.set(agent, { identity, pack: base.pack, name: base.name, release: base.entry.version,
             format: base.entry.format, orientation: base.orientation, elevation: effectiveElevation });
@@ -1391,8 +1395,11 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
             rememberedSelection = selected;
             const candidate = selected.candidate;
             const prepared = await prepareSchematicBuild(agent, context.pack, context.name, context.format, {
-                orientation: context.orientation, coordinates: [candidate.origin.x, candidate.origin.y, candidate.origin.z],
-                placementOptions: { mode: candidate.recommendedMode, gradingMaxCut, gradingMaxFill, gradingMaxReads, gradingMaxEdits },
+                orientation: context.orientation,
+                coordinates: [candidate.baseOrigin.x, candidate.baseOrigin.y, candidate.baseOrigin.z],
+                placementOptions: { mode: candidate.recommendedMode, elevation: candidate.elevation ?? context.elevation ?? 0,
+                    gradingMaxCut: candidate.gradingMaxCut, gradingMaxFill: candidate.gradingMaxFill,
+                    gradingMaxReads: candidate.gradingMaxReads, gradingMaxEdits: candidate.gradingMaxEdits },
             });
             if (build.cancelled || schematicBuilds.get(agent) !== build || !memory.isSelectionCurrent(selected) ||
                 !isSchematicAttemptIdentityCurrent(bot, selected.guard.attemptIdentity) ||
