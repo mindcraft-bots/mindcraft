@@ -885,6 +885,16 @@ test('all five policies are exposed through one evaluator boundary', async () =>
     assert.deepEqual(schematicSiteEvaluatorPolicies, ['delicate', 'clearing', 'raise', 'grading', 'destructive']);
     await assert.rejects(evaluateSchematicSite(f.bot, f.schematic,
         { ...f.options, policy: 'unsupported' }), /unsupported schematic evaluation policy/);
+    await assert.rejects(evaluateSchematicSite(f.bot, f.schematic,
+        { ...f.options, policy: 'invalid' }), /unsupported schematic evaluation policy/);
+    assert.deepEqual(f.reads, []);
+});
+
+test('the evaluator boundary exposes all five placement policies', async () => {
+    const f = fixture();
+    assert.deepEqual(schematicSiteEvaluatorPolicies, ['delicate', 'clearing', 'raise', 'grading', 'destructive']);
+    await assert.rejects(evaluateSchematicSite(f.bot, f.schematic,
+        { ...f.options, policy: 'invalid' }), /unsupported schematic evaluation policy/);
     assert.deepEqual(f.reads, []);
 });
 
