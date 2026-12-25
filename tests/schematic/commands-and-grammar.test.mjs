@@ -1843,11 +1843,54 @@ test('schematic suite inventory and npm runners contain only current destination
         'nbt-and-formats.test.mjs', 'planner-and-search.test.mjs', 'recovery-and-memory.test.mjs', 'site-validation-and-grading.test.mjs',
         'transforms-and-symmetry.test.mjs',
     ];
-    const directoryEntries = await fs.readdir(new URL('.', import.meta.url));
+    const schematicDirectory = path.dirname(new URL(import.meta.url).pathname);
+    const testDirectory = path.resolve(schematicDirectory, '..');
+    const collectEntries = async (directory, prefix = '') => {
+        const entries = await fs.readdir(directory, { withFileTypes: true });
+        const nested = await Promise.all(entries.map(async (entry) => {
+            const relativePath = path.join(prefix, entry.name);
+            if (entry.isDirectory()) return [relativePath, ...await collectEntries(path.join(directory, entry.name), relativePath)];
+            return [relativePath];
+        }));
+        return nested.flat();
+    };
+    const directoryEntries = await collectEntries(schematicDirectory);
     assert.deepEqual(directoryEntries.sort(), expectedDirectoryEntries);
     const suiteFiles = directoryEntries
         .filter((filename) => filename.endsWith('.test.mjs')).sort();
     assert.deepEqual(suiteFiles, expectedSuites);
+
+    const legacyTestDirectory = path.resolve(testDirectory, '..', 'test');
+    const legacyTestDirectoryExists = await fs.stat(legacyTestDirectory)
+        .then(() => true, (error) => {
+            if (error.code === 'ENOENT') return false;
+            throw error;
+        });
+    assert.equal(legacyTestDirectoryExists, false, 'the legacy test tree is absent');
+
+    const canonicalPaths = new Set(expectedSuites.map((filename) => path.join(schematicDirectory, filename)));
+    const collectTestFiles = async (directory) => {
+        const entries = await fs.readdir(directory, { withFileTypes: true });
+        const nested = await Promise.all(entries.map((entry) => {
+            const entryPath = path.join(directory, entry.name);
+            if (entry.isDirectory()) return collectTestFiles(entryPath);
+            return entry.isFile() && /\.(?:mjs|cjs|js)$/.test(entry.name) ? [entryPath] : [];
+        }));
+        return nested.flat();
+    };
+    const testFiles = await collectTestFiles(testDirectory);
+    for (const testFile of testFiles) {
+        const source = await fs.readFile(testFile, 'utf8');
+        const moduleSpecifiers = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?)['"]([^'"]+)['"]/g);
+        for (const [, specifier] of moduleSpecifiers) {
+            if (!specifier.startsWith('.')) continue;
+            const importedPath = path.resolve(path.dirname(testFile), specifier);
+            if (importedPath.startsWith(`${schematicDirectory}${path.sep}`) && importedPath.endsWith('.mjs')) {
+                assert.ok(canonicalPaths.has(importedPath),
+                    `${path.relative(testDirectory, testFile)} must not import schematic fragment ${specifier}`);
+            }
+        }
+    }
 
     const readme = await fs.readFile(new URL('./README.md', import.meta.url), 'utf8');
     for (const suite of expectedSuites) {
@@ -1858,11 +1901,29 @@ test('schematic suite inventory and npm runners contain only current destination
     }
     assert.match(readme, /offline fixtures/i, 'README describes the offline test scope');
     assert.match(readme, /live Minecraft-world behavior/i, 'README distinguishes live-world verification');
-    assert.equal(directoryEntries.includes('coverage-migration.md'), false,
-        'the migration ledger is absent');
     const manifest = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
     const expectedRunner = 'node --test tests/schematic/*.test.mjs';
     assert.equal(manifest.scripts['test:schematic'], expectedRunner);
+    assert.equal(manifest.scripts['test:ownership'],
+        'node --test tests/schematic/recovery-and-memory.test.mjs tests/schematic/commands-and-grammar.test.mjs tests/ownership.test.mjs');
+    assert.ok(await fs.stat(path.join(testDirectory, 'ownership.test.mjs')),
+        'standalone ownership tests use their canonical location');
+
+    const makefile = await fs.readFile(new URL('../../Makefile', import.meta.url), 'utf8');
+    assert.match(makefile, /test-schematic:\s*\n\s*npm run test:schematic(?:\n|$)/,
+        'the Make target delegates to the complete schematic runner');
+    const eslintConfig = await fs.readFile(new URL('../../eslint.config.js', import.meta.url), 'utf8');
+    for (const pattern of ['"src/**/*.js"', '"tests/**/*.mjs"', '"tests/unit/**/*.js"']) {
+        assert.ok(eslintConfig.includes(pattern), `ESLint retains Node globals for ${pattern}`);
+    }
+
+    const architecture = await fs.readFile(new URL('../../schematics/README.md', import.meta.url), 'utf8');
+    const guide = await fs.readFile(new URL('../../schematics/USER_GUIDE.md', import.meta.url), 'utf8');
+    assert.ok(architecture.includes('../tests/schematic/README.md'), 'architecture docs link to the canonical test overview');
+    for (const command of ['npm test', 'npm run test:schematic', 'npm run test:ownership']) {
+        assert.ok(architecture.includes(command), `architecture docs document ${command}`);
+        assert.ok(guide.includes(command), `the user guide documents ${command}`);
+    }
 
     const supersededSuites = [
         'anchor-placement.test.mjs', 'candidate-generator.test.mjs', 'catalog.test.mjs', 'chat-ingress.test.mjs',
