@@ -43,7 +43,7 @@
         "postinstall": "patch-package",
         "start": "node main.js",
         "test": "node --test \"tests/unit/*.test.js\" && npm run test:schematic",
-        "test:schematic": "node --test tests/schematic/*.test.mjs",
+        "test:schematic": "node --test tests/schematic/nbt-and-formats.test.mjs tests/schematic/catalog-and-registry.test.mjs tests/schematic/transforms-and-symmetry.test.mjs tests/schematic/planner-and-search.test.mjs tests/schematic/site-validation-and-grading.test.mjs tests/schematic/executor-and-scaffolding.test.mjs tests/schematic/recovery-and-memory.test.mjs tests/schematic/commands-and-grammar.test.mjs",
         "test:ownership": "node --test tests/schematic/recovery-and-memory.test.mjs tests/schematic/commands-and-grammar.test.mjs tests/ownership.test.mjs",
         "test:agent": "node tests/agent/run.js",
         "test:all": "node --test \"tests/unit/*.test.js\" && node tests/agent/run.js",

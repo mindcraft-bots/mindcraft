@@ -2011,7 +2011,7 @@ test('schematic suite inventory and npm runners contain only current destination
     assert.match(readme, /offline fixtures/i, 'README describes the offline test scope');
     assert.match(readme, /live Minecraft-world behavior/i, 'README distinguishes live-world verification');
     const manifest = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-    const expectedRunner = 'node --test tests/schematic/*.test.mjs';
+    const expectedRunner = 'node --test tests/schematic/nbt-and-formats.test.mjs tests/schematic/catalog-and-registry.test.mjs tests/schematic/transforms-and-symmetry.test.mjs tests/schematic/planner-and-search.test.mjs tests/schematic/site-validation-and-grading.test.mjs tests/schematic/executor-and-scaffolding.test.mjs tests/schematic/recovery-and-memory.test.mjs tests/schematic/commands-and-grammar.test.mjs';
     assert.equal(manifest.scripts['test:schematic'], expectedRunner);
     assert.equal(manifest.scripts['test:ownership'],
         'node --test tests/schematic/recovery-and-memory.test.mjs tests/schematic/commands-and-grammar.test.mjs tests/ownership.test.mjs');
