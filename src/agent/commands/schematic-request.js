@@ -172,7 +172,7 @@ function assign(token, params, seen, action) {
     return null;
 }
 
-function selectNaturalSchematic(tokens) {
+function selectNaturalSchematic(tokens, action) {
     const working = tokens.slice();
     if (working[0]?.toLowerCase() === 'schematic') working.shift();
     let pack;
@@ -180,6 +180,10 @@ function selectNaturalSchematic(tokens) {
     let prefix;
     if (/^#?\d+$/.test(working[0] ?? '') && ['of', 'from'].includes(working[1]?.toLowerCase())) {
         prefix = working[0].replace(/^#/, '');
+        pack = working[2];
+        working.splice(0, 3);
+    } else if (action === 'find' && segment(working[0]) && ['of', 'from'].includes(working[1]?.toLowerCase())) {
+        name = working[0];
         pack = working[2];
         working.splice(0, 3);
     } else {
@@ -287,7 +291,7 @@ function parseNaturalAction(body) {
     tokens = tokens.slice(consumed);
     if (action === 'find' && tokens[0]?.toLowerCase() === 'for') tokens.shift();
     tokens = consumeLeadingFiller(tokens);
-    const selected = selectNaturalSchematic(tokens);
+    const selected = selectNaturalSchematic(tokens, action);
     if (selected.error) return { error: selected.error };
     return { action, selector: selected.selector, finderOptions };
 }
