@@ -13,4 +13,4 @@ For player syntax, placement policies, configuration, and safety, see the [user 
 
 ## Runtime verification
 
-Run `npm test` for the main offline test suite, `npm run test:schematic` for schematic runtime coverage, and `npm run test:ownership` for command/build ownership regressions. These deterministic suites do not replace validation in a controlled live Minecraft world; server physics, plugins, and registry-specific behavior require separate environment testing.
+Run `npm test` for the main offline test suite, `npm run test:schematic` for schematic runtime coverage, and `npm run test:ownership` for command/build ownership regressions. The schematic test overview is in [`tests/schematic/README.md`](../tests/schematic/README.md). These deterministic suites do not replace validation in a controlled live Minecraft world; server physics, plugins, and registry-specific behavior require separate environment testing.

@@ -144,4 +144,4 @@ The bot asks the requesting player for fresh confirmation before continuing. If 
 
 ## Verification scope
 
-The offline runtime checks are `npm test`, `npm run test:schematic`, and `npm run test:ownership`. They cover parsing, validation, planning, ownership, and controlled execution with deterministic tests; they do not connect to a live Minecraft world or prove behavior on a particular server. Verify the active server version and content in a controlled world before relying on a build.
+The offline runtime checks are `npm test`, `npm run test:schematic`, and `npm run test:ownership`. See the [schematic test overview](../tests/schematic/README.md) for the suite layout. These checks cover parsing, validation, planning, ownership, and controlled execution with deterministic tests; they do not connect to a live Minecraft world or prove behavior on a particular server. Verify the active server version and content in a controlled world before relying on a build.

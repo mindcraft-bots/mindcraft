@@ -7,7 +7,7 @@ help:
 	  '  make test            Run the existing unit-test suite' \
 	  '  make test-agent      Run the existing agent integration suite' \
 	  '  make test-all        Run the existing aggregate test suite' \
-	  '  make test-schematic  Run the focused schematic foundation test'
+	  '  make test-schematic  Run the complete schematic test suite'
 
 test:
 	npm test
@@ -19,4 +19,4 @@ test-all:
 	npm run test:all
 
 test-schematic:
-	node --test test/schematic/core-formats.test.mjs
+	npm run test:schematic

@@ -1733,10 +1733,7 @@ test('schematic suite inventory and npm runners contain only current destination
         'the migration ledger is absent');
 
     const manifest = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-    const runnerSuites = [
-        'core-formats.test.mjs', 'planner-and-site.test.mjs', 'executor-and-recovery.test.mjs', 'commands.test.mjs',
-    ];
-    const expectedRunner = `node --test ${runnerSuites.map((filename) => `test/schematic/${filename}`).join(' ')}`;
+    const expectedRunner = 'node --test tests/schematic/*.test.mjs';
     assert.equal(manifest.scripts['test:schematic'], expectedRunner);
 
     const supersededSuites = [
@@ -1748,8 +1745,8 @@ test('schematic suite inventory and npm runners contain only current destination
     ];
     for (const [scriptName, script] of Object.entries(manifest.scripts)) {
         for (const suite of supersededSuites) {
-            assert.doesNotMatch(script, new RegExp(`test/schematic/${suite.replaceAll('.', '\\.')}(?=\\s|$)`),
-                `${scriptName} must not reference removed test/schematic/${suite}`);
+            assert.doesNotMatch(script, new RegExp(`tests/schematic/${suite.replaceAll('.', '\\.')}(?=\\s|$)`),
+                `${scriptName} must not reference removed tests/schematic/${suite}`);
         }
     }
 });

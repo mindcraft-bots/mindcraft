@@ -49,7 +49,7 @@ export default defineConfig([
     },
   },
   {
-    files: ["src/**/*.js", "test/**/*.mjs", "tests/unit/**/*.js"],
+    files: ["src/**/*.js", "tests/**/*.mjs", "tests/unit/**/*.js"],
     languageOptions: {
       globals: {
         ...Object.fromEntries(Object.keys(globals.browser).map(name => [name, "off"])),
