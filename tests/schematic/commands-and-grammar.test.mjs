@@ -1887,6 +1887,12 @@ await (async () => {
         });
     });
 
+    test('bare lift is rejected instead of selecting the raise placement policy', () => {
+        const parsed = parse('Andy, build pack1/hall lift');
+        assert.equal(parsed.kind, 'error');
+        assert.notEqual(parsed.params?.mode, 'raise');
+    });
+
     test('conflicting elevation aliases and mixed natural-language phrases fail closed', () => {
         for (const message of [
             'Andy, build pack1/hall elevation=4 lift=5',
