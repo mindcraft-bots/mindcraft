@@ -1706,13 +1706,154 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
     });
 }
 
+// Parser regressions for bounded elevation grammar; kept separate from format fixtures.
+await (async () => {
+    const assert = (await import('node:assert/strict')).default;
+    const test = (await import('node:test')).default;
+    const { parseSchematicRequest } = await import('../../src/agent/commands/schematic-request.js');
+
+    const english = [
+        (n) => `at height ${n}`,
+        (n) => `lift ${n}`,
+        (n) => `elevate ${n}`,
+        (n) => `elevation ${n}`,
+        (n) => `altitude ${n}`,
+        (n) => `${n} blocks high`,
+        (n) => `${n} blocks above ground`,
+        (n) => `in the air ${n}`,
+    ];
+    const ukrainian = [
+        (n) => `на висоті ${n}`,
+        (n) => `підніми на ${n}`,
+        (n) => `підняти на ${n}`,
+        (n) => `висота ${n}`,
+        (n) => `на ${n} блоків вгору`,
+        (n) => `у повітрі на ${n}`,
+    ];
+    const parse = (message) => parseSchematicRequest(message, { botName: 'Andy', knownBotNames: ['Alex'] });
+    const parseDirect = (message) => parseSchematicRequest(message, { botName: 'Andy', knownBotNames: ['Alex'], direct: true });
+
+    test('missing channel intent stays public-safe while direct intent accepts unprefixed natural forms', () => {
+        assert.deepEqual(parse('build pack1/hall'), { kind: 'no-match' });
+        assert.deepEqual(parse('find a spot for pack1/hall'), { kind: 'no-match' });
+
+        assert.deepEqual(parseDirect('build pack1/hall'), {
+            kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall' },
+        });
+        assert.deepEqual(parseDirect('find a spot for pack1/hall'), {
+            kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', name: 'hall' },
+        });
+        assert.deepEqual(parseDirect('where can you build #04 from pack1'), {
+            kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', prefix: '04' },
+        });
+        assert.deepEqual(parseDirect('continue the last schematic'), {
+            kind: 'request', commandName: '!continueSchematic', params: {},
+        });
+    });
+
+    test('direct requests may optionally address this bot without changing the parsed request', () => {
+        assert.deepEqual(parseDirect('Andy, build pack1/hall clearing facing west search=true at 1 64 -2'),
+            parseDirect('build pack1/hall clearing facing west search=true at 1 64 -2'));
+        assert.equal(parseDirect('Alex, build pack1/hall').kind, 'other-bot');
+        assert.deepEqual(parseDirect('Unknown, build pack1/hall'), { kind: 'no-match' });
+    });
+
+    test('direct parsing retains named-command grammar and ignores unrelated conversation', () => {
+        assert.deepEqual(parseDirect('build #02 from pack1 rotated south at x=-4 y=70 z=9'), {
+            kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', prefix: '02', orientation: 'south', x: -4, y: 70, z: 9 },
+        });
+        assert.deepEqual(parseDirect('Could you build pack1/hall?'), { kind: 'no-match' });
+        assert.deepEqual(parseDirect('hello, how are you?'), { kind: 'no-match' });
+        assert.deepEqual(parse('!buildSchematic pack1 hall'), {
+            kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall' },
+        });
+    });
+
+    test('every English and Ukrainian elevation phrase parses for builds and addressed finders', () => {
+        for (const phrase of [...english, ...ukrainian]) {
+            for (const render of [phrase, (number) => phrase(number).toLocaleUpperCase()]) {
+                const text = render(17);
+                assert.deepEqual(parse(`Andy, build pack1/hall ${text}`), {
+                    kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall', elevation: 17 },
+                }, `build: ${text}`);
+                assert.deepEqual(parse(`Andy, find pack1/hall ${text}`), {
+                    kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', name: 'hall', elevation: 17 },
+                }, `finder: ${text}`);
+            }
+        }
+    });
+
+    test('elevation and lift assignments canonicalize equal aliases and enforce inclusive bounds', () => {
+        for (const elevation of [0, 128]) {
+            for (const command of ['build', 'find']) {
+                const parsed = parse(`Andy, ${command} pack1/hall elevation=${elevation} lift=${elevation}`);
+                assert.equal(parsed.kind, 'request');
+                assert.equal(parsed.params.elevation, elevation);
+                assert.equal(Object.hasOwn(parsed.params, 'lift'), false);
+            }
+        }
+        assert.deepEqual(parse('!buildSchematic pack1 hall elevation=7 lift=7'), {
+            kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall', elevation: 7 },
+        });
+    });
+
+    test('conflicting elevation aliases and mixed natural-language phrases fail closed', () => {
+        for (const message of [
+            'Andy, build pack1/hall elevation=4 lift=5',
+            'Andy, find pack1/hall lift=4 elevation=5',
+            'Andy, build pack1/hall lift 4 elevation 5',
+            'Andy, find pack1/hall на висоті 4 lift 5',
+        ]) {
+            assert.equal(parse(message).kind, 'error', message);
+        }
+    });
+
+    test('malformed, missing, fractional, unsafe, and out-of-range elevation numbers are rejected', () => {
+        for (const number of ['-1', '+1', '1.5', '1e2', 'NaN', '9007199254740992', '129']) {
+            for (const command of ['build', 'find']) {
+                const parsed = parse(`Andy, ${command} pack1/hall lift ${number}`);
+                assert.equal(parsed.kind, 'error', `${command} lift ${number}`);
+            }
+        }
+        for (const message of [
+            'Andy, build pack1/hall at height',
+            'Andy, find pack1/hall у повітрі на',
+            'Andy, build pack1/hall на висоті 129',
+            'Andy, find pack1/hall altitude 1.25',
+            'Andy, build pack1/hall на 1.5 блоків вгору',
+        ]) assert.equal(parse(message).kind, 'error', message);
+    });
+
+    test('phrase matching has token boundaries and preserves selectors, coordinates, raise, and unrelated chat', () => {
+        assert.deepEqual(parse('Andy, build pack1/at-height raise at 1 64 -2'), {
+            kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', name: 'at-height', mode: 'raise', x: 1, y: 64, z: -2 },
+        });
+        assert.deepEqual(parse('Andy, build pack1/lift at 1 64 -2 elevation 3 raise'), {
+            kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', name: 'lift', x: 1, y: 64, z: -2, elevation: 3, mode: 'raise' },
+        });
+        for (const text of [
+            'Andy, build pack1/hall lifted 4',
+            'Andy, build pack1/hall altitude4',
+            'Andy, build pack1/hall 5blocks high',
+            'Andy, build pack1/hall in the airborne 4',
+        ]) assert.equal(parse(text).kind, 'error', text);
+        assert.equal(parse('Alex, build pack1/hall lift 4').kind, 'other-bot');
+        assert.deepEqual(parse('Andy, can you lift this box?'), { kind: 'no-match' });
+        assert.deepEqual(parse('Someone, build pack1/hall lift 4'), { kind: 'no-match' });
+    });
+})();
+
 test('schematic suite inventory and npm runners contain only current destinations', async () => {
     const expectedDirectoryEntries = [
-        'README.md', 'commands.test.mjs', 'core-formats.test.mjs', 'executor-and-recovery.test.mjs',
-        'planner-and-site.test.mjs',
+        'README.md', 'catalog-and-registry.test.mjs', 'commands.test.mjs', 'executor-and-recovery.test.mjs',
+        'nbt-and-formats.test.mjs', 'planner-and-site.test.mjs', 'transforms-and-symmetry.test.mjs',
     ];
     const expectedSuites = [
-        'commands.test.mjs', 'core-formats.test.mjs', 'executor-and-recovery.test.mjs', 'planner-and-site.test.mjs',
+        'catalog-and-registry.test.mjs', 'commands.test.mjs', 'executor-and-recovery.test.mjs',
+        'nbt-and-formats.test.mjs', 'planner-and-site.test.mjs', 'transforms-and-symmetry.test.mjs',
     ];
     const directoryEntries = await fs.readdir(new URL('.', import.meta.url));
     assert.deepEqual(directoryEntries.sort(), expectedDirectoryEntries);

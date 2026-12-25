@@ -1,10 +1,12 @@
 # Schematic tests
 
-The four canonical suites cover these areas:
+The six canonical suites cover these areas:
 
 | Suite | Purpose |
 | --- | --- |
-| `core-formats.test.mjs` | Configuration, catalogs, registries, NBT, schematic formats, and transforms. |
+| `nbt-and-formats.test.mjs` | NBT wire and tree handling, schematic formats, and validated readers. |
+| `catalog-and-registry.test.mjs` | Configuration, catalog discovery and selection, and registry adaptation. |
+| `transforms-and-symmetry.test.mjs` | State and coordinate transforms and symmetry diagnostics. |
 | `planner-and-site.test.mjs` | Candidate generation, placement planning, and site evaluation. |
 | `executor-and-recovery.test.mjs` | Execution, operation memory, recovery, and continuation. |
 | `commands.test.mjs` | Command parsing and dispatch, documentation, and suite inventory. |
