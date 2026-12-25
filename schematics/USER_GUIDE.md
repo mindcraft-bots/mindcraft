@@ -70,6 +70,17 @@ Unknown or trailing words are rejected rather than stripped or guessed.
 
 Natural-language verbs are exactly `find`, `check`, `where can you build`, `build`, `build option`, `use spot`, `go with`, and the continuation phrases shown above. `find` accepts a bare selector, `a spot`, `a flat spot`, or a count from 1 through 5 with optional `spots`/`places`; optional `for` may introduce the selector. `find a flat spot` enables horizontal search. `search` and `nearby` also enable bounded horizontal search; neither is a preparation policy. `find ... spots` is a grammar family with a required selector, not a literal ellipsis command. In direct player whispers and web chat, these natural forms may omit `<bot>,`; public chat continues to require an explicit bot address.
 
+Direct player whispers and web chat accept these same natural commands without the bot prefix:
+
+```text
+find pack1/house
+check pack1/house
+where can you build pack1/house
+build option 2
+use spot 2
+go with 2
+```
+
 Natural modifiers accept a bare cardinal direction or `facing <direction>`, `rotated <direction>`, or `to the <direction>`, where direction is `north`, `east`, `south`, or `west`. Coordinates are either `at <x> <y> <z>`, `at x=<x> y=<y> z=<z>`, or an all-three assignment group `x=<x> y=<y> z=<z>`; values must be finite, and axes cannot be mixed or omitted. Orientation and coordinates can each be supplied only once.
 
 Preparation policies and their accepted natural-language synonyms are:

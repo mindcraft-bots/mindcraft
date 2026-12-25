@@ -214,7 +214,7 @@ export function resolveSchematicContinuationPolicy({ explicitPolicy, config = se
  * and ask uses exactly one transient decision before executor-side fresh validation.
  */
 export async function continueRememberedSchematic({ bot, memory, explicitRequest = false, explicitPolicy, config = settings,
-    requestConfirmation, onSelection = () => {}, loadSchematic = loadRememberedSchematic, Vec3Class, placeCell,
+    requestConfirmation, onSelection = () => {}, onExecutionClaim = () => {}, loadSchematic = loadRememberedSchematic, Vec3Class, placeCell,
     validateContinuationSupport, ...executionOptions } = {}) {
     if (explicitRequest !== true) {
         throw continuationError('SCHEMATIC_CONTINUATION_REQUEST_REQUIRED', 'Continuation requires an explicit user-issued request');
@@ -274,6 +274,7 @@ export async function continueRememberedSchematic({ bot, memory, explicitRequest
     if (operationMemoryIdentity) {
         identity = operationMemoryIdentity;
         claimedForExecution = true;
+        onExecutionClaim({ record, identity });
     }
     try {
         const result = await executeSchematicContinuation(bot, analysis.candidate, {
