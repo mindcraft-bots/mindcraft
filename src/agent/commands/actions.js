@@ -24,6 +24,7 @@ import { resolveSchematicCapabilities } from '../library/schematic/site-validati
 import { continueRememberedSchematic } from '../library/schematic/continuation.js';
 import { createSchematicOperationMemory } from '../library/schematic/operation-memory.js';
 import { Vec3 } from 'vec3';
+import pf from 'mineflayer-pathfinder';
 
 // Preserve immediate side effects and promise rejection for synchronous commands.
 const promiseFromSync = fn => new Promise(resolve => resolve(fn()));
@@ -60,6 +61,7 @@ async function forEachItem(agent, items, fn) {
 
 const schematicBuilds = new WeakMap();
 const schematicAir = new Set(['air', 'cave_air', 'void_air']);
+const SCHEMATIC_EDIT_REACH = 4.5;
 const defaultOperationMemory = createSchematicOperationMemory({ rootDir: process.cwd() });
 const schematicIdentityTokens = new WeakMap();
 
@@ -332,8 +334,159 @@ function samePlacementState(left, right) {
         JSON.stringify(Object.entries(properties(left)).sort()) === JSON.stringify(Object.entries(properties(right)).sort()));
 }
 
-async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLifecycle = () => {}, onTemporaryPlaced }) {
+function schematicEyePosition(bot) {
+    const feet = bot?.entity?.position;
+    const eyeHeight = Number.isFinite(bot?.entity?.eyeHeight) && bot.entity.eyeHeight > 0
+        ? bot.entity.eyeHeight
+        : Number.isFinite(bot?.entity?.height) && bot.entity.height > 0 ? Math.max(0, bot.entity.height - 0.18) : 1.27;
+    if (!feet || ![feet.x, feet.y, feet.z].every(Number.isFinite) || eyeHeight === null) {
+        throw new Error('safe schematic access requires a live eye-height pose observation');
+    }
+    return { x: feet.x, y: feet.y + eyeHeight, z: feet.z };
+}
+
+function schematicReachDistance(bot, position) {
+    const eye = schematicEyePosition(bot);
+    return Math.hypot(eye.x - (position.x + 0.5), eye.y - (position.y + 0.5), eye.z - (position.z + 0.5));
+}
+
+function schematicAccessIdentity(bot) {
+    return { world: bot?.world, dimension: bot?.game?.dimension, client: bot?._client, entity: bot?.entity,
+        version: bot?.version, registry: bot?.registry };
+}
+
+function assertSchematicAccessCurrent(bot, identity, validateLifecycle) {
+    validateLifecycle?.();
+    if (bot?.interrupt_code || bot?.world !== identity.world || bot?.game?.dimension !== identity.dimension ||
+        bot?._client !== identity.client || bot?.entity !== identity.entity || bot?.version !== identity.version ||
+        bot?.registry !== identity.registry) {
+        throw new Error('schematic access cancelled because the bot lifecycle or world changed');
+    }
+}
+
+function reviewedAccessNodeAllowed(node, reviewedSpatialPolicy) {
+    const bounds = reviewedSpatialPolicy?.bounds;
+    if (!bounds?.min || !bounds?.maxExclusive || !Array.isArray(reviewedSpatialPolicy.footprint)) return false;
+    const withinBounds = (x, y, z) => x >= bounds.min.x && x < bounds.maxExclusive.x &&
+        y >= bounds.min.y && y < bounds.maxExclusive.y && z >= bounds.min.z && z < bounds.maxExclusive.z;
+    if (!withinBounds(node.x, node.y, node.z) || !withinBounds(node.x, node.y + 1, node.z)) return false;
+    const occupied = new Set(reviewedSpatialPolicy.footprint.filter((cell) => cell && !schematicAir.has(cell.name))
+        .map((cell) => `${cell.position.x},${cell.position.y},${cell.position.z}`));
+    return !occupied.has(`${node.x},${node.y},${node.z}`) && !occupied.has(`${node.x},${node.y + 1},${node.z}`);
+}
+
+function safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy) {
+    const choices = [
+        { x: position.x - 1, y: position.y, z: position.z }, { x: position.x + 1, y: position.y, z: position.z },
+        { x: position.x, y: position.y, z: position.z - 1 }, { x: position.x, y: position.y, z: position.z + 1 },
+        { x: position.x, y: position.y + 1, z: position.z }, { x: position.x, y: position.y - 1, z: position.z },
+    ];
+    return choices.filter((feet) => {
+        const head = { x: feet.x, y: feet.y + 1, z: feet.z };
+        if (feet.x === position.x && feet.y === position.y && feet.z === position.z) return false;
+        if (reviewedSpatialPolicy && !reviewedAccessNodeAllowed(feet, reviewedSpatialPolicy)) return false;
+        const feetBlock = bot.blockAt(new Vec3Class(feet.x, feet.y, feet.z));
+        const headBlock = bot.blockAt(new Vec3Class(head.x, head.y, head.z));
+        return feetBlock && headBlock && schematicAir.has(feetBlock.name) && schematicAir.has(headBlock.name);
+    }).sort((left, right) => {
+        const p = bot.entity.position;
+        return Math.hypot(left.x + 0.5 - p.x, left.y - p.y, left.z + 0.5 - p.z) -
+            Math.hypot(right.x + 0.5 - p.x, right.y - p.y, right.z + 0.5 - p.z) ||
+            left.y - right.y || left.x - right.x || left.z - right.z;
+    });
+}
+
+/** One bounded, fail-closed adapter shared by production builds and eligible continuations. */
+export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAttempts = 1 } = {}) {
+    if (!bot || !Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 3) {
+        throw new TypeError('schematic access requires a bot and a small positive attempt bound');
+    }
+    return async ({ position, reviewedSpatialPolicy, validateLifecycle = () => {}, timeoutMs = 30_000 } = {}) => {
+        if (!position || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) {
+            throw new Error('schematic access requires an exact integer target position');
+        }
+        const identity = schematicAccessIdentity(bot);
+        assertSchematicAccessCurrent(bot, identity, validateLifecycle);
+        if (schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH) return true;
+        const canFly = resolveSchematicCapabilities(bot).canPlaceMidAir;
+        if (canFly && typeof bot.creative?.flyTo === 'function') {
+            const standoffs = safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy);
+            if (!standoffs.length) throw new Error('no collision-safe creative flight standoff is available');
+            let moved = false;
+            for (const spot of standoffs.slice(0, maxAttempts)) {
+                assertSchematicAccessCurrent(bot, identity, validateLifecycle);
+                let timer;
+                try {
+                    await Promise.race([bot.creative.flyTo(new Vec3Class(spot.x + 0.5, spot.y, spot.z + 0.5)),
+                        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('creative flight access timed out')), timeoutMs); })]);
+                } finally { clearTimeout(timer); }
+                assertSchematicAccessCurrent(bot, identity, validateLifecycle);
+                const feet = bot.entity.position;
+                const body = bot.blockAt(new Vec3Class(Math.floor(feet.x), Math.floor(feet.y), Math.floor(feet.z)));
+                const head = bot.blockAt(new Vec3Class(Math.floor(feet.x), Math.floor(feet.y + 1), Math.floor(feet.z)));
+                if (body && head && schematicAir.has(body.name) && schematicAir.has(head.name) &&
+                    schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH) { moved = true; break; }
+            }
+            if (moved) return true;
+            throw new Error(`creative flight did not establish safe reach to ${position.x},${position.y},${position.z}`);
+        }
+
+        const pathfinder = bot.pathfinder;
+        if (typeof pathfinder?.setMovements !== 'function' || typeof pathfinder?.goto !== 'function' ||
+            typeof pf.Movements !== 'function' || typeof pf.goals?.GoalNear !== 'function') {
+            throw new Error(`safe schematic movement APIs are unavailable for out-of-reach target ${position.x},${position.y},${position.z}`);
+        }
+        const priorMovements = pathfinder.movements;
+        const priorGoal = pathfinder.goal;
+        if (!reviewedSpatialPolicy?.bounds?.min || !reviewedSpatialPolicy?.bounds?.maxExclusive ||
+            !Array.isArray(reviewedSpatialPolicy.footprint)) {
+            throw new Error('safe schematic pathfinding requires a reviewed access envelope and schematic footprint');
+        }
+        const movements = new pf.Movements(bot);
+        movements.canDig = false;
+        movements.allow1by1towers = false;
+        movements.scafoldingBlocks = [];
+        movements.allowParkour = false;
+        movements.canOpenDoors = false;
+        movements.maxDropDown = 1;
+        const getNeighbors = movements.getNeighbors.bind(movements);
+        movements.getNeighbors = (node) => getNeighbors(node).filter((move) => reviewedAccessNodeAllowed(move, reviewedSpatialPolicy));
+        assertSchematicAccessCurrent(bot, identity, validateLifecycle);
+        try {
+            pathfinder.setMovements(movements);
+            let timer;
+            try {
+                await Promise.race([pathfinder.goto(new pf.goals.GoalNear(position.x, position.y, position.z, 2)),
+                    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('safe pathfinding access timed out')), timeoutMs); })]);
+            } finally { clearTimeout(timer); }
+            assertSchematicAccessCurrent(bot, identity, validateLifecycle);
+            const feet = bot.entity.position;
+            const floor = bot.blockAt(new Vec3Class(Math.floor(feet.x), Math.floor(feet.y) - 1, Math.floor(feet.z)));
+            if (!floor || floor.boundingBox !== 'block' || schematicAir.has(floor.name) || floor.name === 'water' || floor.name === 'lava') {
+                throw new Error('safe pathfinding arrived without confirmed solid footing');
+            }
+            if (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
+                throw new Error(`safe pathfinding did not establish reach to ${position.x},${position.y},${position.z}`);
+            }
+            return true;
+        } finally {
+            try { pathfinder.setGoal(null); } finally {
+                if (priorMovements !== undefined) pathfinder.setMovements(priorMovements);
+                if (priorGoal) pathfinder.setGoal(priorGoal, true);
+            }
+        }
+    };
+}
+
+async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLifecycle = () => {}, onTemporaryPlaced, ensureAccess }) {
     if (bot.interrupt_code) throw new Error('schematic placement interrupted before cell edit');
+    if (!bot.modes?.isOn?.('cheat')) {
+        await ensureAccess?.({ bot, cell, position, validateLifecycle });
+        validateLifecycle();
+        if (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
+            throw new Error(`schematic placement target is outside the 4.5-block eye reach at ${position.x},${position.y},${position.z}`);
+        }
+    }
     const targetPosition = new Vec3Class(position.x, position.y, position.z);
     const target = bot.blockAt(targetPosition);
     if (!target || !schematicAir.has(target.name)) {
@@ -390,14 +543,22 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         throw new Error(`refusing to place against changed support at ${position.x},${position.y},${position.z}`);
     }
     validateLifecycle();
+    if (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
+        throw new Error(`schematic placement target moved outside the 4.5-block eye reach at ${position.x},${position.y},${position.z}`);
+    }
     await bot.placeBlock(currentSupport, reference.face);
     if (onTemporaryPlaced) onTemporaryPlaced({ position, expectedState: `minecraft:${cell.name}` });
 }
 
 async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec3Class,
-    validateLifecycle = () => {} }) {
+    validateLifecycle = () => {}, ensureAccess, reviewedSpatialPolicy }) {
     validateLifecycle();
     Vec3Class ??= Vec3;
+    await ensureAccess?.({ bot, position, validateLifecycle, purpose: 'temporary-removal', reviewedSpatialPolicy });
+    validateLifecycle();
+    if (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
+        throw new Error(`temporary removal target is outside the 4.5-block eye reach at ${position.x},${position.y},${position.z}`);
+    }
     const expectedName = typeof expectedState === 'string' ? expectedState.replace(/^minecraft:/, '') : null;
     const targetPosition = new Vec3Class(position.x, position.y, position.z);
     const target = bot.blockAt(targetPosition);
@@ -417,6 +578,9 @@ async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec
         throw new Error(`temporary block changed before removal at ${position.x},${position.y},${position.z}`);
     }
     validateLifecycle();
+    if (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
+        throw new Error(`temporary removal target moved outside the 4.5-block eye reach at ${position.x},${position.y},${position.z}`);
+    }
     await bot.dig(current, true);
 }
 
@@ -576,6 +740,13 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         build = { ...build, requestSource: agent._schematicCommandSource };
         schematicBuilds.set(agent, build);
         const bot = agent.bot;
+        const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });
+        const ensureAccess = (access) => reachAccess({ ...access, validateLifecycle: () => {
+            access.validateLifecycle?.();
+            if (schematicBuilds.get(agent) !== build || agent.bot !== bot || bot.interrupt_code) {
+                throw new Error('schematic build lifecycle changed during physical access');
+            }
+        } });
         if (typeof bot.on === 'function' && typeof bot.removeListener === 'function') {
             const onBlockUpdate = (oldBlock, newBlock) => {
                 const position = newBlock?.position ?? oldBlock?.position;
@@ -603,12 +774,13 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                 contentFingerprint: build.sourceFingerprint },
             sourceIdentity: { path: build.entry.path, format: build.entry.format, version: build.entry.version, fingerprint: build.sourceFingerprint },
             Vec3Class: Vec3,
-            placeCell: (options) => placeSchematicCell({ ...options, onTemporaryPlaced: options.temporary
+            placeCell: (options) => placeSchematicCell({ ...options, ensureAccess, onTemporaryPlaced: options.temporary
                 ? ({ position, expectedState }) => temporaryOwnership.set(`${position.x},${position.y},${position.z}`, expectedState)
                 : undefined,
             }),
             settle: settleSchematicCell,
-            removeTemporaryBlock: removeTemporarySchematicBlock,
+            removeTemporaryBlock: (options) => removeTemporarySchematicBlock({ ...options, ensureAccess }),
+            ensureAccess,
             verifyTemporaryOwnership: ({ entry, recovery = false }) => recovery !== true &&
                 temporaryOwnership.get(`${entry.position.x},${entry.position.y},${entry.position.z}`) === entry.expectedState,
             requestClearConsent: ({ identity }) => agent.requestSchematicClearConsent?.({
@@ -619,11 +791,18 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                     agent.bot?.version === identity.version && agent.bot?.registry === identity.registry,
             }) ?? false,
             isClearSiteCurrent: () => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true,
-            digObstruction: async ({ bot, block }) => {
+            digObstruction: async ({ bot, block, position, validateLifecycle, reviewedSpatialPolicy }) => {
                 if (bot.interrupt_code || !block?.diggable || typeof bot.dig !== 'function') {
                     throw new Error('validated schematic obstruction is no longer safely diggable');
                 }
-                await bot.dig(block, true);
+                await ensureAccess({ bot, position, validateLifecycle, purpose: 'reviewed-obstruction-dig', reviewedSpatialPolicy });
+                validateLifecycle?.();
+                const current = bot.blockAt(new Vec3(position.x, position.y, position.z));
+                if (!samePlacementState(block, current) || current?.diggable !== true ||
+                    schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
+                    throw new Error(`reviewed obstruction changed or moved outside reach before digging at ${position.x},${position.y},${position.z}`);
+                }
+                await bot.dig(current, true);
             },
             cleanup: ({ bot }) => {
                 bot.stopDigging?.();
@@ -697,6 +876,8 @@ async function continueSchematic(agent) {
             throw new Error('Schematic continuation requires an explicit player-issued request.');
         }
         const memory = operationMemory(agent);
+        const bot = agent.bot;
+        const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });
         let selectedRecord = null;
         let contextValidated = false;
         const currentContext = () => continuationContextMatches(agent, source, selectedRecord);
@@ -722,8 +903,18 @@ async function continueSchematic(agent) {
                 return currentContext() && reloaded.sourceIdentity.fingerprint === record.contentFingerprint;
             },
             Vec3Class: Vec3,
-            placeCell: placeSchematicCell,
-            removeTemporaryBlock: removeTemporarySchematicBlock,
+            placeCell: (options) => placeSchematicCell({ ...options, ensureAccess: (access) => reachAccess({ ...access,
+                validateLifecycle: () => { access.validateLifecycle?.(); if (!currentContext() || agent.bot !== bot) {
+                    throw new Error('schematic continuation lifecycle changed during physical access');
+                } } }) }),
+            removeTemporaryBlock: (options) => removeTemporarySchematicBlock({ ...options, ensureAccess: (access) =>
+                reachAccess({ ...access, validateLifecycle: () => { access.validateLifecycle?.();
+                    if (!currentContext() || agent.bot !== bot) throw new Error('schematic continuation lifecycle changed during cleanup access');
+                } }) }),
+            ensureAccess: (access) => reachAccess({ ...access, validateLifecycle: () => {
+                access.validateLifecycle?.();
+                if (!currentContext() || agent.bot !== bot) throw new Error('schematic continuation lifecycle changed during physical access');
+            } }),
             // Restarted journals have no process-local placement proof; preserve them for manual review.
             verifyTemporaryOwnership: () => false,
             validateContinuationSupport,

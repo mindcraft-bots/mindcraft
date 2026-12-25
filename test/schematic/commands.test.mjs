@@ -8,10 +8,12 @@ import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import test from 'node:test';
 import minecraftData from 'minecraft-data';
+import pathfinderPlugin from 'mineflayer-pathfinder';
 import { Agent } from '../../src/agent/agent.js';
 import { buildCommand, executeCommand, getCommand, getCommandSpec } from '../../src/agent/commands/index.js';
 import { parseCommandBlock } from '../../src/agent/commands/index.js';
-import { assertExactSchematicInterpretation, discoverCommandSchematics, readSchematicFile } from '../../src/agent/commands/actions.js';
+import { assertExactSchematicInterpretation, createSchematicReachAccessAdapter, discoverCommandSchematics,
+    readSchematicFile } from '../../src/agent/commands/actions.js';
 import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 import { resolveSchematicPlacementOptions } from '../../src/agent/library/schematic/placement-options.js';
@@ -37,7 +39,7 @@ function minimalSponge(state = 'stone') {
 async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 128,
     botPosition = { x: 0.5, y: 64, z: 0.5 }, entityHeight = 1.8,
     defaultBlock = 'air', schematicState = 'stone', onEquip = () => {}, inventoryItems = [],
-    allowTemporaryRemoval = false } = {}) {
+    allowTemporaryRemoval = false, onFly = null } = {}) {
     const previousDirectory = process.env.SCHEMATICS_DIR;
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-production-search-'));
     process.env.SCHEMATICS_DIR = root;
@@ -50,7 +52,7 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     await fs.mkdir(asset, { recursive: true });
     await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge(schematicState));
 
-    const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt'];
+    const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava'];
     const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
         name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
         diggable: name !== 'air' && name !== 'water',
@@ -85,15 +87,19 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
         lookAt: () => Promise.resolve(), stopDigging() {}, chat() {},
         placeBlock(support, face) {
             placements++;
+            events.push('place');
             world.set(`${support.position.x + face.x},${support.position.y + face.y},${support.position.z + face.z}`, 'stone');
         },
         dig(block) {
             digs++;
+            events.push('dig');
             if (!allowTemporaryRemoval || !block?.position) throw new Error('delicate and planning must never dig');
             world.set(`${block.position.x},${block.position.y},${block.position.z}`, 'air');
         },
     });
+    const events = [];
     bot.pathfinder = { setGoal() {} };
+    if (onFly) bot.creative = { flyTo: async (position) => { events.push('fly'); await onFly({ bot, position, world }); } };
     const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
     const agent = { name: 'Andy', bot, _schematicCommandSource: 'Builder', schematicOperationMemory: memory,
         requestSchematicContinuationConsent: () => true,
@@ -105,8 +111,145 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
         } } };
     return { agent, bot, world, root, memory, counts: () => ({ placements, digs }),
         observations: () => ({ blockReads, inventoryReads }),
+        events,
         setClearConsent(callback) { agent.requestSchematicClearConsent = callback; } };
 }
+
+test('reach adapter admits 4.5 eye-to-center reach, moves beyond it, and fails closed on missing APIs or cancellation', async (t) => {
+    const f = await productionBuildFixture(t, new Map(), { onFly: ({ bot, position }) => {
+        bot.entity.position = { x: position.x, y: position.y, z: position.z };
+    } });
+    f.bot.entity.eyeHeight = 2;
+    f.bot.entity.isFlying = true;
+    const access = createSchematicReachAccessAdapter({ bot: f.bot });
+    assert.equal(await access({ position: { x: 0, y: 61, z: 0 } }), true,
+        'exactly 4.5 blocks from the live eye to target center does not move');
+    assert.equal(f.events.includes('fly'), false);
+    assert.equal(await access({ position: { x: 0, y: 60, z: 0 } }), true,
+        'a farther target requires movement and a fresh reach measurement');
+    assert.equal(f.events.filter((event) => event === 'fly').length, 1);
+    assert.equal(await access({ position: { x: 0, y: 80, z: 0 } }), true,
+        'a later distant action gets its own movement budget');
+    assert.equal(await access({ position: { x: 0, y: 60, z: 0 } }), true,
+        'a previously reached target can require access again');
+    assert.equal(f.events.filter((event) => event === 'fly').length, 3);
+
+    const unavailable = await productionBuildFixture(t);
+    await assert.rejects(createSchematicReachAccessAdapter({ bot: unavailable.bot })({
+        position: { x: 0, y: 100, z: 0 },
+    }), /safe schematic movement APIs are unavailable/);
+
+    const cancelled = await productionBuildFixture(t, new Map(), { onFly: ({ bot, position }) => {
+        bot.entity.position = { x: position.x, y: position.y, z: position.z };
+        bot.interrupt_code = true;
+    } });
+    cancelled.bot.entity.isFlying = true;
+    await assert.rejects(createSchematicReachAccessAdapter({ bot: cancelled.bot })({
+        position: { x: 0, y: 100, z: 0 },
+    }), /lifecycle or world changed/);
+});
+
+test('creative access bounds standoff attempts per action and stops retrying after cancellation', async (t) => {
+    const stuck = await productionBuildFixture(t, new Map(), { onFly: () => {} });
+    stuck.bot.entity.isFlying = true;
+    const access = createSchematicReachAccessAdapter({ bot: stuck.bot, maxAttempts: 2 });
+    const target = { position: { x: 0, y: 100, z: 0 } };
+    await assert.rejects(access(target), /creative flight did not establish safe reach/);
+    assert.equal(stuck.events.filter((event) => event === 'fly').length, 2);
+    await assert.rejects(access(target), /creative flight did not establish safe reach/);
+    assert.equal(stuck.events.filter((event) => event === 'fly').length, 4);
+
+    const cancelled = await productionBuildFixture(t, new Map(), { onFly: ({ bot }) => { bot.interrupt_code = true; } });
+    cancelled.bot.entity.isFlying = true;
+    await assert.rejects(createSchematicReachAccessAdapter({ bot: cancelled.bot, maxAttempts: 3 })(target),
+        /lifecycle or world changed/);
+    assert.equal(cancelled.events.filter((event) => event === 'fly').length, 1);
+});
+
+test('fresh production builds use the reach adapter before distant edits and never auto-enable cheat', async (t) => {
+    const f = await productionBuildFixture(t, new Map(), { botPosition: { x: 0.5, y: 64, z: 0.5 },
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; } });
+    f.bot.game.gameMode = 'creative';
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 80, z: 0,
+    }));
+    assert.match(result, /completed/);
+    assert.ok(f.events.indexOf('fly') >= 0 && f.events.indexOf('fly') < f.events.indexOf('place'),
+        'movement must establish reach before the production placement adapter edits');
+    assert.equal(f.bot.modes?.isOn?.('cheat') ?? false, false, 'physical access never mutates the cheat mode');
+});
+
+test('reviewed obstruction digging obtains fresh reach before digging and placement', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,80,0', 'poppy']]), {
+        allowTemporaryRemoval: true,
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
+    });
+    f.bot.game.gameMode = 'creative';
+    f.agent.requestSchematicClearConsent = () => true;
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', mode: 'clearing', x: 0, y: 80, z: 0,
+    }));
+    assert.match(result, /completed/);
+    assert.ok(f.events.indexOf('fly') < f.events.indexOf('dig'), 'out-of-reach obstruction must not be dug before movement');
+    assert.ok(f.events.indexOf('dig') < f.events.indexOf('place'), 'reviewed obstruction removal precedes final placement');
+});
+
+test('survival obstruction access uses the reviewed envelope before digging and rejects changed targets', async (t) => {
+    const originalGetNeighbors = pathfinderPlugin.Movements.prototype.getNeighbors;
+    pathfinderPlugin.Movements.prototype.getNeighbors = () => [
+        { x: 1, y: 80, z: 0 }, { x: 0, y: 80, z: 0 },
+        { x: 2, y: 80, z: 0 }, { x: 1, y: 81, z: 0 },
+    ];
+    t.after(() => { pathfinderPlugin.Movements.prototype.getNeighbors = originalGetNeighbors; });
+
+    for (const changed of [false, true]) {
+        const registry = minecraftData('1.21.6');
+        const world = new Map([['0,80,0', 'poppy'], ['0,79,0', 'stone'], ['1,79,0', 'stone']]);
+        const f = await productionBuildFixture(t, world, { allowTemporaryRemoval: true,
+            inventoryItems: [{ name: 'stone', count: 1, type: registry.itemsByName.stone.id }] });
+        f.bot.registry = { ...registry, dimensionsByName: f.bot.registry.dimensionsByName,
+            version: { ...registry.version, dataVersion: 1234 },
+        };
+        const blockAt = f.bot.blockAt.bind(f.bot);
+        f.bot.blockAt = (position) => {
+            const block = blockAt(position);
+            return { ...block, stateId: registry.blocksByName[block.name].defaultState };
+        };
+        f.setClearConsent(() => true);
+        const priorMovements = { marker: 'previous movements' };
+        let activeMovements = priorMovements;
+        let moves = 0;
+        f.bot.pathfinder = {
+            movements: priorMovements, goal: null,
+            setMovements(value) { activeMovements = value; this.movements = value; },
+            setGoal(value) { this.goal = value; },
+            goto() {
+                moves++;
+                f.events.push('walk');
+                assert.equal(activeMovements.canDig, false);
+                assert.equal(activeMovements.allow1by1towers, false);
+                assert.deepEqual(activeMovements.scafoldingBlocks, []);
+                assert.deepEqual(activeMovements.getNeighbors({ x: 1, y: 80, z: 1 }), [{ x: 1, y: 80, z: 0 }],
+                    'only feet and head within the envelope and outside the occupied footprint are traversable');
+                f.bot.entity.position = { x: 1.5, y: 80, z: 0.5 };
+                if (changed) world.set('0,80,0', 'chest');
+            },
+        };
+        const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+            pack: 'pack', name: 'house', mode: 'clearing', x: 0, y: 80, z: 0,
+        }));
+        assert.equal(moves, 1, result);
+        assert.strictEqual(activeMovements, priorMovements);
+        if (changed) {
+            assert.match(result, /reviewed obstruction changed/);
+            assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+        } else {
+            assert.match(result, /completed/);
+            assert.deepEqual(f.events, ['walk', 'dig', 'place']);
+            assert.deepEqual(f.counts(), { placements: 1, digs: 1 });
+        }
+    }
+});
 
 function activeRegistrySponge(registry, state) {
     return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(registry.version.dataVersion)),

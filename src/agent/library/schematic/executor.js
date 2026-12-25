@@ -79,6 +79,18 @@ function temporaryPriorIsAir(state) {
     return schematicAirNames.has(persistedStateName(state));
 }
 
+function reviewedSpatialPolicyFor(plan) {
+    if (!plan?.origin || !plan?.size || !Array.isArray(plan.cells)) return undefined;
+    const { origin, size, cells } = plan;
+    const min = { x: origin.x - 1, y: origin.y - 1, z: origin.z - 1 };
+    const maxExclusive = { x: origin.x + size.x + 1, y: origin.y + size.y + 1, z: origin.z + size.z + 1 };
+    if (![...Object.values(min), ...Object.values(maxExclusive)].every(Number.isSafeInteger)) {
+        throw executionError('SCHEMATIC_ACCESS_FAILED', 'Reviewed schematic access envelope exceeds safe world coordinates');
+    }
+    return Object.freeze({ origin, bounds: Object.freeze({ min: Object.freeze(min), maxExclusive: Object.freeze(maxExclusive) }),
+        footprint: cells });
+}
+
 function freezeTemporaryRecord(record, entries, phase = 'cleanup') {
     return Object.freeze({ ...record, phase, temporaryBlocks: Object.freeze(entries.map((entry) => Object.freeze({
         position: Object.freeze({ ...entry.position }), priorState: entry.priorState,
@@ -195,7 +207,8 @@ export async function reconcileSchematicTemporaryBlocks({ bot, memory, memoryIde
         }
         assertCurrent();
         await removeTemporaryBlock(Object.freeze({ bot, position: Object.freeze({ ...entry.position }),
-            expectedState: entry.expectedState, sourceIdentity: record, validateLifecycle: assertCurrent, recovery: true }));
+            expectedState: entry.expectedState, sourceIdentity: record, validateLifecycle: assertCurrent, recovery: true,
+            reviewedSpatialPolicy: reviewedSpatialPolicyFor(finalPlan) }));
         assertCurrent();
         await settle({ bot, position: entry.position, temporary: true, recovery: true, phase: 'remove' });
         assertCurrent();
@@ -436,7 +449,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     };
                     checkCleanupIdentity();
                     await removeTemporaryBlock(Object.freeze({ bot, position: entry.position,
-                        expectedState: entry.expectedState, sourceIdentity, validateLifecycle: checkCleanupIdentity }));
+                        expectedState: entry.expectedState, sourceIdentity, validateLifecycle: checkCleanupIdentity,
+                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan) }));
                     checkCleanupIdentity();
                     await settle({ bot, position: entry.position, temporary: true, phase: 'remove' });
                     checkCleanupIdentity();
@@ -729,7 +743,9 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     !isClearableSiteObstruction(immediate.snapshot) || !sameSnapshot(immediate.snapshot, expected)) {
                     throw executionError('SCHEMATIC_SITE_CHANGED', 'Reviewed vegetation changed immediately before clearing');
                 }
-                await digObstruction(Object.freeze({ bot, cell, position: cell.position, block: immediate.block, sourceIdentity }));
+                await digObstruction(Object.freeze({ bot, cell, position: cell.position, block: immediate.block, sourceIdentity,
+                    candidate, policy: mode, validateLifecycle: check,
+                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan) }));
                 check();
                 expected = readExact(bot, Vec3Class, cell.position);
                 if (!schematicAirNames.has(expected.name)) {
@@ -755,6 +771,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 try {
                     access = await Promise.race([ensureAccess(Object.freeze({ bot, cell, position: cell.position,
                         Vec3Class, timeoutMs,
+                        purpose: 'schematic-placement', policy: mode, candidate,
+                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan),
                         temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
                         placeTemporaryBlock: placeAccessTemporaryBlock, validateLifecycle: check })),
                     new Promise((_, reject) => { timer = setTimeout(() => reject(executionError('SCHEMATIC_ACCESS_FAILED',

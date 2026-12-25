@@ -10,7 +10,9 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import test from 'node:test';
 import process from 'node:process';
 import minecraftData from 'minecraft-data';
+import pathfinderPlugin from 'mineflayer-pathfinder';
 import { buildCommand, executeCommand, getCommand } from '../../src/agent/commands/index.js';
+import { createSchematicReachAccessAdapter } from '../../src/agent/commands/actions.js';
 import { validateSpongeStructure } from '../../src/agent/library/schematic/formats.js';
 import { createActiveRegistryAdapter } from '../../src/agent/library/schematic/registry.js';
 import { parseBoundedNbt } from '../../src/agent/library/schematic/nbt.js';
@@ -493,14 +495,17 @@ test('analyzes the full grid in deterministic order and executes only missing ce
     const originalBlockAt = f.bot.blockAt;
     f.bot.blockAt = (position) => { inspected.push(key(position)); return originalBlockAt(position); };
     const placed = [];
+    const accessed = [];
     let asks = 0;
     const result = await continueRememberedSchematic({ bot: f.bot, memory, explicitRequest: true,
         explicitPolicy: 'ask', loadSchematic: f.loadSchematic, Vec3Class: Vec3,
         requestConfirmation: ({ firstMissingIndex }) => { asks++; assert.equal(firstMissingIndex, 2); return true; },
         validateContinuationSupport: () => true,
         placeCell: ({ cell }) => { placed.push(cell.index); f.world.set(key(cell.position), block(cell.name)); },
+        ensureAccess: ({ cell, purpose }) => { assert.equal(purpose, 'schematic-placement'); accessed.push(cell.index); return true; },
         settle: async () => {}, cleanup: async () => {}, now: () => 0, yieldControl: async () => {} });
     assert.equal(asks, 1);
+    assert.deepEqual(accessed, [2], 'eligible continuation passes every missing cell through the bounded access hook');
     assert.deepEqual(inspected.slice(0, 4), initial.cells.map(({ position }) => key(position)));
     assert.deepEqual(placed, [2]);
     assert.equal(result.status, 'completed');
@@ -1540,12 +1545,13 @@ async function temporaryRoot(t) {
 }
 
 function executionFixture({ names = ['stone'] } = {}) {
-    const allNames = [...new Set(['air', 'stone', 'dirt', 'poppy', 'chest', ...names])];
+    const allNames = [...new Set(['air', 'stone', 'dirt', 'poppy', 'chest', 'fire', 'lava', ...names])];
     const definitions = Object.fromEntries(allNames.map((name, stateId) => [name, {
-        name, stateId, defaultState: stateId, diggable: true, boundingBox: name === 'air' ? 'empty' : 'block',
+        name, id: stateId, stateId, defaultState: stateId, diggable: true, boundingBox: name === 'air' ? 'empty' : 'block',
     }]));
     const registry = { blocksByName: definitions,
-        blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])) };
+        blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
+        blocksArray: Object.values(definitions) };
     const block = (name) => ({ ...definitions[name], properties: {}, getProperties: () => ({}),
         entity: null, blockEntity: null, nbt: null });
     const world = new Map();
@@ -1807,6 +1813,78 @@ test('cancel and interrupt still run bounded cleanup without deleting an ambiguo
         assert.deepEqual(removals, [65, 64]);
         assert.deepEqual((await memory.read()).record.temporaryBlocks.map(({ status }) => status), ['removed', 'removed']);
     });
+});
+
+test('reach pathfinding is no-dig/no-auto-place, uses confirmed footing, and restores the previous goal and movements', async () => {
+    const originalGetNeighbors = pathfinderPlugin.Movements.prototype.getNeighbors;
+    pathfinderPlugin.Movements.prototype.getNeighbors = () => [
+        { x: 0, y: 68, z: 0 }, { x: 1, y: 68, z: 0 }, { x: 3, y: 68, z: 0 },
+    ];
+    test.after(() => { pathfinderPlugin.Movements.prototype.getNeighbors = originalGetNeighbors; });
+    const reviewedSpatialPolicy = { bounds: { min: { x: -2, y: 63, z: -2 }, maxExclusive: { x: 3, y: 90, z: 3 } },
+        footprint: [
+            { name: 'stone', position: { x: 1, y: 68, z: 0 } },
+            { name: 'stone', position: { x: 0, y: 70, z: 0 } },
+            { name: 'stone', position: { x: 0, y: 80, z: 0 } },
+        ] };
+    const f = executionFixture();
+    f.bot.registry = minecraftData('1.21.6');
+    f.bot.entity = { position: { x: 0.5, y: 64, z: 0.5 }, eyeHeight: 1.62 };
+    f.world.set('0,67,0', f.block('stone'));
+    f.world.set('0,77,0', f.block('stone'));
+    const priorMovements = { marker: 'existing-movements' };
+    const priorGoal = { marker: 'existing-goal' };
+    const goals = [];
+    let moves = 0;
+    let activeMovements = priorMovements;
+    f.bot.pathfinder = {
+        movements: priorMovements, goal: priorGoal,
+        setMovements(value) { activeMovements = value; this.movements = value; },
+        setGoal(value) { goals.push(value); this.goal = value; },
+        goto(goal) {
+            assert.ok(goal);
+            assert.equal(activeMovements.canDig, false);
+            assert.equal(activeMovements.allow1by1towers, false);
+            assert.deepEqual(activeMovements.scafoldingBlocks, [], 'navigation cannot auto-place support blocks');
+            assert.deepEqual(activeMovements.getNeighbors({ x: 0, y: 68, z: 1 }), [{ x: 0, y: 68, z: 0 }],
+                'navigation excludes occupied schematic cells and cells outside the reviewed access envelope');
+            f.bot.entity.position = { x: 0.5, y: ++moves === 1 ? 68 : 78, z: 0.5 };
+        },
+    };
+    const access = createSchematicReachAccessAdapter({ bot: f.bot, Vec3Class: Vec3 });
+    assert.equal(await access({ position: { x: 0, y: 70, z: 0 }, reviewedSpatialPolicy }), true);
+    assert.strictEqual(activeMovements, priorMovements);
+    assert.strictEqual(f.bot.pathfinder.goal, priorGoal);
+    assert.equal(goals[0], null);
+    assert.strictEqual(goals[1], priorGoal);
+    assert.equal(await access({ position: { x: 0, y: 80, z: 0 }, reviewedSpatialPolicy }), true);
+    assert.equal(moves, 2, 'a later distant action gets a separate pathfinding attempt');
+    assert.strictEqual(activeMovements, priorMovements);
+    assert.deepEqual(goals, [null, priorGoal, null, priorGoal]);
+
+    const unsafe = executionFixture();
+    unsafe.bot.registry = minecraftData('1.21.6');
+    unsafe.bot.entity = { position: { x: 0.5, y: 64, z: 0.5 }, eyeHeight: 1.62 };
+    unsafe.world.set('0,67,0', unsafe.block('lava'));
+    unsafe.bot.pathfinder = {
+        movements: priorMovements, setMovements(value) { activeMovements = value; }, setGoal() {},
+        goto() { unsafe.bot.entity.position = { x: 0.5, y: 68, z: 0.5 }; },
+    };
+    await assert.rejects(createSchematicReachAccessAdapter({ bot: unsafe.bot, Vec3Class: Vec3 })({
+        position: { x: 0, y: 70, z: 0 }, reviewedSpatialPolicy,
+    }), /without confirmed solid footing/);
+});
+
+test('executor checks cancellation immediately after access and never edits the target', async () => {
+    const f = executionFixture();
+    let placements = 0;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+        placementOptions: { mode: 'delicate' },
+        ensureAccess: () => { cancelSchematicExecution(f.bot, 'reach-test-cancel'); return true; },
+        placeCell: () => { placements++; },
+    }), { code: 'SCHEMATIC_CLEAR_CANCELLED' });
+    assert.equal(placements, 0);
 });
 
 test('access hooks are bounded and route temporary scaffolding through the shared journal and cleanup', async (t) => {
