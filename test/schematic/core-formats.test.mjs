@@ -142,6 +142,44 @@ await (async () => {
         (n) => `у повітрі на ${n}`,
     ];
     const parse = (message) => parseSchematicRequest(message, { botName: 'Andy', knownBotNames: ['Alex'] });
+    const parseDirect = (message) => parseSchematicRequest(message, { botName: 'Andy', knownBotNames: ['Alex'], direct: true });
+
+    test('missing channel intent stays public-safe while direct intent accepts unprefixed natural forms', () => {
+        assert.deepEqual(parse('build pack1/hall'), { kind: 'no-match' });
+        assert.deepEqual(parse('find a spot for pack1/hall'), { kind: 'no-match' });
+
+        assert.deepEqual(parseDirect('build pack1/hall'), {
+            kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall' },
+        });
+        assert.deepEqual(parseDirect('find a spot for pack1/hall'), {
+            kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', name: 'hall' },
+        });
+        assert.deepEqual(parseDirect('where can you build #04 from pack1'), {
+            kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', prefix: '04' },
+        });
+        assert.deepEqual(parseDirect('continue the last schematic'), {
+            kind: 'request', commandName: '!continueSchematic', params: {},
+        });
+    });
+
+    test('direct requests may optionally address this bot without changing the parsed request', () => {
+        assert.deepEqual(parseDirect('Andy, build pack1/hall clearing facing west search=true at 1 64 -2'),
+            parseDirect('build pack1/hall clearing facing west search=true at 1 64 -2'));
+        assert.equal(parseDirect('Alex, build pack1/hall').kind, 'other-bot');
+        assert.deepEqual(parseDirect('Unknown, build pack1/hall'), { kind: 'no-match' });
+    });
+
+    test('direct parsing retains named-command grammar and ignores unrelated conversation', () => {
+        assert.deepEqual(parseDirect('build #02 from pack1 rotated south at x=-4 y=70 z=9'), {
+            kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', prefix: '02', orientation: 'south', x: -4, y: 70, z: 9 },
+        });
+        assert.deepEqual(parseDirect('Could you build pack1/hall?'), { kind: 'no-match' });
+        assert.deepEqual(parseDirect('hello, how are you?'), { kind: 'no-match' });
+        assert.deepEqual(parse('!buildSchematic pack1 hall'), {
+            kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall' },
+        });
+    });
 
     test('every English and Ukrainian elevation phrase parses for builds and addressed finders', () => {
         for (const phrase of [...english, ...ukrainian]) {

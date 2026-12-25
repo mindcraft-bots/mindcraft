@@ -223,6 +223,16 @@ function parseAddressedFinder(body) {
     return refused('finder request requires an exact schematic selector.');
 }
 
+function parseNaturalRequest(body) {
+    const beginsSchematicIntent = /^(?:build|continue|resume|finish|find|check|where\s+can\s+you\s+build)\b/i.test(body);
+    if (!beginsSchematicIntent) return { kind: 'no-match' };
+    if (/^(?:find|check|where\s+can\s+you\s+build)\b/i.test(body)) return parseAddressedFinder(body);
+    if (hasControl(body)) return refused('control characters are not supported.');
+    if (/^(?:continue|resume|finish)\b/i.test(body)) return parseContinue(body, false);
+    if (/^build\b/i.test(body)) body = body.replace(/^build\s*/i, '');
+    return parseBuild(body, false);
+}
+
 function parseContinue(body, bang) {
     const text = body.trim().toLowerCase();
     if (bang ? text !== '' : !/^(?:(?:continue|resume|finish)(?:\s+(?:the\s+last\s+schematic|building|the\s+build|the\s+schematic))?)$/.test(text)) {
@@ -231,8 +241,8 @@ function parseContinue(body, bang) {
     return { kind: 'request', commandName: '!continueSchematic', params: {} };
 }
 
-/** Parse only addressed player requests and the core schematic command forms. */
-export function parseSchematicRequest(message, { botName = '', knownBotNames = [] } = {}) {
+/** Parse public requests only when addressed; direct-channel requests may omit this bot's name. */
+export function parseSchematicRequest(message, { botName = '', knownBotNames = [], direct = false } = {}) {
     if (typeof message !== 'string' || !message.length) return { kind: 'no-match' };
     const trimmed = message.trim();
     const bang = /^!(buildSchematic|continueSchematic|findSchematicSite)\b/i.exec(trimmed);
@@ -242,7 +252,7 @@ export function parseSchematicRequest(message, { botName = '', knownBotNames = [
             bang[1].toLowerCase() === 'findschematicsite' ? '!findSchematicSite' : '!buildSchematic');
     }
     const address = ADDRESS.exec(message);
-    if (!address) return { kind: 'no-match' };
+    if (!address) return direct ? parseNaturalRequest(trimmed) : { kind: 'no-match' };
     const addressedName = address[1].trim();
     let body = address[2].trimStart();
     while (body && hasControl(body[0])) body = body.slice(1).trimStart();
@@ -251,9 +261,5 @@ export function parseSchematicRequest(message, { botName = '', knownBotNames = [
     const knownNames = new Set([botName, ...knownBotNames].filter((name) => typeof name === 'string').map((name) => name.toLowerCase()));
     if (!knownNames.has(addressedName.toLowerCase())) return { kind: 'no-match' };
     if (addressedName.toLowerCase() !== String(botName).toLowerCase()) return { kind: 'other-bot' };
-    if (/^(?:find|check|where\s+can\s+you\s+build)\b/i.test(body)) return parseAddressedFinder(body);
-    if (hasControl(body)) return refused('control characters are not supported.');
-    if (/^(?:continue|resume|finish)\b/i.test(body)) return parseContinue(body, false);
-    if (/^build\b/i.test(body)) body = body.replace(/^build\s*/i, '');
-    return parseBuild(body, false);
+    return parseNaturalRequest(body);
 }
