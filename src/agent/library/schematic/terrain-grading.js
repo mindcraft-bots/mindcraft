@@ -2,7 +2,8 @@ import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldToEvents } from 'node:timers/promises';
 import { assertSchematicAttemptCurrent, captureSchematicBlockState, isSafeGradingSiteCell,
     isUnsafeSchematicPreparationHazard, schematicAirNames, schematicCellMatches,
-    schematicSiteLimits, snapshotSchematicPlan } from './site-validation.js';
+    schematicSiteLimits, snapshotSchematicPlan, applySchematicElevation,
+    assertSchematicGridWithinDimensionBounds, resolveSchematicCapabilities } from './site-validation.js';
 
 function gradingError(code, message) {
     return Object.assign(new Error(message), { code });
@@ -107,12 +108,15 @@ function hasReadOnlyDigTool(bot, block) {
 }
 
 /** Build one immutable, fixed-origin grading plan from a single bounded read set. */
-export async function planTerrainGradingSite(bot, schematic, {
-    Vec3Class, attemptIdentity, isInterrupted = () => Boolean(bot?.interrupt_code), now,
-    yieldControl, maxDurationMs = schematicSiteLimits.maxDurationMs, gradingMaxCut = 2,
-    gradingMaxFill = 2, gradingMaxReads = 4096, gradingMaxEdits = 128, scanContext = null,
-} = {}) {
-    const plan = snapshotSchematicPlan(schematic);
+export async function planTerrainGradingSite(bot, schematic, options = {}) {
+    const { Vec3Class, attemptIdentity, isInterrupted = () => Boolean(bot?.interrupt_code), now,
+        yieldControl, maxDurationMs = schematicSiteLimits.maxDurationMs, gradingMaxCut = 2,
+        gradingMaxFill = 2, gradingMaxReads = 4096, gradingMaxEdits = 128, scanContext = null,
+        elevation = 0, allowMidAir } = options;
+    const elevatedSchematic = applySchematicElevation(schematic, elevation);
+    const plan = snapshotSchematicPlan(elevatedSchematic);
+    const capabilities = resolveSchematicCapabilities(bot, Object.hasOwn(options, 'allowMidAir')
+        ? { allowMidAir } : {});
     if (typeof Vec3Class !== 'function') throw new TypeError('vector implementation required for grading inspection');
     for (const [name, value, minimum] of [['gradingMaxCut', gradingMaxCut, 0],
         ['gradingMaxFill', gradingMaxFill, 0], ['gradingMaxReads', gradingMaxReads, 1],
@@ -130,6 +134,10 @@ export async function planTerrainGradingSite(bot, schematic, {
         throw new TypeError('a valid shared schematic scan context is required');
     }
     const origin = plan.origin;
+    const dimensionBounds = assertSchematicGridWithinDimensionBounds(bot, elevatedSchematic);
+    if (elevation > 0 && !dimensionBounds) {
+        throw gradingError('SCHEMATIC_SITE_UNSAFE', 'Elevated grading requires verified active-dimension bounds');
+    }
     const foundationY = origin.y - 1;
     if (!Number.isSafeInteger(foundationY)) {
         throw gradingError('SCHEMATIC_SITE_UNSAFE', 'Grading foundation elevation is outside safe coordinates');
@@ -140,6 +148,10 @@ export async function planTerrainGradingSite(bot, schematic, {
     const highestY = Math.max(terrainTopY + 1, schematicTopY + 1);
     if (![lowestY, highestY].every(Number.isSafeInteger)) {
         throw gradingError('SCHEMATIC_SITE_BUDGET', 'Grading vertical envelope exceeds safe coordinates');
+    }
+    if (dimensionBounds && (lowestY < dimensionBounds.minY || highestY >= dimensionBounds.maxYExclusive)) {
+        throw gradingError('SCHEMATIC_SITE_UNSAFE',
+            `Terrain-grading envelope exceeds verified dimension bounds [${dimensionBounds.minY},${dimensionBounds.maxYExclusive - 1}]`);
     }
     const feet = bot.entity?.position;
     if (!feet || ![feet.x, feet.y, feet.z].every(Number.isFinite)) {
@@ -254,6 +266,7 @@ export async function planTerrainGradingSite(bot, schematic, {
                 }
                 if (!air(snapshot)) { surfaceY = y; break; }
             }
+            if (surfaceY === null && capabilities.canPlaceMidAir) continue;
             if (surfaceY === null || surfaceY < foundationY - gradingMaxFill) {
                 throw gradingError('SCHEMATIC_SITE_UNSAFE', `No stable terrain support within gradingMaxFill at ${x},${z}`);
             }
@@ -272,6 +285,7 @@ export async function planTerrainGradingSite(bot, schematic, {
     const maximumSlope = Math.max(1, gradingMaxCut, gradingMaxFill);
     for (const column of columns) for (const [dx, dz] of adjacent) {
         const neighbor = surfaceByKey.get(`${column.x + dx},${column.z + dz}`);
+        if (capabilities.canPlaceMidAir && !Number.isSafeInteger(neighbor)) continue;
         if (!Number.isSafeInteger(neighbor) || Math.abs(neighbor - column.surfaceY) > maximumSlope) {
             throw gradingError('SCHEMATIC_SITE_UNSAFE', `Out-of-bound or ambiguous natural slope at ${column.x},${column.z}`);
         }
