@@ -1,6 +1,6 @@
 import { generateCandidateOrigins } from './candidate-generator.js';
 import { resolveSchematicPlacementOptions } from './placement-options.js';
-import { createSchematicScanContext, isCloserSchematicRejection, rankSchematicRejection } from './planner.js';
+import { createSchematicScanContext } from './planner.js';
 import { evaluateSchematicSite } from './site-evaluators.js';
 import { createSchematicRejectionEvidence } from './site-validation.js';
 
@@ -55,6 +55,29 @@ function summaryFor(mode, evaluation) {
 }
 
 const isBudgetError = (error) => error?.code === 'SCHEMATIC_SITE_BUDGET';
+
+function rankSiteRejection(requestedOrigin, placementOrigin, evidence, rank) {
+    const evaluatedOrigin = evidence?.placementOrigin ?? placementOrigin;
+    const dx = evaluatedOrigin.x - requestedOrigin.x;
+    const dy = evaluatedOrigin.y - requestedOrigin.y;
+    const dz = evaluatedOrigin.z - requestedOrigin.z;
+    return Object.freeze({ ...createSchematicRejectionEvidence({
+        requestedOrigin,
+        placementOrigin: evaluatedOrigin,
+        reason: evidence?.reason,
+        blocker: evidence?.blocker,
+        observationPosition: evidence?.observationPosition,
+        missingSupportCount: evidence?.missingSupportCount,
+        clearing: evidence?.remedy?.clearing,
+        destructive: evidence?.remedy?.destructive,
+    }), ...(typeof evidence?.diagnostic === 'string' ? { diagnostic: evidence.diagnostic.slice(0, 512) } : {}),
+    candidateDistanceSquared: dx * dx + dy * dy + dz * dz, candidateRank: rank });
+}
+
+function isCloserSiteRejection(candidate, incumbent) {
+    return !incumbent || candidate.candidateDistanceSquared < incumbent.candidateDistanceSquared ||
+        (candidate.candidateDistanceSquared === incumbent.candidateDistanceSquared && candidate.candidateRank < incumbent.candidateRank);
+}
 
 /** Find complete, read-only site alternatives through the canonical shared safety tiers. */
 export async function findSchematicSites(bot, schematic, options = {}) {
@@ -239,7 +262,7 @@ export async function findSchematicSites(bot, schematic, options = {}) {
         if (!completeEvaluation || !evidence || evidence.reason === 'unavailable') return;
         const evaluatedOrigin = evidence.placementOrigin ?? { x: origin.x, y: origin.y + resolved.elevation, z: origin.z };
         if (!evaluatedOrigin || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(evaluatedOrigin[axis]))) return;
-        const ranked = rankSchematicRejection(schematic.origin, evaluatedOrigin, {
+        const ranked = rankSiteRejection(schematic.origin, evaluatedOrigin, {
             ...evidence,
             ...(typeof message === 'string' ? { diagnostic: evidence.diagnostic ?? message.slice(0, 512) } : {}),
         }, rank);
@@ -249,7 +272,7 @@ export async function findSchematicSites(bot, schematic, options = {}) {
             baseOrigin: Object.freeze({ x: evaluatedOrigin.x, y: evaluatedOrigin.y - resolved.elevation, z: evaluatedOrigin.z }),
             elevation: resolved.elevation,
         });
-        if (isCloserSchematicRejection(rejection, closestRejection)) closestRejection = rejection;
+        if (isCloserSiteRejection(rejection, closestRejection)) closestRejection = rejection;
     }
 }
 
