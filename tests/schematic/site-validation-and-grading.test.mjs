@@ -880,11 +880,11 @@ function fixture({ mode = 'delicate', world = new Map(), cells = ['stone'] } = {
         now: () => 0, yieldControl: async () => {} } };
 }
 
-test('the evaluator boundary exposes only the three core policies', async () => {
+test('all five policies are exposed through one evaluator boundary', async () => {
     const f = fixture();
-    assert.deepEqual(schematicSiteEvaluatorPolicies, ['delicate', 'clearing', 'raise']);
+    assert.deepEqual(schematicSiteEvaluatorPolicies, ['delicate', 'clearing', 'raise', 'grading', 'destructive']);
     await assert.rejects(evaluateSchematicSite(f.bot, f.schematic,
-        { ...f.options, policy: 'destructive' }), /unsupported schematic evaluation policy/);
+        { ...f.options, policy: 'unsupported' }), /unsupported schematic evaluation policy/);
     assert.deepEqual(f.reads, []);
 });
 
@@ -948,3 +948,541 @@ test('planning results are request-scoped and deterministic without retaining si
     assert.equal(first.writes() + second.writes(), 0);
 });
 }
+
+
+// Site planning and preparation cases use isolated fixtures.
+await (async () => {
+    const assert = (await import("node:assert/strict")).default;
+    const { EventEmitter } = await import("node:events");
+    const test = (await import("node:test")).default;
+    const { createSchematicScanContext } = await import("../../src/agent/library/schematic/planner.js");
+    const { evaluateSchematicSite, planDestructiveSchematicSite } = await import("../../src/agent/library/schematic/site-evaluators.js");
+    const { planTerrainGradingSite } = await import("../../src/agent/library/schematic/terrain-grading.js");
+    const { isClearableSiteObstruction, isProtectedSiteObstruction, isSafeDestructiveSiteCell, isSafeGradingSiteCell, isUnsafeSchematicPreparationHazard } = await import("../../src/agent/library/schematic/site-validation.js");
+    const { captureSchematicAttemptIdentity } = await import("../../src/agent/library/schematic/site-validation.js");
+    const { executeSchematic } = await import("../../src/agent/library/schematic/executor.js");
+
+{
+class Vec3 {
+    constructor(x, y, z) { Object.assign(this, { x, y, z }); }
+}
+
+const key = ({ x, y, z }) => `${x},${y},${z}`;
+const definitions = Object.fromEntries(['air', 'dirt', 'stone', 'chest', 'cave_air'].map((name, stateId) => [name,
+    { name, stateId, defaultState: stateId, boundingBox: name.endsWith('air') ? 'empty' : 'block',
+        diggable: true, hardness: name.endsWith('air') ? 0 : 1 }]));
+definitions.dirt.tags = ['natural'];
+const registry = {
+    blocksByName: definitions,
+    blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
+    dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: 128 } },
+};
+
+function block(name, position) {
+    const definition = definitions[name];
+    if (!definition) return null;
+    return { ...definition, position: new Vec3(position.x, position.y, position.z),
+        getProperties: () => ({}), properties: {} };
+}
+
+function fixture({ originY = 64, groundY = 61, groundName = 'dirt', cells = ['stone'] } = {}) {
+    const world = new Map();
+    const reads = [];
+    const bot = new EventEmitter();
+    bot.world = {};
+    bot.game = { dimension: 'overworld', minY: 0, height: 128 };
+    bot._client = new EventEmitter();
+    bot.entity = { position: new Vec3(0.5, 60, 2.5), eyeHeight: 1.62, width: 0.6, height: 1.8 };
+    bot.entities = { 1: bot.entity };
+    bot.version = '1.21.6';
+    bot.registry = { ...registry, dimensionsByName: { ...registry.dimensionsByName } };
+    bot.health = 20;
+    bot.interrupt_code = false;
+    bot.pathfinder = { setGoal() {} };
+    bot.stopDigging = () => {};
+    bot.blockAt = (position) => {
+        reads.push(key(position));
+        return world.get(key(position)) ?? block('air', position);
+    };
+    world.set(`2,${groundY},2`, block(groundName, { x: 2, y: groundY, z: 2 }));
+    const schematic = { version: '1.21.6', origin: { x: 2, y: originY, z: 2 },
+        size: { x: cells.length, y: 1, z: 1 },
+        cells: cells.map((name, index) => ({ index, position: { x: 2 + index, y: originY, z: 2 },
+            name, stateId: definitions[name].stateId, properties: {} })) };
+    const placed = [];
+    const digs = [];
+    const common = {
+        Vec3Class: Vec3,
+        placeCell: ({ cell, position }) => {
+            placed.push({ name: cell.name, position: { ...position } });
+            world.set(key(position), block(cell.name, position));
+        },
+        digObstruction: ({ position }) => { digs.push(key(position)); world.set(key(position), block('air', position)); },
+        now: () => 0,
+        yieldControl: async () => {},
+    };
+    return { bot, schematic, world, reads, placed, digs, common };
+}
+
+;;
+
+test('grading applies elevation once, honors authorized mid-air without a full floor, and retains grading safeguards', async (t) => {
+    const prepare = () => {
+        const f = fixture({ originY: 64, groundY: 64, cells: ['stone', 'stone'] });
+        f.world.delete('3,64,2');
+        f.world.set('2,63,2', block('dirt', { x: 2, y: 63, z: 2 }));
+        f.world.set('2,62,2', block('dirt', { x: 2, y: 62, z: 2 }));
+        f.world.set('0,59,2', block('stone', { x: 0, y: 59, z: 2 }));
+        f.bot.inventory = { items: () => [{ name: 'stone', count: 2 }, { name: 'dirt', count: 1 }] };
+        return f;
+    };
+
+    await t.test('trusted mid-air accepts a partial natural footprint and grades only verified terrain', async () => {
+        const f = prepare();
+        const candidate = await evaluateSchematicSite(f.bot, f.schematic, {
+            ...f.common, policy: 'grading', elevation: 2, allowMidAir: true,
+        });
+
+        assert.equal(candidate.site.plan.origin.y, 66);
+        assert.equal(candidate.site.plan.baseOrigin.y, 64);
+        assert.deepEqual(candidate.baseOrigin, { x: 2, y: 64, z: 2 });
+        assert.deepEqual(candidate.effectiveOrigin, { x: 2, y: 66, z: 2 });
+        assert.equal(candidate.dy, 2);
+        assert.equal(candidate.site.capabilities.canPlaceMidAir, true);
+        assert.deepEqual(candidate.site.grading.fills.map(({ position }) => position), [{ x: 2, y: 65, z: 2 }]);
+        assert.equal(candidate.site.grading.cuts.length, 0);
+        assert.ok(candidate.site.grading.reads <= 4096);
+        assert.deepEqual(f.placed, []);
+        assert.deepEqual(f.digs, []);
+    });
+
+    await t.test('capability does not waive natural-terrain provenance or replace grading with raise', async () => {
+        const unsafe = prepare();
+        unsafe.world.set('3,64,2', block('stone', { x: 3, y: 64, z: 2 }));
+        await assert.rejects(evaluateSchematicSite(unsafe.bot, unsafe.schematic, {
+            ...unsafe.common, policy: 'grading', elevation: 2, allowMidAir: true,
+        }), (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /provenance/.test(error.message));
+
+        const graded = prepare();
+        const gradingCandidate = await evaluateSchematicSite(graded.bot, graded.schematic, {
+            ...graded.common, policy: 'grading', elevation: 2, allowMidAir: true,
+        });
+        assert.ok(gradingCandidate.site.grading.fills.length > 0);
+        assert.equal(gradingCandidate.site.pillar, undefined);
+        assert.deepEqual(graded.placed, []);
+        assert.deepEqual(graded.digs, []);
+    });
+
+    await t.test('elevated grading rejects an envelope outside verified dimension bounds', async () => {
+        const f = prepare();
+        f.schematic.origin.y = 125;
+        f.schematic.cells = f.schematic.cells.map((cell) => ({ ...cell,
+            position: { ...cell.position, y: 125 } }));
+        await assert.rejects(evaluateSchematicSite(f.bot, f.schematic, {
+            ...f.common, policy: 'grading', elevation: 2, allowMidAir: true,
+        }), (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /dimension bounds/.test(error.message));
+    });
+});
+
+;;
+
+;;
+
+;;
+
+;;
+
+;;
+
+;;
+
+;;
+
+;;
+}
+
+{
+class Vec3 { constructor(x, y, z) { Object.assign(this, { x, y, z }); } }
+
+const key = ({ x, y, z }) => `${x},${y},${z}`;
+const naturalTag = 'minecraft:natural_terrain';
+
+function fixture(surfaces = [63], { sizeX = surfaces.length, sizeY = 1, readFailure = null, tags = {} } = {}) {
+    const names = ['air', 'stone', 'dirt', 'water', 'chest', 'sand', 'gravel'];
+    const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
+        name, stateId, id: stateId, boundingBox: name === 'air' ? 'empty' : 'block',
+        tags: tags[name] ?? (name === 'dirt' || name === 'stone' ? [naturalTag] :
+            ['sand', 'gravel'].includes(name) ? [naturalTag, 'minecraft:gravity'] : []),
+    }]));
+    const registry = { blocksByName: definitions,
+        blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])) };
+    const world = new Map();
+    const reads = [];
+    const block = (name) => {
+        const definition = definitions[name];
+        return definition && { name, stateId: definition.stateId, diggable: true, hardness: 1,
+            boundingBox: definition.boundingBox, tags: definition.tags, getProperties: () => ({}) };
+    };
+    const bot = {
+        world: {}, game: { dimension: 'overworld', gameMode: 'survival' }, _client: { socket: {} },
+        entity: { position: { x: 20.5, y: 64, z: 20.5 } }, version: '1.21.6', registry,
+        health: 20, interrupt_code: false, inventory: { items: () => [{ name: 'stone', count: 64 }, { name: 'dirt', count: 64 }] },
+        blockAt(position) {
+            const positionKey = key(position);
+            reads.push(positionKey);
+            if (positionKey === readFailure) return null;
+            return world.get(positionKey) ?? block('air');
+        },
+    };
+    const origin = { x: 0, y: 64, z: 0 };
+    const size = { x: sizeX, y: sizeY, z: 1 };
+    for (let z = -1; z <= 1; z++) for (let x = -1; x <= sizeX; x++) {
+        const surface = surfaces[x] ?? 63;
+        for (let y = 60; y <= surface; y++) world.set(`${x},${y},${z}`, block('dirt'));
+    }
+    world.set('20,63,20', block('stone'));
+    const schematic = { version: bot.version, origin, size, cells: Array.from({ length: sizeX * sizeY }, (_, index) => {
+        const x = index % sizeX;
+        const y = Math.floor(index / sizeX);
+        return { index, position: { x, y: 64 + y, z: 0 }, name: 'stone', stateId: definitions.stone.stateId, properties: {} };
+    }) };
+    const options = { Vec3Class: Vec3, attemptIdentity: captureSchematicAttemptIdentity(bot),
+        gradingMaxCut: 2, gradingMaxFill: 2, gradingMaxReads: 4096, gradingMaxEdits: 128,
+        now: () => 0, yieldControl: async () => {} };
+    return { bot, world, reads, block, schematic, options };
+}
+
+async function executeGrading(f, afterPlacement = () => {}) {
+    const placements = [];
+    const result = await executeSchematic(f.bot, f.schematic, { ...f.options, config: {},
+        placementOptions: { mode: 'grading' }, placeCell({ cell, position }) {
+            placements.push(key(position));
+            f.world.set(key(position), f.block(cell.name));
+            afterPlacement({ cell, position, placements });
+        }, digObstruction({ position }) { f.world.set(key(position), f.block('air')); },
+        validateDigTool: () => true, settle: async () => {}, cleanup: () => {},
+    });
+    return { result, placements };
+}
+
+test('grading uses a stable fixed origin and accounts bounded cuts, fills, reads, and edits', async () => {
+    const f = fixture([65, 63, 61]);
+    const candidate = await planTerrainGradingSite(f.bot, f.schematic, f.options);
+
+    assert.deepEqual([candidate.dx, candidate.dz, candidate.complete], [0, 0, true]);
+    assert.deepEqual(candidate.site.plan.origin, { x: 0, y: 64, z: 0 });
+    assert.deepEqual(candidate.site.grading.cuts.map(({ position }) => key(position)), ['0,65,0', '0,64,0']);
+    assert.deepEqual(candidate.site.grading.fills.map(({ position }) => key(position)), ['2,62,0', '2,63,0']);
+    assert.equal(candidate.site.grading.editCount, 4);
+    assert.equal(candidate.search.reads, f.reads.length);
+    assert.equal(candidate.site.complete, true);
+    assert.ok(candidate.site.grading.naturalCells.length > 0);
+});
+
+test('grading routes observations through the shared scan context and does not edit', async () => {
+    const f = fixture([63]);
+    const scanContext = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: async () => {} });
+    const candidate = await evaluateSchematicSite(f.bot, f.schematic, { ...f.options,
+        policy: 'grading', scanContext });
+
+    assert.equal(candidate.complete, true);
+    assert.equal(candidate.search.reads, scanContext.stats.reads);
+    assert.equal(f.reads.length, scanContext.stats.reads);
+    assert.equal(candidate.site.grading.editCount, 0);
+});
+
+test('grading enforces its own read budget with an unconstrained shared context', async (t) => {
+    await t.test('preflight rejects before any shared reads', async () => {
+        const f = fixture();
+        const scanContext = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: async () => {} });
+        await assert.rejects(planTerrainGradingSite(f.bot, f.schematic,
+            { ...f.options, scanContext, attemptIdentity: scanContext.identity, gradingMaxReads: 63 }),
+        { code: 'SCHEMATIC_SITE_BUDGET' });
+        assert.equal(scanContext.stats.reads, 0);
+        assert.equal(f.reads.length, 0);
+    });
+    await t.test('gravity dependencies cannot exceed the local ceiling', async () => {
+        const f = fixture();
+        f.world.set('-1,60,-1', f.block('sand'));
+        f.world.set('-1,59,-1', f.block('dirt'));
+        const scanContext = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: async () => {} });
+        await assert.rejects(planTerrainGradingSite(f.bot, f.schematic,
+            { ...f.options, scanContext, attemptIdentity: scanContext.identity, gradingMaxReads: 64 }),
+        { code: 'SCHEMATIC_SITE_BUDGET' });
+        assert.equal(scanContext.stats.reads, 64);
+        assert.equal(f.reads.length, 64);
+        assert.ok(!f.reads.includes('-1,59,-1'));
+    });
+    await t.test('a tighter shared ceiling still fails closed', async () => {
+        const f = fixture();
+        const scanContext = createSchematicScanContext(f.bot,
+            { maxWorldReads: 63, now: () => 0, yieldControl: async () => {} });
+        await assert.rejects(planTerrainGradingSite(f.bot, f.schematic,
+            { ...f.options, scanContext, attemptIdentity: scanContext.identity, gradingMaxReads: 64 }),
+        { code: 'SCHEMATIC_SITE_BUDGET' });
+        assert.equal(scanContext.stats.reads, 63);
+        assert.equal(f.reads.length, 63);
+    });
+    await t.test('the exact ceiling permits a complete plan and preserves shared accounting', async () => {
+        const f = fixture();
+        f.world.set('-1,60,-1', f.block('sand'));
+        f.world.set('-1,59,-1', f.block('dirt'));
+        const scanContext = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: async () => {} });
+        scanContext.enableSnapshotReuse();
+        await scanContext.readWorld(Vec3, { x: 20, y: 63, z: 20 });
+        const candidate = await planTerrainGradingSite(f.bot, f.schematic,
+            { ...f.options, scanContext, attemptIdentity: scanContext.identity, gradingMaxReads: 65 });
+        assert.equal(candidate.complete, true);
+        assert.equal(scanContext.stats.reads, 65);
+        assert.equal(f.reads.length, 65);
+        assert.equal(scanContext.stats.scannedCells, 66);
+    });
+});
+
+test('grading read, edit, cut, and fill bounds reject before producing a plan', async (t) => {
+    await t.test('read ceiling', async () => {
+        const f = fixture([63]);
+        await assert.rejects(planTerrainGradingSite(f.bot, f.schematic,
+            { ...f.options, gradingMaxReads: 63 }), { code: 'SCHEMATIC_SITE_BUDGET' });
+        assert.deepEqual(f.reads, []);
+    });
+    await t.test('edit ceiling', async () => {
+        const f = fixture([65, 63, 61]);
+        await assert.rejects(planTerrainGradingSite(f.bot, f.schematic,
+            { ...f.options, gradingMaxEdits: 3 }), { code: 'SCHEMATIC_SITE_BUDGET' });
+    });
+    await t.test('cut elevation ceiling', async () => {
+        const f = fixture([65]);
+        await assert.rejects(planTerrainGradingSite(f.bot, f.schematic,
+            { ...f.options, gradingMaxCut: 1 }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    });
+    await t.test('fill elevation ceiling', async () => {
+        const f = fixture([61]);
+        await assert.rejects(planTerrainGradingSite(f.bot, f.schematic,
+            { ...f.options, gradingMaxFill: 1 }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    });
+});
+
+test('grading fails closed for player-built or ambiguous provenance and unsafe terrain', async (t) => {
+    await t.test('player-placed registry classification', async () => {
+        const f = fixture([63], { tags: { dirt: [naturalTag, 'minecraft:player_placed'] } });
+        await assert.rejects(planTerrainGradingSite(f.bot, f.schematic, f.options), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    });
+    await t.test('missing natural provenance tags', async () => {
+        const f = fixture([63], { tags: { dirt: [] } });
+        await assert.rejects(planTerrainGradingSite(f.bot, f.schematic, f.options), /provenance|classification/i);
+    });
+    await t.test('cavity in the support column', async () => {
+        const f = fixture([63]);
+        f.world.set('0,61,0', f.block('air'));
+        await assert.rejects(planTerrainGradingSite(f.bot, f.schematic, f.options), /cavity|unsupported/i);
+    });
+    await t.test('liquid in the observed terrain', async () => {
+        const f = fixture([63]);
+        f.world.set('0,62,0', f.block('water'));
+        await assert.rejects(planTerrainGradingSite(f.bot, f.schematic, f.options), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    });
+    await t.test('unreadable required observation', async () => {
+        const f = fixture([63], { readFailure: '0,60,0' });
+        await assert.rejects(planTerrainGradingSite(f.bot, f.schematic, f.options), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    });
+});
+
+test('grading fill requires natural, stable support and rejects gravity-unstable material', async () => {
+    const f = fixture([61]);
+    for (const z of [-1, 0, 1]) f.world.set(`0,61,${z}`, f.block('sand'));
+    await assert.rejects(planTerrainGradingSite(f.bot, f.schematic, f.options), /stable fill|gravity|support/i);
+});
+
+test('grading execution accepts its own confirmed adjacent schematic placement as support', async () => {
+    const f = fixture([63, 63], { sizeX: 2 });
+    const { result, placements } = await executeGrading(f);
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(placements, ['0,64,0', '1,64,0']);
+});
+
+test('grading execution accepts its own confirmed stacked schematic placement as support', async () => {
+    const f = fixture([63], { sizeX: 1, sizeY: 2 });
+    const { result, placements } = await executeGrading(f);
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(placements, ['0,64,0', '0,65,0']);
+});
+
+test('grading execution rejects a genuinely changed external support after a confirmed placement', async () => {
+    const f = fixture([63, 63], { sizeX: 2 });
+    await assert.rejects(executeGrading(f, ({ placements }) => {
+        if (placements.length === 1) f.world.set('2,64,0', f.block('stone'));
+    }), { code: 'SCHEMATIC_SITE_CHANGED' });
+
+    assert.equal(f.world.get('0,64,0').name, 'stone');
+    assert.equal(f.world.get('2,64,0').name, 'stone');
+});
+}
+
+{
+class Vec3 {
+    constructor(x, y, z) { Object.assign(this, { x, y, z }); }
+}
+
+const pointKey = ({ x, y, z }) => `${x},${y},${z}`;
+const definitions = Object.fromEntries(['air', 'stone', 'dirt', 'chest', 'poppy', 'diamond_ore',
+    'ancient_debris', 'diamond_block', 'gold_block', 'obsidian'].map((name, stateId) => [name,
+    { name, stateId, defaultState: stateId, boundingBox: name === 'air' ? 'empty' : 'block', diggable: true, hardness: 1 }]));
+
+function fixture(name = 'stone') {
+    const reads = [];
+    const edits = [];
+    const world = new Map([
+        ['0,64,0', makeBlock(name, { x: 0, y: 64, z: 0 })],
+        ['10,64,10', makeBlock('stone', { x: 10, y: 64, z: 10 })],
+    ]);
+    const bot = new EventEmitter();
+    bot.world = {};
+    bot.game = { dimension: 'overworld' };
+    bot._client = new EventEmitter();
+    bot.entity = { position: new Vec3(10.5, 65, 10.5) };
+    bot.version = '1.21.6';
+    bot.registry = {
+        blocksByName: definitions,
+        blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
+    };
+    bot.blockAt = (position) => {
+        reads.push(pointKey(position));
+        return world.get(pointKey(position)) ?? makeBlock('air', position);
+    };
+    const schematic = { origin: { x: 0, y: 64, z: 0 }, size: { x: 1, y: 1, z: 1 },
+        cells: [{ index: 0, position: { x: 0, y: 64, z: 0 }, name, stateId: definitions[name].stateId, properties: {} }] };
+    return { bot, schematic, reads, edits, world };
+}
+
+function makeBlock(name, position, extra = {}) {
+    return { ...definitions[name], position: new Vec3(position.x, position.y, position.z),
+        getProperties: () => ({}), properties: {}, ...extra };
+}
+
+function context(f, maxWorldReads = 20) {
+    return createSchematicScanContext(f.bot, { maxWorldReads, now: () => 0, yieldControl: async () => {} });
+}
+
+;;
+
+test('policy evaluation reuses shared snapshots and does not mutate the world', async () => {
+    const f = fixture();
+    const scanContext = context(f, 1);
+    const delicate = await evaluateSchematicSite(f.bot, f.schematic, { policy: 'delicate', Vec3Class: Vec3, scanContext });
+    const clearing = await evaluateSchematicSite(f.bot, f.schematic,
+        { policy: 'clearing', Vec3Class: Vec3, scanContext, radius: 0, threshold: 1 });
+
+    assert.equal(delicate.complete, true);
+    assert.equal(clearing.complete, true);
+    assert.equal(scanContext.stats.reads, 1);
+    assert.deepEqual(f.reads, ['0,64,0']);
+    assert.deepEqual(f.edits, []);
+});
+
+test('shared preparation classification fails closed for unknown, protected, and unsafe support snapshots', async () => {
+    const f = fixture();
+    const safe = makeBlock('dirt', { x: 0, y: 64, z: 0 });
+    const snapshot = {
+        name: safe.name, stateId: safe.stateId, properties: {}, attached: '[null,null,null,null]',
+        diggable: true, boundingBox: 'block', hardness: 1, tags: [], position: { x: 0, y: 64, z: 0 },
+    };
+    const footing = { x: 10, y: 64, z: 10 };
+    assert.equal(isUnsafeSchematicPreparationHazard(snapshot), false);
+    assert.equal(isSafeDestructiveSiteCell(snapshot, { bot: f.bot, position: snapshot.position }), true);
+    assert.equal(isSafeDestructiveSiteCell(snapshot, { bot: f.bot, position: footing }), false);
+
+    assert.equal(isUnsafeSchematicPreparationHazard({ ...snapshot, tags: ['minecraft:hazardous'] }), true);
+    assert.equal(isUnsafeSchematicPreparationHazard({ ...snapshot, boundingBox: undefined }), true);
+    assert.equal(isSafeDestructiveSiteCell({ ...snapshot, attached: '[{"id":"chest"},null,null,null]' },
+        { bot: f.bot, position: snapshot.position }), false);
+
+    const natural = { ...snapshot, tags: ['minecraft:natural_terrain'] };
+    assert.equal(isSafeGradingSiteCell(natural, { bot: f.bot, position: snapshot.position,
+        naturalContext: true, continuousSupport: true }), true);
+    assert.equal(isSafeGradingSiteCell(natural, { bot: f.bot, position: footing,
+        naturalContext: true, continuousSupport: true }), false);
+    assert.equal(isSafeGradingSiteCell(natural, { bot: f.bot, position: snapshot.position,
+        naturalContext: false, continuousSupport: true }), false);
+
+    const unknown = makeBlock('air', { x: 0, y: 64, z: 0 });
+    unknown.name = 'unregistered_block';
+    f.world.set('0,64,0', unknown);
+    await assert.rejects(evaluateSchematicSite(f.bot, f.schematic, {
+        policy: 'destructive', Vec3Class: Vec3, scanContext: context(f, 8),
+    }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+});
+
+test('vegetation clearing stays an allowlisted policy, not natural-terrain authorization', () => {
+    const plant = { name: 'poppy', properties: {}, attached: '[null,null,null,null]', diggable: true,
+        boundingBox: 'block', tags: [] };
+    assert.equal(isClearableSiteObstruction(plant), true);
+    assert.equal(isClearableSiteObstruction({ ...plant, name: 'dirt' }), false);
+    assert.equal(isClearableSiteObstruction({ ...plant, name: 'diamond_ore' }), false);
+    assert.equal(isSafeGradingSiteCell({ ...plant, stateId: definitions.poppy.stateId, hardness: 1 }, {
+        bot: { entity: { position: new Vec3(10.5, 65, 10.5) } },
+        position: { x: 0, y: 64, z: 0 }, naturalContext: true, continuousSupport: true,
+    }), false);
+});
+
+test('destructive preflight reads full footprint, boundary, and footing without mutation or consent', async () => {
+    const f = fixture('dirt');
+    const scanContext = context(f, 3);
+    const result = await planDestructiveSchematicSite(f.bot, f.schematic, { Vec3Class: Vec3, scanContext });
+
+    assert.equal(result.complete, true);
+    assert.deepEqual(f.reads, ['0,64,0', '0,65,0', '10,64,10']);
+    assert.equal(result.site.snapshots.length, 1);
+    assert.deepEqual(f.edits, []);
+});
+
+test('destructive evaluation rejects protected valuables independently of preparation hazards', async () => {
+    for (const name of ['diamond_ore', 'ancient_debris', 'diamond_block', 'gold_block', 'obsidian', 'stone']) {
+        const f = fixture('dirt');
+        const position = { x: 0, y: 64, z: 0 };
+        f.world.set('0,64,0', makeBlock(name, position));
+        const snapshot = await context(f).readSnapshot(Vec3, position);
+        assert.equal(isProtectedSiteObstruction(snapshot), true, name);
+        assert.equal(isUnsafeSchematicPreparationHazard(snapshot), false, name);
+        assert.equal(isSafeDestructiveSiteCell(snapshot, { bot: f.bot, position }), false, name);
+        await assert.rejects(planDestructiveSchematicSite(f.bot, f.schematic,
+            { Vec3Class: Vec3, scanContext: context(f, 3) }), { code: 'SCHEMATIC_SITE_UNSAFE' }, name);
+        await assert.rejects(evaluateSchematicSite(f.bot, f.schematic,
+            { policy: 'destructive', Vec3Class: Vec3, scanContext: context(f, 3) }),
+        { code: 'SCHEMATIC_SITE_UNSAFE' }, name);
+        assert.deepEqual(f.edits, [], name);
+    }
+});
+
+test('destructive preflight rejects protected hazards and occupied top boundaries', async () => {
+    const protectedSite = fixture('chest');
+    await assert.rejects(planDestructiveSchematicSite(protectedSite.bot, protectedSite.schematic,
+        { Vec3Class: Vec3, scanContext: context(protectedSite, 3) }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.deepEqual(protectedSite.edits, []);
+
+    const blockedBoundary = fixture();
+    blockedBoundary.world.set('0,65,0', makeBlock('stone', { x: 0, y: 65, z: 0 }));
+    await assert.rejects(planDestructiveSchematicSite(blockedBoundary.bot, blockedBoundary.schematic,
+        { Vec3Class: Vec3, scanContext: context(blockedBoundary, 3) }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.deepEqual(blockedBoundary.edits, []);
+});
+
+test('destructive preflight fails closed when live footing is unknown or unsafe', async () => {
+    const f = fixture();
+    f.world.set('10,64,10', makeBlock('chest', { x: 10, y: 64, z: 10 }));
+    await assert.rejects(planDestructiveSchematicSite(f.bot, f.schematic,
+        { Vec3Class: Vec3, scanContext: context(f, 3) }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.deepEqual(f.edits, []);
+
+    const unknownFooting = fixture();
+    const unknown = makeBlock('air', { x: 10, y: 64, z: 10 });
+    unknown.name = 'unregistered_support';
+    unknownFooting.world.set('10,64,10', unknown);
+    await assert.rejects(planDestructiveSchematicSite(unknownFooting.bot, unknownFooting.schematic,
+        { Vec3Class: Vec3, scanContext: context(unknownFooting, 3) }), { code: 'SCHEMATIC_SITE_UNSAFE' });
+    assert.deepEqual(unknownFooting.edits, []);
+});
+}
+})();
