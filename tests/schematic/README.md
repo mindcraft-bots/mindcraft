@@ -1,6 +1,6 @@
 # Schematic tests
 
-The eight canonical suites cover these areas:
+The eight current schematic suites cover these areas:
 
 | Suite | Purpose |
 | --- | --- |
@@ -11,7 +11,7 @@ The eight canonical suites cover these areas:
 | `site-validation-and-grading.test.mjs` | Site validation, snapshots, capabilities, site evaluation, and grading. |
 | `executor-and-scaffolding.test.mjs` | Execution, reach movement, scaffolding, and temporary blocks. |
 | `recovery-and-memory.test.mjs` | Continuation and operation memory. |
-| `commands.test.mjs` | Command parsing and dispatch, documentation, and suite inventory. |
+| `commands-and-grammar.test.mjs` | Command parsing and dispatch, documentation, and suite inventory. |
 
 ## Run
 
@@ -19,6 +19,7 @@ The eight canonical suites cover these areas:
 npm test
 npm run test:schematic
 npm run test:ownership
+make test-schematic
 ```
 
-These suites use offline fixtures and test doubles. Passing them does not verify live Minecraft-world behavior, including server integration, physics, placement, reachability, or multiplayer behavior.
+`npm test` runs the unit tests and all eight schematic suites. `npm run test:schematic` runs all eight suites; `npm run test:ownership` runs ownership-related cases from recovery and commands plus the standalone [`tests/ownership.test.mjs`](../ownership.test.mjs). The Make target delegates to `npm run test:schematic`. These suites use offline fixtures and test doubles. Passing them does not verify live Minecraft-world behavior, including server integration, physics, placement, reachability, or multiplayer behavior.
