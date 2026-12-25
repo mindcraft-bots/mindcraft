@@ -6,21 +6,30 @@ import settings, { setSettings } from '../src/agent/settings.js';
 
 function consentAgent(name) {
     const whispers = [];
+    const history = { add: async () => {} };
     const agent = Object.assign(Object.create(Agent.prototype), {
         name,
         bot: { interrupt_code: false, whisper: (target, message) => whispers.push({ target, message }) },
+        history,
         _schematicClearPrompt: null,
     });
-    return { agent, whispers };
+    return { agent, history, whispers };
+}
+
+function flushConsentDelivery() {
+    return new Promise((resolve) => setImmediate(resolve));
 }
 
 function isolateConsentGlobals(t) {
     const previousAgents = serverProxy.agents;
+    const previousGetSocket = serverProxy.getSocket;
     const previousSettings = { ...settings };
     serverProxy.agents = [];
+    serverProxy.getSocket = () => ({ connected: true, emit() {} });
     setSettings({ ...previousSettings, only_chat_with: [] });
     t.after(() => {
         serverProxy.agents = previousAgents;
+        serverProxy.getSocket = previousGetSocket;
         setSettings(previousSettings);
     });
 }
@@ -31,6 +40,7 @@ test('consent callbacks and pending data remain owned by the requesting bot', as
     const second = consentAgent('Beta');
     const firstDecision = first.agent.requestSchematicClearConsent({ source: 'alice', isCurrent: () => true });
     const secondDecision = second.agent.requestSchematicClearConsent({ source: 'bob', isCurrent: () => true });
+    await flushConsentDelivery();
 
     assert.equal(first.whispers.length, 1);
     assert.equal(second.whispers.length, 1);
@@ -56,6 +66,7 @@ test('continuation consent is fresh and transient without session-generation sta
 
     for (let attempt = 0; attempt < 2; attempt++) {
         const decision = agent.requestSchematicContinuationConsent({ source: 'alice', record, isCurrent: () => true });
+        await flushConsentDelivery();
         assert.equal(whispers.length, attempt + 1);
         assert.match(whispers[attempt].message, /No previous clearing approval is reused/);
         const prompt = agent._schematicClearPrompt;

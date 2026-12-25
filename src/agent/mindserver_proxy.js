@@ -148,13 +148,15 @@ class MindServerProxy {
 
     /** Routes MindServer conversational input through the shared agent ingress as a direct message. */
     handleWebMessage(data) {
+        if (this.agent?.consumeSchematicConsentReply?.(data?.from, data?.message, { channel: 'web', direct: true }))
+            return true;
         return this.agent.respondFunc(data?.from, data?.message, { channel: 'web', direct: true });
     }
 
     /** Keeps the MindServer's named-command route separate from conversational message parsing. */
     async runNamedCommand(from, command) {
         const built = buildCommand(command?.name, command?.params);
-        const result = await this.agent.runUserCommand(from, built);
+        const result = await this.agent.runUserCommand(from, built, null, { channel: 'web', direct: true });
         return { result: result ?? null, error: built.error ?? null };
     }
 
@@ -219,5 +221,12 @@ export const serverProxy = new MindServerProxy();
 
 // for sending general output to server for display
 export function sendOutputToServer(agentName, message) {
-    serverProxy.getSocket().emit('bot-output', agentName, message);
+    const socket = serverProxy.getSocket();
+    if (!socket?.connected || typeof socket.emit !== 'function') return false;
+    try {
+        socket.emit('bot-output', agentName, message);
+        return true;
+    } catch {
+        return false;
+    }
 }

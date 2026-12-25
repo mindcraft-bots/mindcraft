@@ -1236,13 +1236,215 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         assert.deepEqual(named, { result: 'done', error: null });
         assert.equal(dispatches.length, 2, 'the separate named-command route executes only its own request');
         assert.equal(dispatches[1][0], 'ADMIN');
-        assert.equal(dispatches[1].length, 2, 'the named-command route omits the message argument');
-        assert.equal(dispatches[1][2], undefined);
+        assert.equal(dispatches[1].length, 4, 'the named-command route omits text and supplies web channel context');
+        assert.equal(dispatches[1][2], null);
+        assert.deepEqual(dispatches[1][3], { channel: 'web', direct: true });
 
         assert.equal(await agent.handleMessage('Builder', 'Alex, build pack1/hall'), false);
         assert.equal(dispatches.length, 2, 'another known bot address is excluded in public mode');
         assert.equal(await agent.handleMessage('ADMIN', 'Alex, build pack1/hall', null, { channel: 'web', direct: true }), false);
         assert.equal(dispatches.length, 2, 'another known bot address is excluded in direct mode');
+    });
+
+    test('schematic refusals and named results emit once through both configured web-output branches', async (t) => {
+        const previousSettings = { ...settings };
+        const previousAgent = serverProxy.agent;
+        const previousGetSocket = serverProxy.getSocket;
+        const previousDirectory = process.env.SCHEMATICS_DIR;
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-web-output-'));
+        const emissions = [];
+        const whispers = [];
+        const chats = [];
+        const history = [];
+        const socket = { connected: true, emit: (...args) => emissions.push(args) };
+        serverProxy.getSocket = () => socket;
+        const agent = Object.create(Agent.prototype);
+        Object.assign(agent, {
+            name: 'Andy', shut_up: false,
+            bot: { modes: { behavior_log: '' }, chat: (message) => chats.push(message),
+                whisper: (name, message) => whispers.push([name, message]) },
+            prompter: { profile: { speak_model: null } },
+            history: { add(source, message) { history.push([source, message]); }, save() {} },
+        });
+        serverProxy.setAgent(agent);
+        process.env.SCHEMATICS_DIR = root;
+        t.after(async () => {
+            setSettings(previousSettings);
+            serverProxy.setAgent(previousAgent);
+            serverProxy.getSocket = previousGetSocket;
+            if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+            else process.env.SCHEMATICS_DIR = previousDirectory;
+            await fs.rm(root, { recursive: true, force: true });
+        });
+
+        setSettings({ ...previousSettings, only_chat_with: [], speak: false, chat_ingame: true,
+            max_ingame_chat_chars: 500, show_command_syntax: 'none' });
+        assert.equal(await agent.handleMessage('Builder', 'Andy, build pack1/hall grading'), false);
+        const refusal = history.find(([, message]) => /Schematic request refused/.test(message))?.[1];
+        assert.ok(refusal, 'the parser refusal is recorded in History');
+        assert.equal(history.filter(([, message]) => message === refusal).length, 1);
+        assert.equal(emissions.filter(([event, , message]) => event === 'bot-output' && message === refusal).length, 1);
+        assert.equal(chats.filter((message) => message === refusal).length, 1,
+            'the applicable in-game route receives one copy');
+
+        emissions.length = 0;
+        chats.length = 0;
+        whispers.length = 0;
+        setSettings({ ...settings, only_chat_with: ['Builder', 'ADMIN'], chat_ingame: false });
+        const named = await serverProxy.runNamedCommand('ADMIN', { name: '!listSchematics', params: {} });
+        assert.equal(named.error, null);
+        assert.match(named.result, /COMPILED SCHEMATICS/);
+        const deliveredResult = named.result.trim().replaceAll('\n', ' ');
+        assert.equal(emissions.filter(([event, , message]) => event === 'bot-output' && message === deliveredResult).length, 1,
+            'the named schematic result has one real transport emission');
+        assert.equal(history.filter(([, message]) => message === named.result).length, 1,
+            'the named schematic result has one History entry');
+        assert.deepEqual(whispers.filter(([, message]) => message === deliveredResult), [['Builder', deliveredResult]],
+            'the configured player gets the result exactly once');
+        assert.deepEqual(whispers.filter(([, message]) => message === '*ADMIN used listSchematics*'),
+            [['Builder', '*ADMIN used listSchematics*']], 'the existing command announcement is preserved');
+        assert.equal(whispers.some(([recipient]) => recipient === 'ADMIN'), false,
+            'ADMIN is never treated as an in-game whisper recipient');
+    });
+
+    test('consent prompts bind replies to source/channel/action and fail closed on stale, ambiguous, or failed delivery', async (t) => {
+        const previousSettings = { ...settings };
+        const previousAgents = serverProxy.agents;
+        const previousAgent = serverProxy.agent;
+        const previousGetSocket = serverProxy.getSocket;
+        setSettings({ ...previousSettings, only_chat_with: [], listen_cooldown: 0, max_commands: 1 });
+        serverProxy.agents = [];
+        const emissions = [];
+        const whispers = [];
+        const ordinary = [];
+        const history = [];
+        let failWhisper = false;
+        const socket = { connected: true, emit: (...args) => {
+            assert.ok(agent._schematicClearPrompt, 'pending consent exists before transport delivery');
+            emissions.push(args);
+        } };
+        serverProxy.getSocket = () => socket;
+        const bot = new EventEmitter();
+        Object.assign(bot, {
+            autoEat: { eat() {} }, modes: { behavior_log: '', flushBehaviorLog: () => '' }, interrupt_code: false,
+            whisper(source, message) {
+                if (failWhisper) throw new Error('whisper unavailable');
+                whispers.push([source, message]);
+            },
+            chat() {},
+        });
+        const agent = Object.create(Agent.prototype);
+        Object.assign(agent, {
+            name: 'Andy', bot, shut_up: true, player_messages: [], _schematicClearPrompt: null,
+            history: { add(source, message) { history.push([source, message]); }, save() {} },
+            self_prompter: { isActive: () => false, shouldInterrupt: () => true },
+        });
+        await agent._setupEventHandlers(null, null);
+        const originalRespond = agent.respondFunc;
+        agent.respondFunc = (...args) => { ordinary.push(args); return originalRespond(...args); };
+        serverProxy.setAgent(agent);
+        t.after(() => {
+            setSettings(previousSettings);
+            serverProxy.agents = previousAgents;
+            serverProxy.setAgent(previousAgent);
+            serverProxy.getSocket = previousGetSocket;
+        });
+        const tick = () => new Promise((resolve) => setImmediate(resolve));
+        const consentReply = (answer, pending = agent._schematicClearPrompt) => `${answer} ${pending.replyToken}`;
+
+        const adminApproved = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Admin prompt? yes/no' });
+        await tick();
+        assert.equal(whispers.length, 0, 'ADMIN prompt does not require or invoke whisper');
+        const adminPrompt = agent._schematicClearPrompt.message;
+        assert.match(adminPrompt, /yes schematic-consent-\d+.*no schematic-consent-\d+/);
+        assert.equal(emissions.filter(([event, , message]) => event === 'bot-output' && message === adminPrompt).length, 1);
+        assert.equal(history.filter(([, message]) => message === adminPrompt).length, 1);
+        const firstPending = agent._schematicClearPrompt;
+        assert.equal(await agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Second ADMIN prompt' }), false,
+            'a second indistinguishable ADMIN action is refused while the first is pending');
+        assert.equal(agent._schematicClearPrompt, firstPending);
+        await serverProxy.handleWebMessage({ from: 'not-ADMIN', message: 'yes' });
+        assert.equal(agent._schematicClearPrompt, firstPending, 'cross-source web reply cannot consume or approve');
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('yes', firstPending) });
+        assert.equal(await adminApproved, true, 'the matching web reply approves once');
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: 'yes' });
+        assert.equal(ordinary.length, 0, 'duplicate bare confirmation is not sent to ordinary command handling');
+
+        const nextAdminApproval = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Next ADMIN prompt' });
+        await tick();
+        const nextAdminPending = agent._schematicClearPrompt;
+        assert.notEqual(nextAdminPending.replyToken, firstPending.replyToken, 'each action has a distinct reply token');
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: 'yes' });
+        assert.strictEqual(agent._schematicClearPrompt, nextAdminPending, 'a stale bare yes cannot approve a later action');
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('yes', firstPending) });
+        assert.strictEqual(agent._schematicClearPrompt, nextAdminPending, 'a prior action token cannot approve a later action');
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('yes', nextAdminPending) });
+        assert.equal(await nextAdminApproval, true, 'a prompt-specific timely reply still approves');
+
+        const playerApproved = agent.requestSchematicConsent({ source: 'Builder', isCurrent: () => true, message: 'Player prompt? yes/no' });
+        await tick();
+        const playerPending = agent._schematicClearPrompt;
+        assert.deepEqual(whispers.at(-1), ['Builder', playerPending.message]);
+        assert.equal(emissions.filter(([event, , message]) => event === 'bot-output' && message === playerPending.message).length, 1,
+            'the player prompt reaches web output exactly once');
+        assert.equal(history.filter(([, message]) => message === playerPending.message).length, 1,
+            'the player prompt has one History entry');
+        await serverProxy.handleWebMessage({ from: 'Builder', message: consentReply('yes', playerPending) });
+        assert.equal(agent._schematicClearPrompt.source, 'Builder', 'web reply cannot answer a player whisper prompt');
+        bot.emit('chat', 'Builder', 'yes');
+        assert.equal(agent._schematicClearPrompt.source, 'Builder', 'public chat cannot answer a player whisper prompt');
+        bot.emit('whisper', 'OtherPlayer', 'yes');
+        assert.equal(agent._schematicClearPrompt.source, 'Builder', 'another player cannot answer the pending prompt');
+        bot.emit('whisper', 'Builder', consentReply('yes', playerPending));
+        assert.equal(await playerApproved, true);
+        bot.emit('whisper', 'Builder', 'yes');
+        assert.equal(ordinary.length, 0, 'duplicate whisper confirmation is not ordinary conversational input');
+
+        const denied = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Deny this action? yes/no' });
+        await tick();
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('no') });
+        assert.equal(await denied, false, 'a matching no denies without authorization');
+
+        let now = Date.now();
+        const clock = t.mock.method(Date, 'now', () => now);
+        const timely = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Timely action? yes/no' });
+        await tick();
+        now = agent._schematicClearPrompt.expiresAt - 1;
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('yes') });
+        assert.equal(await timely, true, 'a matching reply just before the deadline approves');
+
+        for (const [source, offset] of [['ADMIN', 0], ['ADMIN', 1], ['Builder', 1]]) {
+            const expired = agent.requestSchematicConsent({ source, isCurrent: () => true, message: 'Expire this action? yes/no' });
+            await tick();
+            const pending = agent._schematicClearPrompt;
+            now = pending.expiresAt + offset;
+            assert.equal(agent._schematicClearPrompt, pending, 'the timeout callback has not run');
+            if (source === 'ADMIN') await serverProxy.handleWebMessage({ from: source, message: consentReply('yes', pending) });
+            else bot.emit('whisper', source, consentReply('yes', pending));
+            assert.equal(await expired, false, 'a reply at or after the deadline denies the action');
+            assert.equal(agent._schematicClearPrompt, null, 'the expired pending action is cleared');
+        }
+        clock.mock.restore();
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: 'yes' });
+        assert.equal(ordinary.length, 0, 'an expired reply cannot authorize later work');
+
+        const cancelled = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Cancel this action? yes/no' });
+        await tick();
+        const cancelledToken = agent._schematicClearPrompt.replyToken;
+        agent.cancelSchematicConsent();
+        assert.equal(await cancelled, false);
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: `yes ${cancelledToken}` });
+        assert.equal(ordinary.length, 0, 'a post-cancellation reply is consumed but cannot authorize');
+
+        failWhisper = true;
+        const failedPlayer = agent.requestSchematicConsent({ source: 'Builder', isCurrent: () => true, message: 'Undeliverable whisper? yes/no' });
+        assert.equal(await failedPlayer, false, 'player whisper delivery failure denies the action');
+        assert.equal(agent._schematicClearPrompt, null);
+
+        socket.connected = false;
+        const failedAdmin = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Undeliverable web? yes/no' });
+        assert.equal(await failedAdmin, false, 'ADMIN web transport failure denies the action');
+        assert.equal(agent._schematicClearPrompt, null);
     });
 
     test('model command blocks remain on the existing named-parameter validation path', () => {

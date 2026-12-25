@@ -18,6 +18,7 @@ import { speak } from './speak.js';
 import { log, validateNameFormat, handleDisconnection } from './connection_handler.js';
 
 const SCHEMATIC_ACTION_COMMANDS = new Set(['!buildSchematic', '!continueSchematic', '!findSchematicSite']);
+const SCHEMATIC_USER_COMMANDS = new Set([...SCHEMATIC_ACTION_COMMANDS, '!listSchematics', '!previewSchematicMaterials']);
 
 // Run synchronous work immediately while retaining promise rejection and return semantics.
 const promiseFromSync = fn => new Promise(resolve => resolve(fn()));
@@ -179,12 +180,7 @@ export class Agent {
 		this.respondFunc = respondFunc;
 
         const respondOrConfirmSchematic = (username, message, channelContext = undefined) => {
-            const pending = this._schematicClearPrompt;
-            if (pending && username === pending.source) {
-                const answer = String(message).trim().toLowerCase();
-                if (/^(?:yes|y)$/.test(answer)) { pending.finish(true); return; }
-                if (/^(?:no|n)$/.test(answer)) { pending.finish(false); return; }
-            }
+            if (this.consumeSchematicConsentReply(username, message, channelContext)) return;
             return respondFunc(username, message, channelContext);
         };
         this.bot.on('whisper', (username, message) => respondOrConfirmSchematic(username, message,
@@ -254,24 +250,43 @@ export class Agent {
         this._schematicClearPrompt?.finish(false);
     }
 
+    consumeSchematicConsentReply(source, message, channelContext = undefined) {
+        const answer = String(message).trim().toLowerCase();
+        const reply = /^(yes|y|no|n)(?:\s+(schematic-consent-\d+))?$/.exec(answer);
+        if (!reply || !['web', 'whisper'].includes(channelContext?.channel)) return false;
+        const pending = this._schematicClearPrompt;
+        if (!pending || pending.source !== source || pending.channel !== channelContext?.channel) return true;
+        if (reply[2] !== pending.replyToken) return true;
+        let current = false;
+        try { current = pending.isCurrent(); } catch { /* fail closed */ }
+        if (!current || this.bot?.interrupt_code || !(Date.now() < pending.expiresAt)) pending.finish(false);
+        else pending.finish(reply[1] === 'yes' || reply[1] === 'y');
+        return true;
+    }
+
     requestSchematicClearConsent({ source, isCurrent }) {
         return this.requestSchematicConsent({ source, isCurrent,
-            message: 'This schematic site contains reviewed vegetation. Clear only those approved plants for this build? Reply yes or no within 30 seconds.' });
+            message: 'This schematic site contains reviewed vegetation. Clear only those approved plants for this build?' });
     }
 
     requestSchematicContinuationConsent({ source, isCurrent, record }) {
         const detail = record ? `${record.pack}/${record.name}@${record.release} (${record.mode}, ${record.orientation})` : 'the remembered schematic';
         return this.requestSchematicConsent({ source, isCurrent,
-            message: `Continue ${detail} at its remembered site after fresh validation? Reply yes or no within 30 seconds. No previous clearing approval is reused.` });
+            message: `Continue ${detail} at its remembered site after fresh validation? No previous clearing approval is reused.` });
     }
 
     async requestSchematicConsent({ source, isCurrent, message }) {
+        const channel = source === 'ADMIN' ? 'web' : 'whisper';
         const allowedSource = typeof source === 'string' && source.length > 0 && source !== this.name &&
             !serverProxy.isOtherAgent(source) &&
             (settings.only_chat_with.length === 0 || settings.only_chat_with.includes(source));
-        if (!allowedSource || typeof this.bot?.whisper !== 'function' || typeof isCurrent !== 'function' ||
+        if (!allowedSource || (channel === 'whisper' && typeof this.bot?.whisper !== 'function') ||
+            typeof isCurrent !== 'function' ||
             this.bot.interrupt_code || !isCurrent()) return false;
-        this.cancelSchematicConsent();
+        if (this._schematicClearPrompt) return false;
+        this._schematicConsentSequence = (this._schematicConsentSequence ?? 0) + 1;
+        const replyToken = `schematic-consent-${this._schematicConsentSequence}`;
+        const promptMessage = `${message} Reply "yes ${replyToken}" or "no ${replyToken}" within 30 seconds.`;
         return await new Promise((resolve) => {
             let settled = false;
             let timeout;
@@ -286,14 +301,31 @@ export class Agent {
                 try { current = isCurrent(); } catch { /* fail closed */ }
                 resolve(approved === true && current && !this.bot.interrupt_code);
             };
-            this._schematicClearPrompt = { source, finish };
+            this._schematicClearPrompt = { source, channel, replyToken, message: promptMessage,
+                actionIdentity: isCurrent, isCurrent,
+                expiresAt: Date.now() + 30_000, finish, expire: () => finish(false) };
             timeout = setTimeout(() => finish(false), 30_000);
             poll = setInterval(() => {
                 let current = false;
                 try { current = isCurrent(); } catch { /* fail closed */ }
                 if (!current || this.bot.interrupt_code) finish(false);
             }, 100);
-            try { this.bot.whisper(source, message); } catch { finish(false); }
+            void (async () => {
+                try {
+                    await this.history.add(this.name, promptMessage);
+                    if (!sendOutputToServer(this.name, promptMessage)) throw new Error('MindServer web output is unavailable');
+                    if (channel === 'whisper') this.bot.whisper(source, promptMessage);
+                } catch (error) {
+                    finish(false);
+                    const diagnostic = `Schematic consent was not obtained because prompt delivery failed${error?.message ? `: ${error.message}` : '.'}`;
+                    try { await this.history.add(this.name, diagnostic); } catch { /* remain fail closed */ }
+                    if (channel === 'web') {
+                        try { this.bot.chat?.(diagnostic); } catch { /* no safe in-game route */ }
+                    } else {
+                        await this.routeResponse(source, diagnostic);
+                    }
+                }
+            })();
         });
     }
 
@@ -333,11 +365,14 @@ export class Agent {
             });
             if (schematicRequest.kind === 'other-bot') return false;
             if (schematicRequest.kind === 'error') {
-                this.routeResponse(source, schematicRequest.message);
+                await this.history?.add?.(source, schematicRequest.message);
+                this.history?.save?.();
+                await this.routeResponse(source, schematicRequest.message);
                 return false;
             }
             if (schematicRequest.kind === 'request') {
-                await this.runUserCommand(source, buildCommand(schematicRequest.commandName, schematicRequest.params), message);
+                await this.runUserCommand(source, buildCommand(schematicRequest.commandName, schematicRequest.params), message,
+                    channelContext);
                 return true;
             }
             const user_command_name = containsLegacyCommand(message);
@@ -346,7 +381,7 @@ export class Agent {
                     this.routeResponse(source, `Command '${user_command_name}' does not exist.`);
                     return false;
                 }
-                await this.runUserCommand(source, parseLegacyCommand(message), message);
+                await this.runUserCommand(source, parseLegacyCommand(message), message, channelContext);
                 return true;
             }
         }
@@ -454,12 +489,16 @@ export class Agent {
      * @param {string} message - what they wrote, if they typed it. Defaults to a newAction's prompt.
      * @returns {Promise<string | undefined>} what the command reported.
      */
-    async runUserCommand(source, command, message = null) {
+    async runUserCommand(source, command, message = null, channelContext = undefined) {
         if (command.error) {
-            this.routeResponse(source, command.error);
+            if (SCHEMATIC_USER_COMMANDS.has(command.commandName)) {
+                await this.history?.add?.(source, command.error);
+                this.history?.save?.();
+            }
+            await this.routeResponse(source, command.error);
             return command.error;
         }
-        this.routeResponse(source, `*${source} used ${command.commandName.substring(1)}*`);
+        await this.routeResponse(source, `*${source} used ${command.commandName.substring(1)}*`);
         // the model does not see a command someone else runs on it. It is told with its next prompt, in the recent
         // behaviors log, or it would not know why it is standing still or has stopped talking
         this.bot.modes.behavior_log += `${source} ran the command ${formatCommand(command)} on you.\n`;
@@ -471,12 +510,22 @@ export class Agent {
             cancelSchematicBuild(this, command.commandName === '!stop' ? 'explicit-stop' : 'replacement');
         }
         const previousSource = this._schematicCommandSource;
+        const previousChannel = this._schematicCommandChannel;
         this._schematicCommandSource = source;
+        this._schematicCommandChannel = channelContext?.channel ?? (source === 'ADMIN' ? 'web' : 'whisper');
         let result;
         try { result = await executeCommand(this, command); }
-        finally { this._schematicCommandSource = previousSource; }
-        if (result)
-            this.routeResponse(source, result);
+        finally {
+            this._schematicCommandSource = previousSource;
+            this._schematicCommandChannel = previousChannel;
+        }
+        if (result) {
+            await this.routeResponse(source, result);
+            if (SCHEMATIC_USER_COMMANDS.has(command.commandName)) {
+                await this.history?.add?.('system', result);
+                this.history?.save?.();
+            }
+        }
         return result;
     }
 
@@ -496,7 +545,7 @@ export class Agent {
                 command_text = `*used ${command.commandName.substring(1)}*`;
 
             if (message || command_text)
-                this.openChat(message, command_text);
+                return this.openChat(message, command_text);
         });
     }
 
@@ -513,6 +562,7 @@ export class Agent {
 
         if (settings.only_chat_with.length > 0) {
             for (let username of settings.only_chat_with) {
+                if (username === 'ADMIN') continue;
                 this.bot.whisper(username, message);
             }
             sendOutputToServer(this.name, message);
