@@ -263,6 +263,25 @@ test('creative flight checks fractional standing height for ceiling collisions',
     assert.equal(f.events.includes('fly'), false, 'fractional body overlap with the ceiling must refuse before flight');
 });
 
+test('production creative access rejects diagonal swept-volume grazing before flight or edits', async (t) => {
+    const world = new Map([
+        ['2,64,4', 'stone'],
+        // Leave only the reported (7.5,64,8.5) standoff available.
+        ['5,64,8', 'stone'], ['6,64,7', 'stone'], ['6,64,9', 'stone'], ['6,65,8', 'stone'],
+    ]);
+    const f = await productionBuildFixture(t, world, { botPosition: { x: 0.513, y: 64, z: 0.517 },
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; } });
+    f.bot.entity.isFlying = true;
+
+    await assert.rejects(createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: { x: 6, y: 64, z: 8 }, reviewedSpatialPolicy: reviewedFlightPolicy([], {
+            min: { x: 0, y: 64, z: 0 }, maxExclusive: { x: 9, y: 67, z: 10 },
+        }),
+    }), /no collision-safe creative flight route/);
+    assert.equal(f.events.includes('fly'), false, 'a diagonal grazing collision must refuse before flight');
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 }, 'a refused route must not dig or place');
+});
+
 test('creative flight refuses route segments that cross into the reviewed envelope', async (t) => {
     const f = await productionBuildFixture(t, new Map(), { botPosition: { x: -0.5, y: 64, z: 0.5 },
         onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; } });

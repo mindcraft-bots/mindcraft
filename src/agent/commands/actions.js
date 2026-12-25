@@ -411,23 +411,35 @@ function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatial
     if (!Number.isSafeInteger(samples) || samples > 8192) return false;
     const occupied = new Set(reviewedSpatialPolicy.footprint.filter((cell) => cell && !schematicAir.has(cell.name))
         .map((cell) => `${cell.position.x},${cell.position.y},${cell.position.z}`));
-    for (let index = 0; index <= samples; index++) {
-        const ratio = samples === 0 ? 1 : index / samples;
-        const x = start.x + (destination.x - start.x) * ratio;
-        const y = start.y + (destination.y - start.y) * ratio;
-        const z = start.z + (destination.z - start.z) * ratio;
-        const bodyMaxY = y + bodyHeight;
-        // Every point in the swept standing body must remain inside the reviewed envelope;
-        // entering the envelope from an unreviewed route is not permitted.
-        if (x - halfWidth < bounds.min.x || x + halfWidth > bounds.maxExclusive.x ||
-            y < bounds.min.y || bodyMaxY > bounds.maxExclusive.y ||
-            z - halfWidth < bounds.min.z || z + halfWidth > bounds.maxExclusive.z) return false;
-        const minX = Math.floor(x - halfWidth);
-        const maxX = Math.ceil(x + halfWidth) - 1;
-        const minZ = Math.floor(z - halfWidth);
-        const maxZ = Math.ceil(z + halfWidth) - 1;
-        const minY = Math.floor(y);
-        const maxY = Math.ceil(bodyMaxY) - 1;
+    const sampleAt = (index) => {
+        const ratio = samples === 0 ? 0 : index / samples;
+        return { x: start.x + (destination.x - start.x) * ratio,
+            y: start.y + (destination.y - start.y) * ratio,
+            z: start.z + (destination.z - start.z) * ratio };
+    };
+    // Check a conservative AABB for the entire swept body between adjacent samples.
+    // Point-only samples can miss a brief diagonal corner graze even when the step is
+    // smaller than the body width, so include every voxel touched by each segment box.
+    for (let index = 0; index < Math.max(1, samples); index++) {
+        const from = sampleAt(index);
+        const to = sampleAt(index + 1);
+        const minBodyX = Math.min(from.x, to.x) - halfWidth;
+        const maxBodyX = Math.max(from.x, to.x) + halfWidth;
+        const minBodyY = Math.min(from.y, to.y);
+        const maxBodyY = Math.max(from.y, to.y) + bodyHeight;
+        const minBodyZ = Math.min(from.z, to.z) - halfWidth;
+        const maxBodyZ = Math.max(from.z, to.z) + halfWidth;
+        // Every swept segment must stay inside the reviewed envelope; entering the
+        // envelope from an unreviewed route is not permitted.
+        if (minBodyX < bounds.min.x || maxBodyX > bounds.maxExclusive.x ||
+            minBodyY < bounds.min.y || maxBodyY > bounds.maxExclusive.y ||
+            minBodyZ < bounds.min.z || maxBodyZ > bounds.maxExclusive.z) return false;
+        const minX = Math.floor(minBodyX);
+        const maxX = Math.ceil(maxBodyX) - 1;
+        const minZ = Math.floor(minBodyZ);
+        const maxZ = Math.ceil(maxBodyZ) - 1;
+        const minY = Math.floor(minBodyY);
+        const maxY = Math.ceil(maxBodyY) - 1;
         for (let blockX = minX; blockX <= maxX; blockX++) {
             for (let blockZ = minZ; blockZ <= maxZ; blockZ++) {
                 for (let blockY = minY; blockY <= maxY; blockY++) {
