@@ -54,11 +54,9 @@ function makeAgent() {
     agent.kills = [];
     agent.messages = [];
     agent.cleanKill = (msg) => { agent.kills.push(msg); };
-    // eslint-disable-next-line require-await -- Preserve the develop baseline's async test double.
     agent.handleMessage = async (source, message) => { agent.messages.push(message); return false; };
     agent.openChat = () => {};
     agent.history = { add() {}, save() {}, getHistory: () => [] };
-    // eslint-disable-next-line require-await -- Preserve the develop baseline's async test double.
     agent.prompter = { getInitModes: () => null, skill_libary: { getAllSkillDocs: async () => [] } };
     agent.task = { data: null };
     agent.npc = { init() {} };
@@ -135,7 +133,7 @@ agentTest('a new action does not wait for the model to finish writing code', asy
     // the model takes longer to write code than this test waits. In play it takes longer than the 10 seconds an
     // action gets to stop in, which got the agent killed
     let asked = 0;
-    agent.prompter.promptCoding = async () => { asked++; await sleep(2500); return '```await Promise.resolve(); log(bot, "written " + ' + asked + ');```'; };
+    agent.prompter.promptCoding = async () => { asked++; await sleep(2500); return '```log(bot, "written " + ' + asked + ');```'; };
     let first = 'unset';
     const writing = agent.actions.runAction('action:newAction', async () => { first = await agent.coder.generateCode(agent.history); });
     await sleep(500);
