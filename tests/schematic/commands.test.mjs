@@ -1848,13 +1848,13 @@ await (async () => {
 
 test('schematic suite inventory and npm runners contain only current destinations', async () => {
     const expectedDirectoryEntries = [
-        'README.md', 'catalog-and-registry.test.mjs', 'commands.test.mjs', 'executor-and-recovery.test.mjs',
-        'nbt-and-formats.test.mjs', 'planner-and-search.test.mjs', 'site-validation-and-grading.test.mjs',
+        'README.md', 'catalog-and-registry.test.mjs', 'commands.test.mjs', 'executor-and-scaffolding.test.mjs',
+        'nbt-and-formats.test.mjs', 'planner-and-search.test.mjs', 'recovery-and-memory.test.mjs', 'site-validation-and-grading.test.mjs',
         'transforms-and-symmetry.test.mjs',
     ];
     const expectedSuites = [
-        'catalog-and-registry.test.mjs', 'commands.test.mjs', 'executor-and-recovery.test.mjs',
-        'nbt-and-formats.test.mjs', 'planner-and-search.test.mjs', 'site-validation-and-grading.test.mjs',
+        'catalog-and-registry.test.mjs', 'commands.test.mjs', 'executor-and-scaffolding.test.mjs',
+        'nbt-and-formats.test.mjs', 'planner-and-search.test.mjs', 'recovery-and-memory.test.mjs', 'site-validation-and-grading.test.mjs',
         'transforms-and-symmetry.test.mjs',
     ];
     const directoryEntries = await fs.readdir(new URL('.', import.meta.url));
@@ -1864,11 +1864,7 @@ test('schematic suite inventory and npm runners contain only current destination
     assert.deepEqual(suiteFiles, expectedSuites);
 
     const readme = await fs.readFile(new URL('./README.md', import.meta.url), 'utf8');
-    const documentedSuites = [
-        ...expectedSuites.filter((suite) => !['planner-and-search.test.mjs', 'site-validation-and-grading.test.mjs'].includes(suite)),
-        'planner-and-site.test.mjs',
-    ];
-    for (const suite of documentedSuites) {
+    for (const suite of expectedSuites) {
         assert.ok(readme.includes(suite), `README documents ${suite}`);
     }
     for (const command of ['npm test', 'npm run test:schematic', 'npm run test:ownership']) {

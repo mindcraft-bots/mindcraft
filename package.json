@@ -44,7 +44,7 @@
         "start": "node main.js",
         "test": "node --test \"tests/unit/*.test.js\" && npm run test:schematic",
         "test:schematic": "node --test tests/schematic/*.test.mjs",
-        "test:ownership": "node --test tests/schematic/executor-and-recovery.test.mjs tests/schematic/commands.test.mjs tests/ownership.test.mjs",
+        "test:ownership": "node --test tests/schematic/recovery-and-memory.test.mjs tests/schematic/commands.test.mjs tests/ownership.test.mjs",
         "test:agent": "node tests/agent/run.js",
         "test:all": "node --test \"tests/unit/*.test.js\" && node tests/agent/run.js",
         "challenge": "node tests/challenges/courses/run.js",
