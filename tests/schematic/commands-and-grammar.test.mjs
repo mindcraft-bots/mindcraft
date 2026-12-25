@@ -337,9 +337,28 @@ test('empty finder output separates validated geometry from missing survival res
 
     assert.match(result, /Suitable site geometry found at 0, 66, 0 \(base 0, 64, 0; elevation 2\); anchor and build volume are clear\./);
     assert.match(result, /Missing survival resources: Elevated survival pillar requires 2 eligible disposable blocks after schematic reservations; 0 are available; 2 more are needed\./);
-    assert.doesNotMatch(result, /No complete safe site was found|Choose a current site with/);
+    assert.doesNotMatch(result, /No complete safe site was found|No complete rejection diagnostic is available|Choose a current site with/);
     assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
     assert.equal(f.observations().inventoryReads, 1);
+    await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
+});
+
+test('budget-truncated finder retains validated resource shortage without a no-evidence diagnostic', async (t) => {
+    const previousSettings = settings;
+    // Reject the later clearing attempt so the shared read budget stops the search after the shortage.
+    setSettings({ ...previousSettings, schematic_search_threshold: 1 });
+    t.after(() => setSettings(previousSettings));
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), { inventoryItems: [] });
+    const result = await executeCommand(f.agent, buildCommand('!findSchematicSite', {
+        pack: 'pack', name: 'house', elevation: 2, maxTier: 'grading', gradingMaxReads: 9,
+        search: true, radius: 1, x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /Suitable site geometry found at 0, 66, 0 \(base 0, 64, 0; elevation 2\); anchor and build volume are clear\./);
+    assert.match(result, /Missing survival resources: Elevated survival pillar requires 2 eligible disposable blocks after schematic reservations; 0 are available; 2 more are needed\./);
+    assert.match(result, /Discovery stopped at its read_budget limit/);
+    assert.doesNotMatch(result, /No complete safe site was found|No complete rejection diagnostic is available|Choose a current site with/);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
     await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
 });
 
