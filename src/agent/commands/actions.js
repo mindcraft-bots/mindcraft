@@ -441,6 +441,21 @@ function resolveTargetOrigin(bot, coordinates) {
     return Object.freeze({ x: Math.floor(target[0]), y: Math.floor(target[1]), z: Math.floor(target[2]) });
 }
 
+function validatedResourceEvidence(error) {
+    const evidence = error?.evidence;
+    const shortfall = evidence?.resourceShortfall;
+    const validPoint = (point) => point && ['x', 'y', 'z'].every((axis) => Number.isSafeInteger(point[axis]));
+    if (evidence?.reason !== 'insufficient_resources' || !validPoint(evidence.baseOrigin) ||
+        !validPoint(evidence.placementOrigin) || !Number.isSafeInteger(evidence.elevation) || evidence.elevation < 0 ||
+        evidence.baseOrigin.x !== evidence.placementOrigin.x || evidence.baseOrigin.z !== evidence.placementOrigin.z ||
+        evidence.baseOrigin.y + evidence.elevation !== evidence.placementOrigin.y ||
+        !shortfall || !Number.isSafeInteger(shortfall.required) || !Number.isSafeInteger(shortfall.available) ||
+        !Number.isSafeInteger(shortfall.missing) || shortfall.required <= shortfall.available ||
+        shortfall.missing !== shortfall.required - shortfall.available ||
+        typeof shortfall.diagnostic !== 'string' || !shortfall.diagnostic.trim()) return null;
+    return { evidence, shortfall };
+}
+
 function formatSchematicSearchEvidence(error) {
     const evidence = error?.evidence;
     if (!evidence || typeof evidence !== 'object') return '';
@@ -449,9 +464,20 @@ function formatSchematicSearchEvidence(error) {
     const requested = coordinate(evidence.requestedOrigin);
     const placement = coordinate(evidence.placementOrigin);
     const lines = [];
-    if (placement) lines.push(`Nearest evaluated candidate placement: ${placement}.`);
+    const resource = validatedResourceEvidence(error);
+    if (resource) {
+        const { shortfall } = resource;
+        const base = coordinate(evidence.baseOrigin);
+        const effective = coordinate(evidence.placementOrigin);
+        lines.push(`Site geometry at ${effective} (base ${base}, elevation ${evidence.elevation}) is suitable: the anchor, elevation shaft, build volume, and required support checks are clear.`);
+        const diagnostic = shortfall.diagnostic.trim();
+        const withMissing = diagnostic.replace(/(\b\d+\s+are available)\./,
+            `$1; ${shortfall.missing} more are needed.`);
+        lines.push(`Missing survival resources: ${withMissing === diagnostic
+            ? `${diagnostic} ${shortfall.missing} more are needed.` : withMissing}`);
+    } else if (placement) lines.push(`Nearest evaluated candidate placement: ${placement}.`);
     else if (requested) lines.push(`Requested placement: ${requested}.`);
-    if (evidence.reason === 'obstruction' && typeof evidence.blocker?.name === 'string') {
+    if (!resource && evidence.reason === 'obstruction' && typeof evidence.blocker?.name === 'string') {
         const blockerPosition = coordinate(evidence.blocker.position);
         lines.push(`Blocker: ${evidence.blocker.name}${blockerPosition ? ` at ${blockerPosition}` : ''}.`);
         if (evidence.remedy?.clearing === 'could_help_with_consent') {
@@ -461,11 +487,11 @@ function formatSchematicSearchEvidence(error) {
         } else {
             lines.push('A remedy is unproven; no destructive mode is available through this command.');
         }
-    } else if (evidence.reason === 'missing_support' && Number.isSafeInteger(evidence.missingSupportCount)) {
+    } else if (!resource && evidence.reason === 'missing_support' && Number.isSafeInteger(evidence.missingSupportCount)) {
         lines.push(`Completed support inspection found ${evidence.missingSupportCount} unsupported placement${evidence.missingSupportCount === 1 ? '' : 's'}; clearing or destructive removal cannot supply support.`);
-    } else if (evidence.reason === 'bounds') {
+    } else if (!resource && evidence.reason === 'bounds') {
         lines.push('No candidate could be evaluated within the verified dimension bounds.');
-    } else if (evidence.reason === 'unavailable') {
+    } else if (!resource && evidence.reason === 'unavailable') {
         const observation = coordinate(evidence.observationPosition);
         if (observation || evidence.searchStopped !== true || placement) {
             lines.push(`Required world observations were unavailable${observation ? ` at ${observation}` : ''}; no blocker or support count is inferred.`);
@@ -609,7 +635,9 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
             skills.log(agent.bot, `Schematic ${build.pack}/${build.name}@${build.version} completed (${result.completedWork.length} confirmed cells) at ${result.origin.x},${result.origin.y},${result.origin.z} (${build.orientation}, ${result.mode}).`);
         }
     } catch (error) {
-        const message = `Schematic build failed: ${describeSchematicFailure(error)}${formatSchematicSearchEvidence(error)}`;
+        const message = validatedResourceEvidence(error)
+            ? `Schematic build blocked by missing survival resources.${formatSchematicSearchEvidence(error)}`
+            : `Schematic build failed: ${describeSchematicFailure(error)}${formatSchematicSearchEvidence(error)}`;
         skills.log(agent.bot, message);
         return message;
     } finally {
@@ -654,7 +682,9 @@ async function findSchematicSite(agent, { pack, name, prefix, format, mode, orie
         skills.log(agent.bot, message);
         return message;
     } catch (error) {
-        const message = `Schematic site finding failed: ${error.message}${formatSchematicSearchEvidence(error)}`;
+        const message = validatedResourceEvidence(error)
+            ? `Schematic site selection blocked by missing survival resources.${formatSchematicSearchEvidence(error)}`
+            : `Schematic site finding failed: ${error.message}${formatSchematicSearchEvidence(error)}`;
         skills.log(agent.bot, message);
         return message;
     }
