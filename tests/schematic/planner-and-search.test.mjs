@@ -1065,3 +1065,215 @@ test('the content root is accepted only through the core directory setting', () 
         { code: 'SCHEMATIC_INVALID_CONFIG', field: 'schematic_content_root' });
 });
 }
+
+// Migrated unique cases from modes.spec.mjs; the fixture remains request-local.
+await (async () => {
+    const assert = (await import('node:assert/strict')).default;
+    const test = (await import('node:test')).default;
+    const { assertSchematicExecutableMode, executeSchematic } = await import('../../src/agent/library/schematic/executor.js');
+    const { resolveSchematicPlacementOptions } = await import('../../src/agent/library/schematic/placement-options.js');
+
+    class Vec3 {
+        constructor(x, y, z) { Object.assign(this, { x, y, z }); }
+    }
+
+    const key = ({ x, y, z }) => `${x},${y},${z}`;
+    const names = ['air', 'stone', 'poppy', 'chest', 'dirt', 'water'];
+    const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
+        name, stateId, defaultState: stateId, diggable: true,
+        boundingBox: name === 'air' ? 'empty' : 'block',
+    }]));
+    const registry = {
+        blocksByName: definitions,
+        blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
+        dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: 128 } },
+    };
+
+    function block(name) {
+        const definition = definitions[name];
+        return { ...definition, properties: {}, getProperties: () => ({}), entity: null, blockEntity: null, nbt: null };
+    }
+
+    function fixture({ mode = 'delicate', world = new Map(), cells = ['stone'] } = {}) {
+        const reads = [];
+        let writes = 0;
+        const bot = {
+            world: {}, game: { dimension: 'overworld', minY: 0, height: 128 }, _client: { socket: {} },
+            entity: { position: { x: 0.5, y: 64, z: 0.5 }, eyeHeight: 1.62, width: 0.6, height: 1.8 },
+            entities: {}, version: '1.21.6', registry, health: 20, interrupt_code: false,
+            blockAt(position) { reads.push(key(position)); return world.get(key(position)) ?? block('air'); },
+            dig() { writes++; throw new Error('planning must not dig'); },
+            placeBlock() { writes++; throw new Error('planning must not place'); },
+        };
+        const origin = { x: 0, y: 64, z: 0 };
+        const schematic = { version: '1.21.6', origin, size: { x: cells.length, y: 1, z: 1 },
+            cells: cells.map((name, index) => ({ index, position: { x: index, y: 64, z: 0 },
+                name, stateId: definitions[name].stateId, properties: {} })) };
+        return { bot, schematic, reads, writes: () => writes, options: { policy: mode, Vec3Class: Vec3,
+            now: () => 0, yieldControl: async () => {} } };
+    }
+
+    test('grading and destructive are executable policy choices while unknown policies fail closed', () => {
+        for (const mode of ['grading', 'destructive']) {
+            assert.doesNotThrow(() => assertSchematicExecutableMode(mode));
+            assert.equal(resolveSchematicPlacementOptions({ mode }, {}).mode, mode);
+        }
+        const f = fixture();
+        assert.throws(() => executeSchematic(f.bot, f.schematic, { placementOptions: { mode: 'unsupported' } }),
+            { code: 'SCHEMATIC_INVALID_OPTION' });
+        assert.deepEqual(f.reads, []);
+        assert.equal(f.writes(), 0);
+    });
+
+    test('executor validates and accepts complete feature provenance', async () => {
+        const f = fixture({ world: new Map([['0,64,0', block('stone')], ['0,63,0', block('stone')]]) });
+        const placementOptions = resolveSchematicPlacementOptions({ gradingMaxReads: 100, continuationPolicy: 'deny' }, {});
+        const options = { config: {}, placementOptions, Vec3Class: Vec3, placeCell: () => {},
+            cleanup: () => {}, now: () => 0, yieldControl: async () => {} };
+        assert.throws(() => executeSchematic(f.bot, f.schematic, { ...options,
+            placementOptions: { ...placementOptions, sources: { ...placementOptions.sources, gradingMaxReads: 'invalid' } },
+        }), /invalid provenance metadata/);
+        assert.throws(() => executeSchematic(f.bot, f.schematic, { ...options,
+            placementOptions: { ...placementOptions, gradingMaxReads: 0 },
+        }), { code: 'SCHEMATIC_INVALID_OPTION', field: 'gradingMaxReads' });
+        assert.deepEqual(f.reads, []);
+        const result = await executeSchematic(f.bot, f.schematic, options);
+        assert.equal(result.status, 'completed');
+        assert.ok(f.reads.length > 0);
+        assert.equal(f.writes(), 0);
+    });
+})();
+
+// Migrated unique placement-option coverage from placement-options.spec.mjs.
+await (async () => {
+    const assert = (await import('node:assert/strict')).default;
+    const test = (await import('node:test')).default;
+    const { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS, resolveSchematicPlacementOptions } =
+        await import('../../src/agent/library/schematic/placement-options.js');
+
+    test('shared settings resolve independently and record their source', () => {
+        const configured = {
+            schematic_placement_mode: 'clearing',
+            schematic_continuation_policy: 'allow',
+            schematic_search_radius: 6,
+            schematic_search_threshold: 21,
+            schematic_search_strategy: 'bisect',
+            schematic_search_step: 5,
+            schematic_search_policy: 'exhaustive',
+            schematic_search_bisect_depth: 3,
+            schematic_search_options: 4,
+            schematic_search_max_tier: 'destructive',
+            schematic_search_min_spacing: 12,
+            schematic_grading_max_cut: 1,
+            schematic_grading_max_fill: 3,
+            schematic_grading_max_reads: 5000,
+            schematic_grading_max_edits: 200,
+            schematics_dir: 'schematics/packs',
+        };
+        const result = resolveSchematicPlacementOptions({}, configured);
+        assert.deepEqual(Object.fromEntries(Object.keys(DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS)
+            .map((key) => [key, result[key]])), {
+            mode: 'clearing', continuationPolicy: 'allow', radius: 6, threshold: 21, strategy: 'bisect',
+            step: 5, selection: 'exhaustive', bisectDepth: 3, options: 4, maxTier: 'destructive', minSpacing: 12,
+            gradingMaxCut: 1, gradingMaxFill: 3, gradingMaxReads: 5000, gradingMaxEdits: 200,
+        });
+        assert.equal(result.modeSource, 'settings');
+        assert.ok(Object.values(result.sources).every((source) => source === 'settings'));
+        assert.equal(result.allowsReviewedVegetationClearing, true);
+    });
+
+    test('named arguments override settings and defaults without losing zero radius', () => {
+        const result = resolveSchematicPlacementOptions({
+            mode: 'raise', radius: 0, threshold: 2, strategy: 'all', step: 1,
+            selection: 'first_valid', bisectDepth: 0, continuationPolicy: 'deny', options: 2,
+            maxTier: 'raise', minSpacing: 3, gradingMaxCut: 0, gradingMaxFill: 1,
+            gradingMaxReads: 2, gradingMaxEdits: 3,
+        }, {
+            schematic_placement_mode: 'clearing', schematic_search_radius: 6,
+            schematic_search_threshold: 19, schematic_search_strategy: 'stepped',
+            schematic_search_step: 4, schematic_search_policy: 'exhaustive',
+            schematic_search_bisect_depth: 1, schematic_continuation_policy: 'allow',
+            schematic_search_options: 5, schematic_search_max_tier: 'destructive',
+            schematic_search_min_spacing: 8, schematic_grading_max_cut: 2,
+            schematic_grading_max_fill: 2, schematic_grading_max_reads: 4096,
+            schematic_grading_max_edits: 128,
+        });
+        assert.deepEqual(Object.fromEntries(Object.keys(DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS)
+            .map((key) => [key, result[key]])), {
+            mode: 'raise', continuationPolicy: 'deny', radius: 0, threshold: 2, strategy: 'all',
+            step: 1, selection: 'first_valid', bisectDepth: 0, options: 2, maxTier: 'raise', minSpacing: 3,
+            gradingMaxCut: 0, gradingMaxFill: 1, gradingMaxReads: 2, gradingMaxEdits: 3,
+        });
+        assert.equal(result.modeSource, 'argument');
+        assert.ok(Object.values(result.sources).every((source) => source === 'argument'));
+        assert.equal(result.allowsReviewedVegetationClearing, false);
+        assert.equal(resolveSchematicPlacementOptions({ radius: null }, { schematic_search_radius: 8 }).radius, 8);
+    });
+
+    test('excluded and unknown command parameters are rejected rather than ignored', () => {
+        for (const key of ['siteFinder', 'balancedRadius']) {
+            assert.throws(() => resolveSchematicPlacementOptions({ [key]: 1 }, {}),
+                (error) => error.code === 'SCHEMATIC_INVALID_OPTION' && error.field === key);
+        }
+    });
+
+    test('excluded and unknown schematic settings are rejected rather than ignored', () => {
+        for (const key of ['schematic_balanced_radius', 'schematic_balanced_mode', 'schematic_unknown_option']) {
+            assert.throws(() => resolveSchematicPlacementOptions({}, { [key]: 1 }),
+                (error) => error.code === 'SCHEMATIC_INVALID_CONFIG' && error.field === key);
+        }
+    });
+})();
+
+// Migrated unique generic selection case from planner.spec.mjs.
+await (async () => {
+    const assert = (await import('node:assert/strict')).default;
+    const test = (await import('node:test')).default;
+    const { planSchematicSite } = await import('../../src/agent/library/schematic/planner.js');
+
+    class Vec3 {
+        constructor(x, y, z) { Object.assign(this, { x, y, z }); }
+    }
+
+    const key = ({ x, y, z }) => `${x},${y},${z}`;
+    const definitions = Object.fromEntries(['air', 'stone', 'poppy', 'chest'].map((name, stateId) =>
+        [name, { name, stateId }]));
+    const registry = {
+        blocksByName: definitions,
+        blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
+        dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: 128 } },
+    };
+    function block(name) {
+        const definition = definitions[name];
+        return { name, stateId: definition.stateId, diggable: true, boundingBox: name === 'air' ? 'empty' : 'block',
+            entity: null, getProperties: () => ({}) };
+    }
+    function fixture(length = 1, values = new Map()) {
+        let writes = 0;
+        const bot = {
+            world: {}, game: { dimension: 'overworld', minY: 0, height: 128 }, _client: { socket: {} }, entity: {},
+            version: '1.21.6', registry, health: 20, interrupt_code: false,
+            blockAt(position) { return values.has(key(position)) ? values.get(key(position)) : block('stone'); },
+            dig() { writes++; throw new Error('planner must not dig'); },
+            placeBlock() { writes++; throw new Error('planner must not place'); },
+        };
+        const schematic = { version: '1.21.6', origin: { x: 0, y: 64, z: 0 }, size: { x: length, y: 1, z: 1 },
+            cells: Array.from({ length }, (_, index) => ({ index, position: { x: index, y: 64, z: 0 },
+                name: 'stone', stateId: definitions.stone.stateId, properties: {} })) };
+        return { bot, schematic, writes: () => writes };
+    }
+
+    test('generic site selection scores grading candidates by bounded preparation edits', async () => {
+        const f = fixture(1);
+        const result = await planSchematicSite(f.bot, f.schematic, {
+            policy: 'grading', search: true, radius: 1, strategy: 'all', step: 1, selection: 'exhaustive',
+            evaluate: (candidate) => ({ complete: true, site: { complete: true,
+                plan: candidate, grading: { editCount: candidate.origin.x === 0 && candidate.origin.z === 0 ? 2 : 1 } } }),
+        });
+
+        assert.equal(result.site.grading.editCount, 1);
+        assert.equal(result.search.candidatesVisited, 5);
+        assert.equal(result.complete, true);
+        assert.equal(f.writes(), 0);
+    });
+})();
