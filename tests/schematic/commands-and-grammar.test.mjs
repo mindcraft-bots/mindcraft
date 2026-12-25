@@ -1540,6 +1540,8 @@ test('schematic suite inventory and npm runners contain only current destination
     }
     assert.match(readme, /offline fixtures/i, 'README describes the offline test scope');
     assert.match(readme, /live Minecraft-world behavior/i, 'README distinguishes live-world verification');
+    assert.equal(directoryEntries.includes('coverage-migration.md'), false,
+        'the migration ledger is absent');
     const manifest = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
     const expectedRunner = 'node --test tests/schematic/*.test.mjs';
     assert.equal(manifest.scripts['test:schematic'], expectedRunner);
