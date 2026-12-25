@@ -112,7 +112,8 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     });
     const events = [];
     bot.pathfinder = { setGoal() {} };
-    if (onFly) bot.creative = { flyTo: async (position) => { events.push('fly'); await onFly({ bot, position, world }); } };
+    if (onFly) bot.creative = { flyTo: async (position) => { events.push('fly'); await onFly({ bot, position, world }); },
+        stopFlying: () => { events.push('stopFlying'); } };
     const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
     const agent = { name: 'Andy', bot, _schematicCommandSource: 'Builder', schematicOperationMemory: memory,
         requestSchematicContinuationConsent: () => true,
@@ -178,6 +179,49 @@ test('creative access bounds standoff attempts per action and stops retrying aft
     await assert.rejects(createSchematicReachAccessAdapter({ bot: cancelled.bot, maxAttempts: 3 })(target),
         /lifecycle or world changed/);
     assert.equal(cancelled.events.filter((event) => event === 'fly').length, 1);
+});
+
+test('creative flight timeout and cancellation stop and drain movement before access returns', async (t) => {
+    for (const interruption of ['timeout', 'cancellation']) {
+        await t.test(interruption, async (subtest) => {
+            const f = await productionBuildFixture(subtest, new Map(), { onFly: () => {} });
+            f.bot.entity.isFlying = true;
+            let stopRequested = false;
+            let flightSettled = false;
+            let stopCalls = 0;
+            f.bot.creative.flyTo = async (destination) => {
+                // Model Mineflayer's incremental flight loop, which keeps reading its target
+                // until drained rather than cancelling merely because the caller stops awaiting.
+                while (Math.hypot(destination.x - f.bot.entity.position.x,
+                    destination.y - f.bot.entity.position.y, destination.z - f.bot.entity.position.z) > 0.5) {
+                    await new Promise((resolve) => setTimeout(resolve, 5));
+                    const current = f.bot.entity.position;
+                    const delta = { x: destination.x - current.x, y: destination.y - current.y, z: destination.z - current.z };
+                    const distance = Math.hypot(delta.x, delta.y, delta.z);
+                    if (distance > 0) f.bot.entity.position = { x: current.x + delta.x / distance * Math.min(0.5, distance),
+                        y: current.y + delta.y / distance * Math.min(0.5, distance),
+                        z: current.z + delta.z / distance * Math.min(0.5, distance) };
+                }
+                f.bot.entity.position = { x: destination.x, y: destination.y, z: destination.z };
+                flightSettled = true;
+            };
+            f.bot.creative.stopFlying = () => { stopCalls++; stopRequested = true; };
+            const target = { position: { x: 0, y: 100, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy(),
+                timeoutMs: interruption === 'timeout' ? 20 : 2_000 };
+            const pendingAccess = createSchematicReachAccessAdapter({ bot: f.bot })(target);
+            if (interruption === 'cancellation') {
+                setTimeout(() => { f.bot.interrupt_code = true; }, 20);
+            }
+            await assert.rejects(pendingAccess, interruption === 'timeout'
+                ? /creative flight access timed out/ : /lifecycle or world changed/);
+            assert.equal(stopCalls, 1, 'interrupted creative flight must request a physical stop');
+            assert.equal(stopRequested, true);
+            assert.equal(flightSettled, true, 'the adapter must drain flight before returning to operation cleanup');
+            const stoppedPosition = { ...f.bot.entity.position };
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            assert.deepEqual(f.bot.entity.position, stoppedPosition, 'no late movement may escape adapter cleanup');
+        });
+    }
 });
 
 test('creative flight rejects obstructed body/head corridors and permits clear bounded routes', async (t) => {

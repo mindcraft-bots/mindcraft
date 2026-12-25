@@ -599,7 +599,8 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
         if (!['placement-reference', 'scaffold-retreat'].includes(purpose) &&
             schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH) return true;
         const canFly = resolveSchematicCapabilities(bot).canPlaceMidAir;
-        if (!['placement-reference', 'scaffold-retreat'].includes(purpose) && canFly && typeof bot.creative?.flyTo === 'function') {
+        if (!['placement-reference', 'scaffold-retreat'].includes(purpose) && canFly &&
+            typeof bot.creative?.flyTo === 'function' && typeof bot.creative?.stopFlying === 'function') {
             if (!reviewedSpatialPolicy?.bounds?.min || !reviewedSpatialPolicy?.bounds?.maxExclusive ||
                 !Array.isArray(reviewedSpatialPolicy.footprint)) {
                 throw new Error('creative flight requires a reviewed access envelope and schematic footprint');
@@ -614,11 +615,45 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                 assertSchematicAccessCurrent(bot, identity, validateLifecycle);
                 if (!safeCreativeFlightCorridor(bot, { x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5 },
                     Vec3Class, reviewedSpatialPolicy)) continue;
+                const destination = new Vec3Class(spot.x + 0.5, spot.y, spot.z + 0.5);
+                let flight;
+                try { flight = Promise.resolve(bot.creative.flyTo(destination)); }
+                catch (error) { flight = Promise.reject(error); }
+                // Keep a rejection handler attached even if timeout/cancellation wins the race.
+                const drainedFlight = flight.then(() => ({ error: null }), (error) => ({ error }));
                 let timer;
+                let cancellationPoll;
                 try {
-                    await Promise.race([bot.creative.flyTo(new Vec3Class(spot.x + 0.5, spot.y, spot.z + 0.5)),
-                        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('creative flight access timed out')), timeoutMs); })]);
-                } finally { clearTimeout(timer); }
+                    const interrupted = new Promise((_, reject) => {
+                        timer = setTimeout(() => reject(new Error('creative flight access timed out')), timeoutMs);
+                        cancellationPoll = setInterval(() => {
+                            try { assertSchematicAccessCurrent(bot, identity, validateLifecycle); }
+                            catch (error) { reject(error); }
+                        }, 10);
+                    });
+                    const outcome = await Promise.race([drainedFlight, interrupted]);
+                    if (outcome.error) throw outcome.error;
+                    assertSchematicAccessCurrent(bot, identity, validateLifecycle);
+                } catch (error) {
+                    clearTimeout(timer);
+                    clearInterval(cancellationPoll);
+                    // Mineflayer's flyTo loop reads its mutable destination each step. Stop flight
+                    // and retarget it to the current pose, then drain its promise before allowing
+                    // the caller's operation cleanup to run. Never let an abandoned flight keep
+                    // moving after this adapter has returned.
+                    try { bot.creative.stopFlying?.(); } catch (stopError) { void stopError; }
+                    const current = bot.entity?.position;
+                    if (current && [current.x, current.y, current.z].every(Number.isFinite)) {
+                        destination.x = current.x;
+                        destination.y = current.y;
+                        destination.z = current.z;
+                    }
+                    await drainedFlight;
+                    throw error;
+                } finally {
+                    clearTimeout(timer);
+                    clearInterval(cancellationPoll);
+                }
                 assertSchematicAccessCurrent(bot, identity, validateLifecycle);
                 const feet = bot.entity.position;
                 const body = bot.blockAt(new Vec3Class(Math.floor(feet.x), Math.floor(feet.y), Math.floor(feet.z)));
