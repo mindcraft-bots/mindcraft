@@ -1,4 +1,5 @@
 <h1 align="center">🧠mindcraft⛏️</h1>
+<!-- eslint-disable-next-line markdown/no-multiple-h1 -- Preserve the upstream badge heading. -->
 <h1 align="center">
   <a href="https://trendshift.io/repositories/14816" target="_blank"><img src="https://trendshift.io/api/badge/repositories/14816" alt="mindcraft-bots%2Fmindcraft | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 </h1>
@@ -14,9 +15,11 @@
   <a href="#minecollab">MineCollab</a>
 </p>
 
+<!-- eslint-disable-next-line markdown/no-missing-label-refs -- GitHub alert marker, not a reference link. -->
 > [!Caution]
 Do not connect this bot to public servers with coding enabled. This project allows an LLM to write/execute code on your computer. The code is sandboxed, but still vulnerable to injection attacks. Code writing is disabled by default, you can enable it by setting `allow_insecure_coding` to `true` in `settings.js`. Ye be warned.
 
+<!-- eslint-disable-next-line markdown/no-multiple-h1 -- Preserve upstream section hierarchy. -->
 # Getting Started
 ## Requirements
 
@@ -24,6 +27,7 @@ Do not connect this bot to public servers with coding enabled. This project allo
 - [Node.js Installed](https://nodejs.org/) (Node v18 or v20 LTS recommended. Node v24+ may cause issues with native dependencies)
 - At least one API key from a supported API provider. See [supported APIs](#model-customization). OpenAI is the default.
 
+<!-- eslint-disable-next-line markdown/no-missing-label-refs -- GitHub alert marker, not a reference link. -->
 > [!Important]
 > If installing node on windows, ensure you check `Automatically install the necessary tools`
 >
@@ -46,6 +50,7 @@ Do not connect this bot to public servers with coding enabled. This project allo
 If you encounter issues, check the [FAQ](https://github.com/mindcraft-bots/mindcraft/blob/main/FAQ.md) or find support on [discord](https://discord.gg/mp73p35dzC). We are currently not very responsive to github issues. To run tasks please refer to [Minecollab Instructions](minecollab.md#installation)
 
 
+<!-- eslint-disable-next-line markdown/no-multiple-h1 -- Preserve upstream section hierarchy. -->
 # Configuration
 ## Model Customization
 
@@ -100,6 +105,7 @@ To connect to online servers your bot will need an official Microsoft/Minecraft 
 
 // rest is same...
 ```
+<!-- eslint-disable-next-line markdown/no-missing-label-refs -- GitHub alert marker, not a reference link. -->
 > [!Important]
 > The bot's name in the profile.json must exactly match the Minecraft profile name! Otherwise the bot will spam talk to itself.
 
@@ -131,6 +137,7 @@ When running in docker, if you want the bot to join your local minecraft server,
 
 To connect to an unsupported minecraft version, you can try to use [viaproxy](services/viaproxy/README.md)
 
+<!-- eslint-disable-next-line markdown/no-multiple-h1 -- Preserve upstream section hierarchy. -->
 # Bot Profiles
 
 Bot profiles are json files (such as `andy.json`) that define:
@@ -194,6 +201,7 @@ Voice synthesis models are used to narrate bot responses and specified with `spe
 By default, the program will use the profiles specified in `settings.js`. You can specify one or more agent profiles using the `--profiles` argument: `node main.js --profiles ./profiles/andy.json ./profiles/jill.json`
 
 
+<!-- eslint-disable-next-line markdown/no-multiple-h1 -- Preserve upstream section hierarchy. -->
 # Contributing
 
 We welcome contributions to the project! We are generally less responsive to github issues, and more responsive to pull requests. Join the [discord](https://discord.gg/mp73p35dzC) for more active support and direction.
@@ -227,7 +235,7 @@ Thanks to all who contributed to the project, especially the official developmen
 
 ## Citation:
 This work is published in the paper [Collaborating Action by Action: A Multi-agent LLM Framework for Embodied Reasoning](https://arxiv.org/abs/2504.17950). Please use this citation if you use this project in your research:
-```
+```bibtex
 @article{mindcraft2025,
   title = {Collaborating Action by Action: A Multi-agent LLM Framework for Embodied Reasoning},
   author = {White*, Isadora and Nottingham*, Kolby and Maniar, Ayush and Robinson, Max and Lillemark, Hansen and Maheshwari, Mehul and Qin, Lianhui and Ammanabrolu, Prithviraj},

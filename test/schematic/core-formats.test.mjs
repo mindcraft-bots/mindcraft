@@ -1,4 +1,4 @@
-// Consolidated unchanged source cases from the six suites recorded in coverage-migration.md.
+// Tests configuration, catalogs, registries, NBT, schematic formats, and transforms.
 
 // Original source: config.test.mjs; local scope preserves suite-level fixture isolation.
 await (async () => {

@@ -912,9 +912,22 @@ test('schematic suite inventory and npm runners contain only current destination
     const expectedSuites = [
         'commands.test.mjs', 'core-formats.test.mjs', 'executor-and-recovery.test.mjs', 'planner-and-site.test.mjs',
     ];
-    const suiteFiles = (await fs.readdir(new URL('.', import.meta.url)))
+    const directoryEntries = await fs.readdir(new URL('.', import.meta.url));
+    const suiteFiles = directoryEntries
         .filter((filename) => filename.endsWith('.test.mjs')).sort();
     assert.deepEqual(suiteFiles, expectedSuites);
+
+    const readme = await fs.readFile(new URL('./README.md', import.meta.url), 'utf8');
+    for (const suite of expectedSuites) {
+        assert.ok(readme.includes(suite), `README documents ${suite}`);
+    }
+    for (const command of ['npm test', 'npm run test:schematic', 'npm run test:ownership']) {
+        assert.ok(readme.includes(command), `README documents ${command}`);
+    }
+    assert.match(readme, /offline fixtures/i, 'README describes the offline test scope');
+    assert.match(readme, /live Minecraft-world behavior/i, 'README distinguishes live-world verification');
+    assert.equal(directoryEntries.includes('coverage-migration.md'), false,
+        'the migration ledger is absent');
 
     const manifest = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
     const runnerSuites = [
