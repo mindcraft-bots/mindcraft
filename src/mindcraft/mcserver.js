@@ -9,7 +9,8 @@ import mc from 'minecraft-protocol';
  * @param {boolean} verbose - Whether to print output on connection errors.
  * @returns {Promise<Array>} - A Promise that resolves to an array of server info objects.
  */
-export function serverInfo(ip, port, timeout = 1000, verbose = false) {
+// eslint-disable-next-line require-await -- Preserve the develop baseline's async rejection behavior.
+export async function serverInfo(ip, port, timeout = 1000, verbose = false) {
     return new Promise((resolve) => {
 
         let timeoutId = setTimeout(() => {

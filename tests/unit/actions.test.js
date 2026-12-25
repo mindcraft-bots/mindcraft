@@ -54,10 +54,12 @@ function makeAgent() {
     agent.kills = [];
     agent.messages = [];
     agent.cleanKill = (msg) => { agent.kills.push(msg); };
-    agent.handleMessage = (source, message) => { agent.messages.push(message); return Promise.resolve(false); };
+    // eslint-disable-next-line require-await -- Preserve the develop baseline's async test double.
+    agent.handleMessage = async (source, message) => { agent.messages.push(message); return false; };
     agent.openChat = () => {};
     agent.history = { add() {}, save() {}, getHistory: () => [] };
-    agent.prompter = { getInitModes: () => null, skill_libary: { getAllSkillDocs: () => Promise.resolve([]) } };
+    // eslint-disable-next-line require-await -- Preserve the develop baseline's async test double.
+    agent.prompter = { getInitModes: () => null, skill_libary: { getAllSkillDocs: async () => [] } };
     agent.task = { data: null };
     agent.npc = { init() {} };
     agent.shut_up = true;

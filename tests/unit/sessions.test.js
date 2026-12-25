@@ -172,42 +172,20 @@ let cleanupPromise;
 const cleanup = () => cleanupPromise ??= (async () => { socket?.close(); if (server) await mindserver.closeMindServer(); })();
 after(cleanup);
 
-function connectClient(url) {
-    const client = connect(url, { autoConnect: false, reconnection: false, timeout: 3000 });
-    return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => finish(new Error('Socket connection timed out')), 3000);
-        function finish(error) {
-            clearTimeout(timer);
-            client.off('connect', onConnect);
-            client.off('connect_error', onError);
-            if (error) { client.close(); reject(error); }
-            else resolve(client);
-        }
-        const onConnect = () => finish();
-        const onError = error => finish(error);
-        client.once('connect', onConnect);
-        client.once('connect_error', onError);
-        client.connect();
-    });
-}
-
-const ask = (event, ...args) => socket.timeout(3000).emitWithAck(event, ...args);
-let status = null, agents = [], reset = 0;
 before(async () => {
     server = mindserver.createMindServer(false, 0, { agent_control: control, autosave_ms: 60 });
-    try {
-        if (!server.listening) await once(server, 'listening', { signal: AbortSignal.timeout(3000) });
-        const { address, family, port } = server.address();
-        serverUrl = `http://${family === 'IPv6' ? `[${address}]` : address}:${port}`;
-        socket = await connectClient(serverUrl);
-        socket.on('session-status', (s) => { status = s; });
-        socket.on('agents-status', (a) => { agents = a; });
-        socket.on('firehose-reset', () => { reset++; });
-    } catch (error) {
-        await cleanup();
-        throw error;
-    }
+    if (!server.listening) await once(server, 'listening', { signal: AbortSignal.timeout(3000) });
+    const { address, family, port } = server.address();
+    serverUrl = `http://${family === 'IPv6' ? `[${address}]` : address}:${port}`;
+    socket = connect(serverUrl, { reconnection: false, timeout: 3000 });
+    await once(socket, 'connect', { signal: AbortSignal.timeout(3000) });
+    socket.on('session-status', (s) => { status = s; });
+    socket.on('agents-status', (a) => { agents = a; });
+    socket.on('firehose-reset', () => { reset++; });
 });
+
+const ask = (event, ...args) => new Promise(resolve => socket.emit(event, ...args, resolve));
+let status = null, agents = [], reset = 0;
 
 test('the MindServer saves the agents it holds, with their settings as they are now', async () => {
     botFiles('dee', 'dee before'); botFiles('eli', 'eli before');
@@ -444,8 +422,9 @@ test('autosave is on for a session unless it was saved with it off, and loading 
 });
 
 test('a mode an agent switches itself is kept in its settings, and so in a save', async (t) => {
-    const as_agent = await connectClient(serverUrl);
+    const as_agent = connect(serverUrl, { reconnection: false, timeout: 3000 });
     t.after(() => as_agent.close());
+    await once(as_agent, 'connect', { signal: AbortSignal.timeout(3000) });
     // from a socket that is no agent's, nothing is taken
     as_agent.emit('modes-changed', [{ name: 'elbow_room', on: false }]);
     await sleep(50);
@@ -505,10 +484,10 @@ test('settings applied to an agent that is not connected are kept, and the MindS
     const edited = { ...settingsFor('hal'), init_message: 'Changed.' };
     socket.emit('set-agent-settings', 'hal', edited, { start: false });
     await sleep(50);
-    const kept = await ask('get-settings', 'hal');
+    const kept = await new Promise(resolve => socket.emit('get-settings', 'hal', resolve));
     assert.equal(kept.settings.init_message, 'Changed.');
     // and asked to start with them: it has no process here, which is said and nothing more
     socket.emit('set-agent-settings', 'hal', { ...edited, init_message: 'Again.' }, { start: true });
     await sleep(50);
-    assert.equal((await ask('get-settings', 'hal')).settings.init_message, 'Again.');
+    assert.equal((await new Promise(resolve => socket.emit('get-settings', 'hal', resolve))).settings.init_message, 'Again.');
 });

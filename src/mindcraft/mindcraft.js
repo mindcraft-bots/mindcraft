@@ -7,7 +7,8 @@ let connected = false;
 let agent_processes = {};
 let mindserver_port = 8080;
 
-export function init(host_public=false, port=8080) {
+// eslint-disable-next-line require-await -- Preserve the develop baseline's async rejection behavior.
+export async function init(host_public=false, port=8080) {
     if (connected) {
         console.error('Already initiliazed!');
         return;
