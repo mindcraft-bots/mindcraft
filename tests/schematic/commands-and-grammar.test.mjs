@@ -284,6 +284,9 @@ test('parser-dispatched build and finder share effective elevation while finder 
     const findRequest = parseSchematicRequest('Andy, where can you build pack/house at height 2 at 0 64 0', { botName: 'Andy' });
     assert.deepEqual(findRequest, { kind: 'request', commandName: '!findSchematicSite',
         params: { pack: 'pack', name: 'house', elevation: 2, x: 0, y: 64, z: 0 } });
+    const liftRequest = parseSchematicRequest('!findSchematicSite pack house lift=2 x=0 y=64 z=0');
+    assert.deepEqual(liftRequest.params, findRequest.params,
+        'programmatic lift and natural-language elevation use one normalized finder placement');
     const findCommand = buildCommand(findRequest.commandName, findRequest.params);
     assert.equal(findCommand.error, undefined);
     const preview = await executeCommand(f.agent, findCommand);
@@ -293,7 +296,7 @@ test('parser-dispatched build and finder share effective elevation while finder 
     assert.deepEqual([...f.world], [...initialWorld], 'finder does not edit world blocks');
     assert.deepEqual(inventoryItems, [{ type: 1, count: 4 }], 'finder only observes, never reserves or consumes inventory');
     assert.ok(f.observations().blockReads > 0);
-    assert.equal(f.observations().inventoryReads, 0, 'read-only discovery does not inspect or reserve build inventory');
+    assert.ok(f.observations().inventoryReads > 0, 'elevated grounded planning may inspect pillar materials without reserving them');
     await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' },
         'finder does not create an operation journal');
 
@@ -359,6 +362,37 @@ test('finder without elevation returns a read-only selectable site', async (t) =
     assert.match(result, /Choose a current site/);
     assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
     await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
+});
+
+test('remembered elevated finder option builds at its exact effective placement once', async (t) => {
+    const world = new Map([['0,63,0', 'stone']]);
+    const f = await productionBuildFixture(t, world, { inventoryItems: [{ type: 1, count: 4 }], allowTemporaryRemoval: true });
+    const finder = buildCommand('!findSchematicSite', { pack: 'pack', name: 'house', lift: 2,
+        radius: 0, x: 0, y: 64, z: 0 });
+    const discovered = await executeCommand(f.agent, finder);
+    assert.match(discovered, /Option 1: 0, 66, 0/);
+
+    const conflict = await executeCommand(f.agent, buildCommand('!buildSchematic', { option: 1, elevation: 3 }));
+    assert.match(conflict, /cannot be combined with selector, coordinate, orientation, policy, or search overrides/);
+    assert.equal(world.get('0,64,0'), undefined, 'conflicting selected-build placement is refused before mutation');
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { option: 1 }));
+    assert.match(result, /completed .* at 0,66,0/);
+    assert.equal(world.get('0,66,0'), 'stone');
+    assert.equal(world.get('0,68,0'), undefined, 'selected placement does not apply elevation twice');
+    assert.deepEqual(f.counts(), { placements: 3, digs: 2 }, 'the elevated temporary support is cleaned after placement');
+    const { record } = await f.memory.read();
+    assert.equal(record.schemaVersion, 2);
+    assert.equal(record.phase, 'cleanup');
+    assert.deepEqual(record.baseOrigin, { x: 0, y: 64, z: 0 });
+    assert.deepEqual(record.origin, { x: 0, y: 66, z: 0 });
+    assert.equal(record.elevation, 2);
+    assert.deepEqual(record.temporaryBlocks, [
+        { position: { x: 0, y: 64, z: 0 }, priorState: 'minecraft:air', expectedState: 'minecraft:stone', status: 'removed' },
+        { position: { x: 0, y: 65, z: 0 }, priorState: 'minecraft:air', expectedState: 'minecraft:stone', status: 'removed' },
+    ]);
+    assert.equal(Object.hasOwn(record, 'candidates'), false);
+    assert.equal(Object.hasOwn(record, 'options'), false);
 });
 
 test('finder accepts bounded policy tiers without granting runtime capabilities or editing', async (t) => {
@@ -2085,4 +2119,55 @@ test('legacy remembered placement uses trusted elevation once and rejects incons
         snapshot: { plan: { origin: { x: 1, y: 68, z: 2 }, baseOrigin: { x: 1, y: 63, z: 2 } } } }] }),
     /base origin must match the evaluated base origin/);
     assert.equal(inconsistentMemory.hasRecord(), false);
+});
+
+test('remembered selection rejects stale identity, changed snapshots, and placement overrides', () => {
+    const identity = { pack: 'pack', name: 'house', release: '1.21.6', format: 'sponge', orientation: 'north',
+        worldKey: 'server:overworld', sourceIdentity: 'source-4', attemptIdentity: 'attempt-4', sessionGeneration: 6 };
+    const candidate = { index: 1, origin: { x: 1, y: 68, z: 2 }, baseOrigin: { x: 1, y: 64, z: 2 },
+        effectiveOrigin: { x: 1, y: 68, z: 2 }, elevation: 4, recommendedMode: 'delicate',
+        summary: 'Safe elevated site', stats: { reads: 2 },
+        snapshot: { plan: { origin: { x: 1, y: 68, z: 2 }, baseOrigin: { x: 1, y: 64, z: 2 } },
+            snapshots: [{ position: { x: 1, y: 68, z: 2 }, state: { name: 'air' } }] } };
+
+    const staleIdentityMemory = createSchematicSiteMemory();
+    staleIdentityMemory.publishDiscovery(staleIdentityMemory.beginDiscovery(identity), { candidates: [candidate] });
+    assert.throws(() => staleIdentityMemory.lookupOption(1, { ...identity, worldKey: 'other:overworld' }),
+        (error) => error.code === 'SCHEMATIC_SITE_MEMORY_STALE');
+    assert.equal(staleIdentityMemory.hasRecord(), false, 'identity mismatch invalidates the remembered list');
+
+    const staleSnapshotMemory = createSchematicSiteMemory();
+    staleSnapshotMemory.publishDiscovery(staleSnapshotMemory.beginDiscovery(identity), { candidates: [candidate] });
+    assert.throws(() => staleSnapshotMemory.selectOption(1, identity, {
+        validateSnapshot: () => false,
+    }), (error) => error.code === 'SCHEMATIC_SITE_MEMORY_STALE');
+    assert.equal(staleSnapshotMemory.hasRecord(), false, 'failed fresh snapshot validation invalidates the list');
+
+    const conflictMemory = createSchematicSiteMemory();
+    conflictMemory.publishDiscovery(conflictMemory.beginDiscovery(identity), { candidates: [candidate] });
+    assert.throws(() => conflictMemory.lookupOption(1, identity, {
+        overrides: { coordinates: { x: 1, y: 69, z: 2 } },
+    }), (error) => error.code === 'SCHEMATIC_SITE_MEMORY_CONFLICT');
+    assert.equal(conflictMemory.hasRecord(), true, 'a caller override conflict does not destroy a valid option');
+});
+
+test('version-2 recovery round-trips elevated base/effective placement without site options', async (t) => {
+    const f = await productionBuildFixture(t);
+    const operation = f.memory.beginOperation();
+    const version2Record = { schemaVersion: 2, pack: 'pack', name: 'house', release: '1.21.6', format: 'sponge',
+        origin: { x: 0, y: 66, z: 0 }, orientation: 'north', mode: 'delicate',
+        owner: 'Builder', worldIdentity: 'a'.repeat(64), dimension: 'overworld', contentFingerprint: 'b'.repeat(64),
+        baseOrigin: { x: 0, y: 64, z: 0 }, elevation: 2, operationId: 'schematic-test-operation', phase: 'execution',
+        temporaryBlocks: [] };
+    assert.equal(await f.memory.update(operation, version2Record), true);
+    const restored = createSchematicOperationMemory({ rootDir: f.root, warn: () => {} });
+    const { record } = await restored.read();
+    assert.equal(record.schemaVersion, 2);
+    assert.deepEqual(record.origin, { x: 0, y: 66, z: 0 });
+    assert.deepEqual(record.baseOrigin, { x: 0, y: 64, z: 0 });
+    assert.equal(record.elevation, 2);
+    assert.equal(Object.hasOwn(record, 'candidates'), false);
+    assert.equal(Object.hasOwn(record, 'options'), false);
+    assert.deepEqual(record, await (async () => (await f.memory.read()).record)(),
+        'a separate memory reader restores the same version-2 placement contract');
 });
