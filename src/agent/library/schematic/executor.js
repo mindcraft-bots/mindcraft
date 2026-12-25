@@ -371,7 +371,7 @@ function revalidatePillar(bot, candidate, Vec3Class) {
 async function executeMode(bot, schematic, options, mode, continuationCandidate = null) {
     const { Vec3Class, placeCell, digObstruction, settle = async () => {}, cleanup = defaultCleanup,
         stop = () => {}, isInterrupted = () => Boolean(bot?.interrupt_code), requestClearConsent = () => false,
-        isClearSiteCurrent = () => true, validateContinuationSupport, operationMemory, operationRecord,
+        isClearSiteCurrent = () => true, validateContinuationSupport, operationMemory, operationRecord, operationMemoryIdentity,
         sourceIdentity = schematic, planOptions = {}, now, yieldControl, maxWorldReads, maxDurationMs,
         removeTemporaryBlock, ensureAccess, verifyTemporaryOwnership = () => false } = options;
     assertSchematicOperationRecoverySupported(operationRecord);
@@ -693,9 +693,13 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
 
     try {
         if (operationMemory) {
-            if (typeof operationMemory.beginOperation !== 'function' || typeof operationMemory.update !== 'function' ||
+            if ((!operationMemoryIdentity && typeof operationMemory.beginOperation !== 'function') ||
+                typeof operationMemory.update !== 'function' ||
                 typeof operationMemory.isCurrent !== 'function') throw new TypeError('schematic operation memory API is invalid');
-            memoryIdentity = operationMemory.beginOperation();
+            memoryIdentity = operationMemoryIdentity ?? operationMemory.beginOperation();
+            if (!operationMemory.isCurrent(memoryIdentity)) {
+                throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Schematic operation memory identity is no longer current');
+            }
             if (!operationRecord && !await operationMemory.delete(memoryIdentity)) {
                 throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Previous continuation memory could not be invalidated');
             }
@@ -1028,7 +1032,7 @@ export async function executeSchematicContinuation(bot, candidate, options = {})
     if (!candidate?.site?.plan || candidate.complete !== true || candidate.site.complete !== true) {
         throw executionError('SCHEMATIC_CONTINUATION_INVALID', 'A complete continuation analysis is required');
     }
-    return await executeMode(bot, candidate.site.plan, { ...options, operationMemory: null, operationRecord: null }, 'delicate', candidate);
+    return await executeMode(bot, candidate.site.plan, options, 'delicate', candidate);
 }
 
 /** Stop active work without making it resumable. */

@@ -232,7 +232,9 @@ export async function continueRememberedSchematic({ bot, memory, explicitRequest
     if (policy === 'ask' && typeof requestConfirmation !== 'function') {
         throw continuationError('SCHEMATIC_CONTINUATION_CONFIRMATION_REQUIRED', 'Ask policy requires a transient yes/no callback');
     }
-    const { record, identity } = await memory.read();
+    const { record, identity: selectedIdentity } = await memory.read();
+    let identity = selectedIdentity;
+    let claimedForExecution = false;
     if (record?.schemaVersion === 1) assertSchematicOperationRecoverySupported(record);
     onSelection({ record, identity });
     if (!record) return Object.freeze({ status: 'unavailable', policy, reason: 'missing-or-invalid-journal' });
@@ -261,9 +263,22 @@ export async function continueRememberedSchematic({ bot, memory, explicitRequest
         await memory.delete(identity);
         throw continuationError('SCHEMATIC_CLEAR_CANCELLED', 'Continuation request was cancelled or replaced before editing');
     }
+    const operationRecord = record.owner && record.worldIdentity && record.dimension && record.contentFingerprint
+        ? Object.freeze({ schemaVersion: 1, pack: record.pack, name: record.name, release: record.release,
+            format: record.format, origin: record.origin, orientation: record.orientation, mode: record.mode,
+            owner: record.owner, worldIdentity: record.worldIdentity, dimension: record.dimension,
+            contentFingerprint: record.contentFingerprint }) : null;
+    const operationMemory = operationRecord && typeof memory.beginOperation === 'function' &&
+        typeof memory.update === 'function' ? memory : null;
+    const operationMemoryIdentity = operationMemory ? memory.beginOperation({ invalidate: identity }) : null;
+    if (operationMemoryIdentity) {
+        identity = operationMemoryIdentity;
+        claimedForExecution = true;
+    }
     try {
         const result = await executeSchematicContinuation(bot, analysis.candidate, {
             ...executionOptions, isInterrupted, Vec3Class, placeCell,
+            ...(operationMemory ? { operationMemory, operationRecord, operationMemoryIdentity } : {}),
             sourceIdentity: analysis.sourceIdentity ?? analysis.candidate.site.plan,
             options: Object.freeze({ pack: record.pack, name: record.name, release: record.release,
                 format: record.format, orientation: record.orientation, mode: record.mode }),
@@ -271,7 +286,7 @@ export async function continueRememberedSchematic({ bot, memory, explicitRequest
         });
         return Object.freeze({ ...result, policy, firstMissingIndex: analysis.firstMissingIndex, report: analysis.report });
     } catch (error) {
-        if (error?.code === 'SCHEMATIC_CLEAR_CANCELLED') await memory.delete(identity);
+        if (error?.code === 'SCHEMATIC_CLEAR_CANCELLED' && !claimedForExecution) await memory.delete(identity);
         throw error;
     }
 }

@@ -1246,6 +1246,8 @@ async function continueSchematic(agent) {
         const memory = operationMemory(agent);
         const bot = agent.bot;
         const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });
+        const operationOwnedTemporary = new Set();
+        const temporaryPositionKey = ({ x, y, z }) => `${x},${y},${z}`;
         let selectedRecord = null;
         let contextValidated = false;
         const currentContext = () => continuationContextMatches(agent, source, selectedRecord);
@@ -1271,10 +1273,14 @@ async function continueSchematic(agent) {
                 return currentContext() && reloaded.sourceIdentity.fingerprint === record.contentFingerprint;
             },
             Vec3Class: Vec3,
-            placeCell: (options) => placeSchematicCell({ ...options, ensureAccess: (access) => reachAccess({ ...access,
-                validateLifecycle: () => { access.validateLifecycle?.(); if (!currentContext() || agent.bot !== bot) {
-                    throw new Error('schematic continuation lifecycle changed during physical access');
-                } } }) }),
+            placeCell: async (options) => {
+                const result = await placeSchematicCell({ ...options, ensureAccess: (access) => reachAccess({ ...access,
+                    validateLifecycle: () => { access.validateLifecycle?.(); if (!currentContext() || agent.bot !== bot) {
+                        throw new Error('schematic continuation lifecycle changed during physical access');
+                    } } }) });
+                if (options.temporary === true) operationOwnedTemporary.add(temporaryPositionKey(options.position ?? options.cell.position));
+                return result;
+            },
             removeTemporaryBlock: (options) => removeTemporarySchematicBlock({ ...options, ensureAccess: (access) =>
                 reachAccess({ ...access, validateLifecycle: () => { access.validateLifecycle?.();
                     if (!currentContext() || agent.bot !== bot) throw new Error('schematic continuation lifecycle changed during cleanup access');
@@ -1283,8 +1289,10 @@ async function continueSchematic(agent) {
                 access.validateLifecycle?.();
                 if (!currentContext() || agent.bot !== bot) throw new Error('schematic continuation lifecycle changed during physical access');
             } }),
-            // Restarted journals have no process-local placement proof; preserve them for manual review.
-            verifyTemporaryOwnership: () => false,
+            // Only blocks confirmed by this continuation have process-local ownership proof.
+            verifyTemporaryOwnership: ({ entry, recovery }) => recovery !== true &&
+                operationOwnedTemporary.has(temporaryPositionKey(entry.position)),
+            validateRecoveryContext: (record) => continuationContextMatches(agent, source, record),
             validateContinuationSupport,
             settle: settleSchematicCell,
             cleanup: ({ bot }) => bot.stopDigging?.(),

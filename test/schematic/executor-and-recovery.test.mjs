@@ -1650,6 +1650,106 @@ function continuationFixture() {
     return { bot, world, block, record, loaded, loadSchematic: () => loaded };
 }
 
+function equipContinuationAccessMaterial(fixture) {
+    const cobblestone = { name: 'cobblestone', stateId: 20, defaultState: 20, boundingBox: 'block', diggable: true };
+    fixture.bot.registry.blocksByName.cobblestone = cobblestone;
+    fixture.bot.registry.blocksByStateId[20] = cobblestone;
+    const item = { id: 40, name: 'cobblestone' };
+    fixture.bot.registry.items = [];
+    fixture.bot.registry.items[40] = item;
+    fixture.bot.registry.itemsByName = { cobblestone: item };
+    fixture.block = (name) => {
+        const definition = fixture.bot.registry.blocksByName[name];
+        return { ...definition, diggable: true, boundingBox: name === 'air' ? 'empty' : 'block',
+            getProperties: () => ({}), entity: null, blockEntity: null, nbt: null };
+    };
+    fixture.bot.registry.dimensionsByName = { overworld: { name: 'overworld', minY: -64, height: 384 } };
+    fixture.bot.game.minY = -64;
+    fixture.bot.game.height = 384;
+    fixture.bot.inventory = { items: () => [{ type: 40, count: 8 }] };
+    return cobblestone;
+}
+
+function continuationIdentityRecord(fixture) {
+    return { ...fixture.record, owner: 'Builder', worldIdentity: 'a'.repeat(64), dimension: 'overworld',
+        contentFingerprint: 'b'.repeat(64) };
+}
+
+async function seedOperationMemory(memory, record) {
+    const identity = memory.beginOperation();
+    assert.equal(await memory.update(identity, record), true);
+    return identity;
+}
+
+test('eligible continuation journals newly placed access under its live operation and cleans it', async (t) => {
+    const fixture = continuationFixture();
+    const accessMaterial = equipContinuationAccessMaterial(fixture);
+    fixture.world.set('10,63,20', fixture.block('stone'));
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const sourceRecord = continuationIdentityRecord(fixture);
+    await seedOperationMemory(memory, sourceRecord);
+    const newlyOwned = new Set();
+    let accessPlaced = false;
+    const result = await continueRememberedSchematic({ bot: fixture.bot, memory, explicitRequest: true,
+        explicitPolicy: 'allow', loadSchematic: () => fixture.loaded, Vec3Class: Vec3,
+        validateContinuationSupport: () => true,
+        ensureAccess: async ({ placeTemporaryBlock }) => {
+            if (!accessPlaced) {
+                const position = { x: 9, y: 63, z: 20 };
+                await placeTemporaryBlock({ position, expectedState: 'minecraft:cobblestone' });
+                accessPlaced = true;
+            }
+            return true;
+        },
+        placeCell: ({ cell, position, temporary }) => {
+            fixture.world.set(pointKey(position), fixture.block(cell.name));
+            if (temporary) newlyOwned.add(pointKey(position));
+        },
+        removeTemporaryBlock: ({ position }) => fixture.world.set(pointKey(position), fixture.block('air')),
+        verifyTemporaryOwnership: ({ entry, recovery }) => recovery !== true && newlyOwned.has(pointKey(entry.position)),
+        settle: async () => {}, cleanup: async () => {}, now: () => 0, yieldControl: async () => {} });
+
+    assert.equal(result.status, 'completed');
+    const saved = await memory.read();
+    assert.equal(saved.record.schemaVersion, 2);
+    assert.equal(saved.record.phase, 'cleanup');
+    assert.equal(saved.record.temporaryBlocks.length, 1);
+    assert.equal(saved.record.temporaryBlocks[0].status, 'removed');
+    assert.equal(saved.record.temporaryBlocks[0].expectedState, `minecraft:${accessMaterial.name}`);
+    assert.equal(memory.isCurrent(saved.identity), true, 'the continuation still owns its durable operation journal');
+    assert.equal(fixture.world.get('9,63,20').name, 'air', 'new continuation access is cleaned after final placement');
+});
+
+test('restored continuation access with no process-local ownership proof is preserved and refused', async (t) => {
+    const fixture = continuationFixture();
+    equipContinuationAccessMaterial(fixture);
+    fixture.world.set('10,63,20', fixture.block('stone'));
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const record = { ...continuationIdentityRecord(fixture), schemaVersion: 2,
+        baseOrigin: { ...fixture.record.origin }, elevation: 0, operationId: 'restored-operation', phase: 'execution',
+        temporaryBlocks: [{ position: { x: 9, y: 63, z: 20 }, priorState: 'minecraft:air',
+            expectedState: 'minecraft:cobblestone', status: 'confirmed_placed' }] };
+    const identity = await seedOperationMemory(memory, record);
+    fixture.world.set('9,63,20', fixture.block('cobblestone'));
+    let placements = 0;
+    let removals = 0;
+
+    await assert.rejects(continueRememberedSchematic({ bot: fixture.bot, memory, explicitRequest: true,
+        explicitPolicy: 'allow', loadSchematic: () => fixture.loaded, Vec3Class: Vec3,
+        validateRecoveryContext: () => true, validateContinuationSupport: () => true,
+        placeCell: () => { placements++; }, removeTemporaryBlock: () => { removals++; },
+        settle: async () => {}, cleanup: async () => {}, now: () => 0, yieldControl: async () => {} }),
+    (error) => error.code === 'SCHEMATIC_CLEANUP_UNRESOLVED' && /ownership is unverified/.test(error.message));
+
+    assert.equal(placements, 0, 'continuation does not resume placement while restored access ownership is unresolved');
+    assert.equal(removals, 0, 'restored state equality alone cannot authorize cleanup');
+    assert.equal(fixture.world.get('9,63,20').name, 'cobblestone');
+    assert.equal(memory.isCurrent(identity), true, 'the unresolved restored journal remains owned and available for review');
+    assert.equal((await memory.read()).record.temporaryBlocks[0].status, 'confirmed_placed');
+});
+
 test('elevated execution journals, confirms bottom-to-top pillar placement, builds connected work, and cleans top-to-bottom', async (t) => {
     const f = elevatedExecutionFixture();
     const root = await temporaryRoot(t);
