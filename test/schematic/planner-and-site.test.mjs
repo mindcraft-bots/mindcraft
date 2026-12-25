@@ -1015,12 +1015,22 @@ test('mid-air support bypass needs positive current or trusted capability and pe
     }
 });
 
-test('grounded support accepts one sparse side anchor and returns stable multi-source BFS order', async () => {
+test('grounded support sorts each discovered frontier by height then index and preserves its seed order', async () => {
     const side = supportFixture({ x: 3, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }],
         new Map([['-1,64,0', block('stone')]]));
     const candidate = await planDelicateSchematicSite(side.bot, side.schematic, options());
     const sidePlan = await validateDelicatePlacementSupport(side.bot, candidate, candidate.site.snapshots, options());
     assert.deepEqual(sidePlan.placementOrder, [0, 1, 2]);
+
+    const mixed = supportFixture({ x: 3, y: 2, z: 1 }, [
+        { x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { x: 2, y: 0, z: 0 },
+        { x: 0, y: 1, z: 0 }, { x: 1, y: 1, z: 0 }, { x: 2, y: 1, z: 0 },
+    ], new Map([['-1,64,0', block('stone')], ['3,65,0', block('stone')]]));
+    const mixedCandidate = await planDelicateSchematicSite(mixed.bot, mixed.schematic, options());
+    const mixedPlan = await validateDelicatePlacementSupport(mixed.bot, mixedCandidate, mixedCandidate.site.snapshots, options());
+    assert.deepEqual(mixedPlan.placementOrder, [0, 5, 1, 2, 3, 4]);
+    const repeatedMixedPlan = await validateDelicatePlacementSupport(mixed.bot, mixedCandidate, mixedCandidate.site.snapshots, options());
+    assert.deepEqual(repeatedMixedPlan.placementOrder, mixedPlan.placementOrder);
 
     const tied = supportFixture({ x: 3, y: 1, z: 1 }, [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }],
         new Map([['1,63,0', block('stone')]]));
@@ -1033,6 +1043,14 @@ test('grounded support accepts one sparse side anchor and returns stable multi-s
     const elevated = await planDelicateSchematicSite(emptyLayers.bot, emptyLayers.schematic, options());
     const emptyLayerPlan = await validateDelicatePlacementSupport(emptyLayers.bot, elevated, elevated.site.snapshots, options());
     assert.deepEqual(emptyLayerPlan.placementOrder, [2]);
+
+    const components = supportFixture({ x: 5, y: 1, z: 1 }, [
+        { x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { x: 3, y: 0, z: 0 }, { x: 4, y: 0, z: 0 },
+    ], new Map([['-1,64,0', block('stone')], ['5,64,0', block('stone')]]));
+    const componentsCandidate = await planDelicateSchematicSite(components.bot, components.schematic, options());
+    const componentsPlan = await validateDelicatePlacementSupport(components.bot, componentsCandidate,
+        componentsCandidate.site.snapshots, options());
+    assert.deepEqual(componentsPlan.placementOrder, [0, 4, 1, 3]);
 });
 
 test('grounded support rejects disconnected, diagonal-only, and liquid anchors with actionable locations', async (t) => {
@@ -1041,6 +1059,12 @@ test('grounded support rejects disconnected, diagonal-only, and liquid anchors w
     await assert.rejects(planDelicateSchematicSite(disconnected.bot, disconnected.schematic, options()),
         (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /2,64,0/.test(error.message) &&
             /Add a solid anchor or choose another site/.test(error.message));
+
+    const lowerDisconnected = supportFixture({ x: 2, y: 2, z: 1 }, [
+        { x: 0, y: 0, z: 0 }, { x: 1, y: 1, z: 0 },
+    ], new Map([['-1,64,0', block('stone')]]));
+    await assert.rejects(planDelicateSchematicSite(lowerDisconnected.bot, lowerDisconnected.schematic, options()),
+        (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /1,65,0/.test(error.message));
 
     for (const [label, position, name] of [
         ['diagonal', '1,63,0', 'stone'],
@@ -1302,10 +1326,13 @@ test('elevated survival rejects missing anchors, blocked shafts, and elevation b
 });
 
 test('temporary pillar cannot be the only support for final gravity or attachment blocks', async () => {
-    const f = elevationPillarFixture({ inventory: [], contactName: 'torch' });
-    await assert.rejects(evaluateSchematicSite(f.bot, f.schematic,
-        options({ policy: 'delicate', elevation: 2 })),
-        (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' && /only support for final attachment or gravity block torch/.test(error.message));
+    for (const name of ['torch', 'falling_stone']) {
+        const f = elevationPillarFixture({ inventory: [], contactName: name });
+        await assert.rejects(evaluateSchematicSite(f.bot, f.schematic,
+            options({ policy: 'delicate', elevation: 2 })),
+            (error) => error.code === 'SCHEMATIC_SITE_UNSAFE' &&
+                error.message.includes(`only support for final attachment or gravity block ${name}`));
+    }
 });
 
 test('shared site search accepts only candidates with a feasible anchored pillar plan', async () => {

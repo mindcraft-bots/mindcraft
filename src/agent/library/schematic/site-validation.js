@@ -993,26 +993,32 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
             queued.add(cell.index);
         }
     }
-    for (let cursor = 0; cursor < queue.length; cursor++) {
-        check();
-        const current = plan.cells[queue[cursor]];
-        if (traversable.get(current.index)) {
-            const adjacent = [];
-            for (const [dx, dy, dz] of PLACEMENT_SUPPORT_OFFSETS) {
-                const neighbor = missingByKey.get(key({ x: current.position.x + dx, y: current.position.y + dy,
-                    z: current.position.z + dz }));
-                if (neighbor && !queued.has(neighbor.index)) adjacent.push(neighbor.index);
-            }
-            adjacent.sort((a, b) => a - b);
-            for (const index of adjacent) {
-                queued.add(index);
-                queue.push(index);
-            }
-        }
-        if ((cursor + 1) % 128 === 0 && cursor + 1 < missing.length) {
-            await yieldControl();
+    let frontier = queue;
+    let processed = 0;
+    while (frontier.length) {
+        const nextFrontier = [];
+        for (const index of frontier) {
             check();
+            const current = plan.cells[index];
+            if (traversable.get(current.index)) {
+                for (const [dx, dy, dz] of PLACEMENT_SUPPORT_OFFSETS) {
+                    const neighbor = missingByKey.get(key({ x: current.position.x + dx, y: current.position.y + dy,
+                        z: current.position.z + dz }));
+                    if (neighbor && !queued.has(neighbor.index)) {
+                        queued.add(neighbor.index);
+                        nextFrontier.push(neighbor.index);
+                    }
+                }
+            }
+            processed++;
+            if (processed % 128 === 0 && processed < missing.length) {
+                await yieldControl();
+                check();
+            }
         }
+        nextFrontier.sort((a, b) => plan.cells[a].position.y - plan.cells[b].position.y || a - b);
+        queue.push(...nextFrontier);
+        frontier = nextFrontier;
     }
     const disconnected = missing.filter((cell) => !queued.has(cell.index));
     check();
