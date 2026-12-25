@@ -242,9 +242,33 @@ export async function reconcileSchematicTemporaryBlocks({ bot, memory, memoryIde
         if (!await memory.update(memoryIdentity, persisted)) {
             throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Removal intent could not be persisted at ${key}`);
         }
+        const validateBeforeDig = async () => {
+            assertCurrent();
+            const current = readExact(bot, Vec3Class, entry.position);
+            if (!temporaryStateMatches(current, entry.expectedState)) {
+                throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: temporary block changed after cleanup approach`);
+            }
+            if (temporaryBlockIsBotFooting(bot, entry.position)) {
+                throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: removal would remove bot footing after cleanup approach`);
+            }
+            if (temporaryBlockSupportsSensitiveFinalCell(bot, entry.position, finalPlan)) {
+                throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: removal could damage a dependent final block after cleanup approach`);
+            }
+            if (temporaryBlockSupportsOwnedTemporary(entry.position, entry, entries, bot, Vec3Class)) {
+                throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: removal would remove support for an unresolved temporary access block after cleanup approach`);
+            }
+            if (!temporaryPriorIsAir(entry.priorState) || await verifyTemporaryOwnership(Object.freeze({
+                bot, record, entry: Object.freeze({ ...entry }), observed: current, recovery: true,
+            })) !== true) {
+                throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: temporary-block ownership or prior state is unsafe after cleanup approach`);
+            }
+            assertCurrent();
+        };
+        await validateBeforeDig();
         assertCurrent();
         await removeTemporaryBlock(Object.freeze({ bot, position: Object.freeze({ ...entry.position }),
             expectedState: entry.expectedState, sourceIdentity: record, validateLifecycle: assertCurrent, recovery: true,
+            validateBeforeDig,
             reviewedSpatialPolicy: reviewedSpatialPolicyFor({ ...finalPlan, baseOrigin: record.baseOrigin }) }));
         assertCurrent();
         await settle({ bot, position: entry.position, temporary: true, recovery: true, phase: 'remove' });
@@ -507,8 +531,32 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                         throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Removal intent could not be persisted at ${positionKey(entry.position)}`);
                     }
                     checkCleanupIdentity();
+                    const validateBeforeDig = async () => {
+                        checkCleanupIdentity();
+                        const current = readExact(bot, Vec3Class, entry.position);
+                        if (!temporaryStateMatches(current, entry.expectedState)) {
+                            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: temporary block changed after cleanup approach`);
+                        }
+                        if (temporaryBlockIsBotFooting(bot, entry.position)) {
+                            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: removal would remove bot footing after cleanup approach`);
+                        }
+                        if (temporaryBlockSupportsSensitiveFinalCell(bot, entry.position, candidate.site.plan)) {
+                            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: removal could damage a dependent final block after cleanup approach`);
+                        }
+                        if (temporaryBlockSupportsOwnedTemporary(entry.position, entry, temporaryBlocks, bot, Vec3Class)) {
+                            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: removal would remove support for an unresolved temporary access block after cleanup approach`);
+                        }
+                        if (!temporaryPriorIsAir(entry.priorState) || await verifyTemporaryOwnership(Object.freeze({
+                            bot, record: temporaryRecord, entry: Object.freeze({ ...entry }), observed: current, recovery: false,
+                        })) !== true) {
+                            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: temporary-block ownership or prior state is unsafe after cleanup approach`);
+                        }
+                        checkCleanupIdentity();
+                    };
+                    await validateBeforeDig();
                     await removeTemporaryBlock(Object.freeze({ bot, position: entry.position,
                         expectedState: entry.expectedState, sourceIdentity, validateLifecycle: checkCleanupIdentity,
+                        validateBeforeDig,
                         reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar) }));
                     checkCleanupIdentity();
                     await settle({ bot, position: entry.position, temporary: true, phase: 'remove' });

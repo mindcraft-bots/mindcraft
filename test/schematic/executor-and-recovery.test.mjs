@@ -1088,6 +1088,23 @@ test('v2 recovery retains a temporary block that currently supports bot footing'
     assert.equal((await memory.read()).record.temporaryBlocks[0].status, 'confirmed_placed');
 });
 
+test('v2 recovery reruns footing validation after access and retains its removal intent', async (t) => {
+    const fixture = executionFixture();
+    configureRecoveryDimension(fixture.bot);
+    fixture.world.set('0,64,0', fixture.block('stone'));
+    const { memory, identity, record } = await persistedRecovery(t, fixture);
+    let removals = 0;
+    await assert.rejects(reconcileSchematicTemporaryBlocks({ bot: fixture.bot, memory, memoryIdentity: identity,
+        record, Vec3Class: Vec3, finalPlan: recoveryPlan(), removeTemporaryBlock: async ({ validateBeforeDig }) => {
+            fixture.bot.entity.position = { x: 0.5, y: 65, z: 0.5 };
+            await validateBeforeDig();
+            removals++;
+        }, verifyTemporaryOwnership: () => true, validateRecoveryContext: () => true }), (error) =>
+        error.code === 'SCHEMATIC_CLEANUP_UNRESOLVED' && /bot footing after cleanup approach/.test(error.message));
+    assert.equal(removals, 0);
+    assert.equal((await memory.read()).record.temporaryBlocks[0].status, 'removal_pending');
+});
+
 test('already-air removal is idempotent and a crash during teardown is recoverable', async (t) => {
     const fixture = executionFixture();
     configureRecoveryDimension(fixture.bot);
@@ -1661,6 +1678,43 @@ test('elevated execution journals, confirms bottom-to-top pillar placement, buil
     assert.deepEqual(saved.temporaryBlocks.map(({ status }) => status), ['removed', 'removed']);
     assert.equal(f.world.get('0,63,0').name, 'stone', 'the ground anchor is never removed');
     assert.equal(f.world.get('0,66,0').name, 'stone', 'final schematic blocks survive temporary cleanup');
+});
+
+test('temporary cleanup rechecks footing, dependencies, lifecycle, and ownership after approach', async (t) => {
+    const scenarios = [
+        ['footing', (f) => { f.bot.entity.position = { x: 0.5, y: 66, z: 0.5 }; }, 'SCHEMATIC_CLEANUP_UNRESOLVED',
+            /bot footing after cleanup approach/],
+        ['dependent final block', (f) => { f.bot.registry.blocksByStateId[1].gravity = true; },
+            'SCHEMATIC_CLEANUP_UNRESOLVED', /dependent final block after cleanup approach/],
+        ['lifecycle', (f) => { f.bot.game.dimension = 'the_nether'; }, 'SCHEMATIC_CLEAR_CANCELLED', /world identity changed/],
+        ['ownership', (_f, state) => { state.moved = true; }, 'SCHEMATIC_CLEANUP_UNRESOLVED', /ownership or prior state is unsafe/],
+    ];
+    for (const [label, mutateAfterApproach, code, message] of scenarios) {
+        await t.test(label, async (t2) => {
+            const f = elevatedExecutionFixture();
+            const root = await temporaryRoot(t2);
+            const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+            const state = { moved: false, removals: 0 };
+            await assert.rejects(executeSchematic(f.bot, f.schematic, {
+                Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+                placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+                operationRecord: testOperationRecord(`post-approach-${label}`),
+                placeCell: ({ cell, position }) => { f.world.set(pointKey(position), f.block(cell.name)); },
+                removeTemporaryBlock: async ({ position, validateBeforeDig }) => {
+                    mutateAfterApproach(f, state);
+                    await validateBeforeDig();
+                    state.removals++;
+                    f.world.set(pointKey(position), f.block('air'));
+                },
+                verifyTemporaryOwnership: () => label !== 'ownership' || !state.moved,
+            }), (error) => error.code === code && message.test(error.message));
+            assert.equal(state.removals, 0, 'unsafe post-approach state must stop before the dig');
+            const saved = (await memory.read()).record;
+            const pending = saved.temporaryBlocks.find((entry) => entry.position.y === 65);
+            assert.equal(pending.status, 'removal_pending', 'unsafe cleanup retains its write-ahead journal record');
+            assert.equal(saved.temporaryBlocks.find((entry) => entry.position.y === 64).status, 'confirmed_placed');
+        });
+    }
 });
 
 test('preflight rejects lost capability, inventory contention, and a changed shaft before any edit', async (t) => {

@@ -825,7 +825,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
 }
 
 async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec3Class,
-    validateLifecycle = () => {}, ensureAccess, reviewedSpatialPolicy }) {
+    validateLifecycle = () => {}, validateBeforeDig, ensureAccess, reviewedSpatialPolicy }) {
     validateLifecycle();
     Vec3Class ??= Vec3;
     await ensureAccess?.({ bot, position, validateLifecycle, purpose: 'temporary-removal', reviewedSpatialPolicy });
@@ -841,6 +841,11 @@ async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec
     }
     validateLifecycle();
     if (bot.modes?.isOn?.('cheat')) {
+        await validateBeforeDig?.();
+        validateLifecycle();
+        if (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
+            throw new Error(`temporary removal target moved outside the 4.5-block eye reach at ${position.x},${position.y},${position.z}`);
+        }
         bot.chat(`/setblock ${position.x} ${position.y} ${position.z} minecraft:air replace`);
         return;
     }
@@ -851,11 +856,16 @@ async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec
     if (!samePlacementState(target, current) || current?.name !== expectedName || current?.diggable !== true) {
         throw new Error(`temporary block changed before removal at ${position.x},${position.y},${position.z}`);
     }
+    await validateBeforeDig?.();
     validateLifecycle();
     if (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
         throw new Error(`temporary removal target moved outside the 4.5-block eye reach at ${position.x},${position.y},${position.z}`);
     }
-    await bot.dig(current, true);
+    const finalTarget = bot.blockAt(targetPosition);
+    if (!samePlacementState(current, finalTarget) || finalTarget?.name !== expectedName || finalTarget?.diggable !== true) {
+        throw new Error(`temporary block changed immediately before removal at ${position.x},${position.y},${position.z}`);
+    }
+    await bot.dig(finalTarget, true);
 }
 
 async function settleSchematicCell({ bot }) {
