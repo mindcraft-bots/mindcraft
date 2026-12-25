@@ -58,7 +58,7 @@ You can configure project details in `settings.js`. [See file.](settings.js)
 
 ### Schematic runtime
 
-The schematic runtime reads compiled content from an external directory; this repository does not ship schematic packs or a compiler. The four commands are `!listSchematics`, `!previewSchematicMaterials`, `!buildSchematic`, and `!continueSchematic`. Builds use the `delicate`, `raise`, or `clearing` policy; bounded search modifies the selected policy and is not a separate policy. See the [schematic runtime architecture](schematics/README.md) and [user guide](schematics/USER_GUIDE.md) for content setup and safety.
+The schematic runtime reads compiled content from an external directory; this repository does not ship schematic packs or a compiler. The five commands are `!listSchematics`, `!previewSchematicMaterials`, `!findSchematicSite`, `!buildSchematic`, and `!continueSchematic`. Builds use the `delicate`, `raise`, or `clearing` policy; bounded search modifies the selected policy and is not a separate policy. See the [schematic runtime architecture](schematics/README.md) and [user guide](schematics/USER_GUIDE.md) for content setup and safety.
 
 You can configure the agent's name, model, and prompts in their profile like `andy.json`. The model can be specified with the `model` field, with values like `model: "gemini-2.5-pro"`. You will need the correct API key for the API provider you choose. See all supported APIs below.
 
