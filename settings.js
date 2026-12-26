@@ -60,6 +60,15 @@ const settings = {
     "block_place_delay": 0, // delay between placing blocks (ms) if using newAction. helps avoid bot being kicked by anti-cheat mechanisms on servers.
   
     "log_all_prompts": false, // log ALL prompts to file
+
+    // "schematics_dir": "schematics/packs", // compiled schematic content directory; note: SCHEMATICS_DIR takes precedence over schematics_dir, then 'schematics/packs'.
+    // "schematic_placement_mode": "delicate", // delicate (default), raise, or clearing
+    // "schematic_search_radius": 4, // integer from 0 to 16 blocks
+    // "schematic_search_threshold": 9, // strict full-grid mismatch threshold, integer from 1 to 4097
+    // "schematic_search_strategy": "stepped", // all, stepped, or bisect
+    // "schematic_search_step": 2, // integer from 1 to 16 blocks
+    // "schematic_search_policy": "first_valid", // first_valid or exhaustive
+    // "schematic_search_bisect_depth": 2, // integer from 0 to 3
 };
 
 export default settings;

@@ -1,0 +1,1562 @@
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { EventEmitter } from 'node:events';
+import * as fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import process from 'node:process';
+import test from 'node:test';
+import minecraftData from 'minecraft-data';
+import pathfinderPlugin from 'mineflayer-pathfinder';
+import { Agent } from '../../src/agent/agent.js';
+import { buildCommand, executeCommand, getCommand, getCommandSpec } from '../../src/agent/commands/index.js';
+import { parseCommandBlock } from '../../src/agent/commands/index.js';
+import { assertExactSchematicInterpretation, createSchematicReachAccessAdapter, discoverCommandSchematics,
+    readSchematicFile } from '../../src/agent/commands/actions.js';
+import { parseSchematicRequest } from '../../src/agent/commands/schematic-request.js';
+import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
+import { resolveSchematicPlacementOptions } from '../../src/agent/library/schematic/placement-options.js';
+import { serverProxy } from '../../src/agent/mindserver_proxy.js';
+import settings, { setSettings } from '../../src/agent/settings.js';
+import { useVersion } from '../../src/utils/mcdata.js';
+
+const concat = (...parts) => Buffer.concat(parts);
+const byte = (value) => Buffer.from([value & 0xff]);
+const short = (value) => { const output = Buffer.alloc(2); output.writeInt16BE(value); return output; };
+const int = (value) => { const output = Buffer.alloc(4); output.writeInt32BE(value); return output; };
+const string = (value) => { const data = Buffer.from(value); const size = Buffer.alloc(2); size.writeUInt16BE(data.length); return concat(size, data); };
+const tag = (type, name, payload) => concat(byte(type), string(name), payload);
+const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
+const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buffer.from(values)));
+
+function minimalSponge(state = 'stone') {
+    return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
+        tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
+        tag(3, 'PaletteMax', int(1)), compound('Palette', [tag(3, `minecraft:${state}`, int(0))]),
+        byteArray('BlockData', [0])]);
+}
+
+function groundedColumn(x, z, top = 63) {
+    return new Map(Array.from({ length: top + 1 }, (_, y) => [`${x},${y},${z}`, 'stone']));
+}
+
+function reviewedFlightPolicy(footprint = [], bounds = { min: { x: -8, y: 0, z: -8 },
+    maxExclusive: { x: 9, y: 128, z: 9 } }) {
+    return { bounds, footprint };
+}
+
+async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 128,
+    botPosition = { x: 0.5, y: 64, z: 0.5 }, entityHeight = 1.8,
+    defaultBlock = 'air', schematicState = 'stone', onEquip = () => {}, inventoryItems = [],
+    allowTemporaryRemoval = false, onFly = null } = {}) {
+    const previousDirectory = process.env.SCHEMATICS_DIR;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-production-search-'));
+    process.env.SCHEMATICS_DIR = root;
+    t.after(async () => {
+        if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+        else process.env.SCHEMATICS_DIR = previousDirectory;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const asset = path.join(root, 'pack', 'house');
+    await fs.mkdir(asset, { recursive: true });
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge(schematicState));
+
+    const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava'];
+    const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
+        name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
+        diggable: name !== 'air' && name !== 'water',
+        boundingBox: name === 'air' || name === 'water' ? 'empty' : 'block', tags: [],
+        ...(name === 'stone' ? { material: 'mineable/pickaxe' } : {}),
+    }]));
+    const runtimeBlock = (name, position) => ({ ...definitions[name], stateId: definitions[name].stateId,
+        properties: {}, position: { ...position }, getProperties: () => ({}), entity: null, blockEntity: null, nbt: null });
+    const bot = new EventEmitter();
+    let placements = 0;
+    let digs = 0;
+    let blockReads = 0;
+    let inventoryReads = 0;
+    const stoneItem = { id: definitions.stone.stateId, name: 'stone' };
+    Object.assign(bot, {
+        version: '1.21.6', registry: { version: { dataVersion: 1234 }, blocksByName: definitions,
+            blocksByStateId: Object.fromEntries(Object.values(definitions).map((block) => [block.stateId, block])),
+            items: { [stoneItem.id]: stoneItem }, itemsByName: { stone: stoneItem },
+            dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: dimensionHeight } } },
+        world: {}, game: { dimension: 'overworld', gameMode: 'survival', minY: 0, height: dimensionHeight },
+        _client: Object.assign(new EventEmitter(), { host: 'search.test', port: 25565 }),
+        entity: { position: { ...botPosition }, eyeHeight: 1.62, width: 0.6, height: entityHeight },
+        entities: {}, interrupt_code: false, health: 20,
+        blockAt(position) {
+            blockReads++;
+            const key = `${position.x},${position.y},${position.z}`;
+            return runtimeBlock(world.get(key) ?? defaultBlock, position);
+        },
+        inventory: { items: () => { inventoryReads++; return inventoryItems.map((stack) => ({ ...stack })); },
+            findInventoryItem: (name) => ({ name }) },
+        equip: () => { onEquip({ bot, world }); return Promise.resolve(); },
+        lookAt: () => Promise.resolve(), stopDigging() {}, chat() {},
+        placeBlock(support, face) {
+            assert.equal(support?.boundingBox, 'block', 'every vanilla placement reference must be a solid block');
+            assert.ok(!['air', 'cave_air', 'void_air', 'water', 'lava'].includes(support?.name),
+                'air and liquid references are never sent to placeBlock');
+            placements++;
+            events.push('place');
+            world.set(`${support.position.x + face.x},${support.position.y + face.y},${support.position.z + face.z}`, 'stone');
+        },
+        dig(block) {
+            digs++;
+            events.push('dig');
+            if (!allowTemporaryRemoval || !block?.position) throw new Error('delicate and planning must never dig');
+            world.set(`${block.position.x},${block.position.y},${block.position.z}`, 'air');
+        },
+    });
+    const events = [];
+    bot.pathfinder = { setGoal() {} };
+    if (onFly) bot.creative = { flyTo: async (position) => { events.push('fly'); await onFly({ bot, position, world }); },
+        stopFlying: () => { events.push('stopFlying'); } };
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const agent = { name: 'Andy', bot, _schematicCommandSource: 'Builder', schematicOperationMemory: memory,
+        requestSchematicContinuationConsent: () => true,
+        actions: { async runAction(_name, callback) {
+            await callback();
+            const message = bot.output;
+            bot.output = '';
+            return { message, interrupted: false, timedout: false };
+        } } };
+    return { agent, bot, world, root, memory, counts: () => ({ placements, digs }),
+        observations: () => ({ blockReads, inventoryReads }),
+        events,
+        setClearConsent(callback) { agent.requestSchematicClearConsent = callback; } };
+}
+
+test('fresh production builds refuse flight outside the reviewed envelope without editing or auto-enabling cheat', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,79,0', 'stone']]), { botPosition: { x: 0.5, y: 64, z: 0.5 },
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; } });
+    f.bot.game.gameMode = 'creative';
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 80, z: 0,
+    }));
+    assert.match(result, /no collision-safe creative flight route/);
+    assert.equal(f.events.includes('fly'), false, 'out-of-envelope movement must be refused before flight');
+    assert.equal(f.counts().placements, 0, 'refused access must not place schematic blocks');
+    assert.equal(f.bot.modes?.isOn?.('cheat') ?? false, false, 'physical access never mutates the cheat mode');
+});
+
+test('reviewed obstruction digging refuses out-of-envelope flight before digging or placement', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,80,0', 'poppy'], ['0,79,0', 'stone']]), {
+        allowTemporaryRemoval: true,
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
+    });
+    f.bot.game.gameMode = 'creative';
+    f.agent.requestSchematicClearConsent = () => true;
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', mode: 'clearing', x: 0, y: 80, z: 0,
+    }));
+    assert.match(result, /no collision-safe creative flight route/);
+    assert.equal(f.events.includes('fly'), false, 'out-of-envelope movement must be refused before flight');
+    assert.equal(f.counts().digs, 0, 'refused access must not dig a reviewed obstruction remotely');
+    assert.equal(f.counts().placements, 0, 'refused access must not place schematic blocks');
+});
+
+test('survival obstruction access uses the reviewed envelope before digging and rejects changed targets', async (t) => {
+    const originalGetNeighbors = pathfinderPlugin.Movements.prototype.getNeighbors;
+    pathfinderPlugin.Movements.prototype.getNeighbors = () => [
+        { x: 1, y: 80, z: 0 }, { x: 0, y: 80, z: 0 },
+        { x: 2, y: 80, z: 0 }, { x: 1, y: 81, z: 0 },
+    ];
+    t.after(() => { pathfinderPlugin.Movements.prototype.getNeighbors = originalGetNeighbors; });
+
+    for (const changed of [false, true]) {
+        const registry = minecraftData('1.21.6');
+        const world = new Map([['0,80,0', 'poppy'], ['0,79,0', 'stone'], ['1,79,0', 'stone']]);
+        const f = await productionBuildFixture(t, world, { allowTemporaryRemoval: true,
+            inventoryItems: [{ name: 'stone', count: 1, type: registry.itemsByName.stone.id }] });
+        f.bot.registry = { ...registry, dimensionsByName: f.bot.registry.dimensionsByName,
+            version: { ...registry.version, dataVersion: 1234 },
+        };
+        const blockAt = f.bot.blockAt.bind(f.bot);
+        f.bot.blockAt = (position) => {
+            const block = blockAt(position);
+            return { ...block, stateId: registry.blocksByName[block.name].defaultState };
+        };
+        f.setClearConsent(() => true);
+        const priorMovements = { marker: 'previous movements' };
+        let activeMovements = priorMovements;
+        let moves = 0;
+        f.bot.pathfinder = {
+            movements: priorMovements, goal: null,
+            setMovements(value) { activeMovements = value; this.movements = value; },
+            setGoal(value) { this.goal = value; },
+            goto() {
+                moves++;
+                f.events.push('walk');
+                assert.equal(activeMovements.canDig, false);
+                assert.equal(activeMovements.allow1by1towers, false);
+                assert.deepEqual(activeMovements.scafoldingBlocks, []);
+                assert.deepEqual(activeMovements.getNeighbors({ x: 1, y: 80, z: 1 }), [{ x: 1, y: 80, z: 0 }],
+                    'only feet and head within the envelope and outside the occupied footprint are traversable');
+                f.bot.entity.position = { x: 1.5, y: 80, z: 0.5 };
+                if (changed) world.set('0,80,0', 'chest');
+            },
+        };
+        const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+            pack: 'pack', name: 'house', mode: 'clearing', x: 0, y: 80, z: 0,
+        }));
+        assert.equal(moves, 1, result);
+        assert.strictEqual(activeMovements, priorMovements);
+        if (changed) {
+            assert.match(result, /reviewed obstruction changed/);
+            assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+        } else {
+            assert.match(result, /completed/);
+            assert.deepEqual(f.events, ['walk', 'dig', 'place']);
+            assert.deepEqual(f.counts(), { placements: 1, digs: 1 });
+        }
+    }
+});
+
+function activeRegistrySponge(registry, state) {
+    return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(registry.version.dataVersion)),
+        tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
+        tag(3, 'PaletteMax', int(1)), compound('Palette', [tag(3, `minecraft:${state}`, int(0))]),
+        byteArray('BlockData', [0])]);
+}
+
+test('shared registry exposes the read-only finder alongside the schematic core commands', () => {
+    const schematicNames = getCommandSpec().map(({ name }) => name)
+        .filter((name) => /Schematic|Schematics/.test(name)).sort();
+    assert.deepEqual(schematicNames, [
+        'buildSchematic', 'continueSchematic', 'findSchematicSite', 'listSchematics', 'previewSchematicMaterials',
+    ]);
+    assert.ok(getCommand('!findSchematicSite'));
+    const metadata = getCommandSpec().find(({ name }) => name === 'findSchematicSite');
+    assert.ok(['elevation', 'lift'].every((alias) => metadata.params.some(({ name }) => name === alias)));
+    assert.equal(metadata.action, true);
+});
+
+test('build and finder metadata share canonical elevation aliases, selection, coordinates, and orientation', () => {
+    const build = getCommand('buildSchematic');
+    const finder = getCommand('findSchematicSite');
+    assert.ok(['pack', 'name', 'prefix', 'search', 'x', 'y', 'z', 'orientation', 'elevation', 'lift']
+        .every((key) => Object.hasOwn(build.params, key)));
+    assert.deepEqual(Object.keys(build.params), Object.keys(finder.params));
+    assert.ok(['option', 'options', 'maxTier', 'gradingMaxCut', 'clearSite']
+        .every((key) => !Object.hasOwn(build.params, key)));
+    assert.match(build.params.radius.description, /default 12 with search enabled, otherwise 4/);
+    assert.match(build.params.search.description, /signed surface snapping/);
+    const parsed = parseSchematicRequest('Andy, build #04 from pack1 clearing facing west search=true at -2 64 8', { botName: 'Andy' });
+    assert.deepEqual(parsed, {
+        kind: 'request', commandName: '!buildSchematic',
+        params: { pack: 'pack1', prefix: '04', mode: 'clearing', orientation: 'west', search: true, x: -2, y: 64, z: 8 },
+    });
+    const validated = buildCommand(parsed.commandName, parsed.params);
+    assert.equal(validated.error, undefined);
+    assert.deepEqual(validated.params, parsed.params);
+});
+
+test('parser-dispatched build and finder share effective elevation while finder remains read-only and authority-bound', async (t) => {
+    const inventoryItems = [{ type: 1, count: 4 }];
+    const initialWorld = new Map([['0,63,0', 'stone']]);
+    const f = await productionBuildFixture(t, new Map(initialWorld), {
+        inventoryItems, allowTemporaryRemoval: true,
+    });
+    const findRequest = parseSchematicRequest('Andy, where can you build pack/house at height 2 at 0 64 0', { botName: 'Andy' });
+    assert.deepEqual(findRequest, { kind: 'request', commandName: '!findSchematicSite',
+        params: { pack: 'pack', name: 'house', elevation: 2, x: 0, y: 64, z: 0 } });
+    const findCommand = buildCommand(findRequest.commandName, findRequest.params);
+    assert.equal(findCommand.error, undefined);
+    const preview = await executeCommand(f.agent, findCommand);
+    assert.match(preview, /effective origin 0,66,0/);
+    assert.match(preview, /ground anchor required at 0,63,0/i);
+    assert.match(preview, /stone x2/);
+    assert.match(preview, /read-only preview/i);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+    assert.deepEqual([...f.world], [...initialWorld], 'finder does not edit world blocks');
+    assert.deepEqual(inventoryItems, [{ type: 1, count: 4 }], 'finder only observes, never reserves or consumes inventory');
+    assert.ok(f.observations().blockReads > 0);
+    assert.ok(f.observations().inventoryReads > 0, 'survival feasibility reads a fresh inventory snapshot');
+    await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' },
+        'finder does not create an operation journal');
+
+    const buildRequest = parseSchematicRequest('Andy, build pack/house lift 2 at 0 64 0', { botName: 'Andy' });
+    assert.deepEqual(buildRequest.params, findRequest.params, 'natural-language elevation aliases normalize to the same handler options');
+    const buildResult = await executeCommand(f.agent, buildCommand(buildRequest.commandName, buildRequest.params));
+    assert.match(buildResult, /completed .* at 0,66,0/);
+    assert.equal(f.world.get('0,66,0'), 'stone', 'build applies the exact previewed effective origin');
+    assert.equal(f.world.get('0,64,0'), 'air');
+    assert.equal(f.world.get('0,65,0'), 'air');
+    assert.deepEqual(f.counts(), { placements: 3, digs: 2 }, 'build journals and cleans only its two temporary pillar blocks');
+
+    assert.match(buildCommand('findSchematicSite', { pack: 'pack', name: 'house', allowMidAir: true }).error, /no param 'allowMidAir'/);
+    assert.equal(parseSchematicRequest('Andy, where can you build pack/house allowMidAir=true', { botName: 'Andy' }).kind, 'error',
+        'request text cannot grant a runtime capability');
+});
+
+test('finder and builder report matching suitable-site/resource diagnostics without side effects', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]));
+    const findRequest = parseSchematicRequest('Andy, where can you build pack/house lift 2 at 0 64 0', { botName: 'Andy' });
+    const finderResult = await executeCommand(f.agent, buildCommand(findRequest.commandName, findRequest.params));
+    const buildResult = await executeCommand(f.agent, buildCommand('!buildSchematic', findRequest.params));
+
+    for (const result of [finderResult, buildResult]) {
+        assert.match(result, /Site geometry at 0,66,0 \(base 0,64,0, elevation 2\) is suitable/i);
+        assert.match(result, /Missing survival resources: Elevated survival pillar requires 2 eligible disposable blocks after schematic reservations; 0 are available; 2 more are needed\./i);
+        assert.match(result, /carry ordinary full solid, non-liquid, non-gravity/i);
+        assert.doesNotMatch(result, /No valid .* site was found|geometry (?:is )?unsafe|no suitable geometry/i,
+            'resource-only failures do not retain a contradictory generic geometry failure');
+    }
+    const diagnosticLines = (result) => result.match(/Site geometry[^\n]*\nMissing survival resources:[^\n]*/)?.[0];
+    assert.equal(diagnosticLines(finderResult), diagnosticLines(buildResult), 'the complete resource diagnostic is shared by both commands');
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+    assert.equal(f.observations().inventoryReads, 2, 'each command evaluates a fresh inventory snapshot');
+    await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
+});
+
+test('build freshly revalidates world and inventory after a resource-only finder diagnostic', async (t) => {
+    const inventoryItems = [];
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), { inventoryItems });
+    const params = { pack: 'pack', name: 'house', elevation: 2, x: 0, y: 64, z: 0 };
+    const finderResult = await executeCommand(f.agent, buildCommand('!findSchematicSite', params));
+    assert.match(finderResult, /Missing survival resources:/);
+    assert.equal(f.observations().inventoryReads, 1);
+
+    inventoryItems.push({ type: 1, count: 2 });
+    f.world.set('0,66,0', 'chest');
+    const buildResult = await executeCommand(f.agent, buildCommand('!buildSchematic', params));
+    assert.match(buildResult, /Schematic build failed:/);
+    assert.match(buildResult, /Blocker: chest at 0,66,0/);
+    assert.doesNotMatch(buildResult, /Site geometry .* is suitable|Missing survival resources:/,
+        'the later build reports its newly observed obstruction, not stale resource evidence');
+    assert.equal(f.observations().inventoryReads, 2, 'build reads current inventory rather than reusing the finder snapshot');
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+    await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
+});
+
+test('finder trusts live bot capability observations, not request-supplied capability options', async (t) => {
+    const f = await productionBuildFixture(t);
+    f.bot.entity.isFlying = true;
+    const request = parseSchematicRequest('Andy, where can you build pack/house at height 2 at 0 64 0', { botName: 'Andy' });
+    const result = await executeCommand(f.agent, buildCommand(request.commandName, request.params));
+    assert.match(result, /effective origin 0,66,0/);
+    assert.match(result, /mid_air/i);
+    assert.match(result, /no ground anchor or temporary pillar is required/i);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+    assert.ok(f.observations().blockReads > 0, 'the finder still validates the actual schematic footprint');
+    await assert.rejects(fs.access(path.join(f.root, 'tmp', 'last_schematic_op.json')), { code: 'ENOENT' });
+});
+
+test('finder normalizes capability metadata for every advertised placement policy', async (t) => {
+    for (const mode of ['delicate', 'clearing', 'raise']) {
+        await t.test(mode, async (subtest) => {
+            const f = await productionBuildFixture(subtest, new Map([['0,63,0', 'stone']]));
+            const result = await executeCommand(f.agent, buildCommand('!findSchematicSite', {
+                pack: 'pack', name: 'house', mode, x: 0, y: 64, z: 0,
+            }));
+            assert.match(result, /Schematic site found/);
+            assert.match(result, /grounded_survival/);
+            assert.match(result, /read-only preview/i);
+            assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+        });
+    }
+});
+
+test('production clearing and raise builds apply vertical elevation exactly once', async (t) => {
+    const clearing = await productionBuildFixture(t, new Map([['1,66,0', 'stone']]));
+    const clearingResult = await executeCommand(clearing.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', mode: 'clearing', elevation: 2, x: 0, y: 64, z: 0,
+    }));
+    assert.match(clearingResult, /completed .* at 0,66,0/);
+    assert.equal(clearing.world.get('0,66,0'), 'stone');
+    assert.equal(clearing.world.has('0,68,0'), false);
+
+    const raised = await productionBuildFixture(t, new Map([['0,65,0', 'stone']]));
+    const raisedResult = await executeCommand(raised.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', mode: 'raise', elevation: 2, x: 0, y: 64, z: 0,
+    }));
+    assert.match(raisedResult, /completed .* at 0,66,0/);
+    assert.equal(raised.world.get('0,66,0'), 'stone');
+    assert.equal(raised.world.get('0,67,0'), undefined, 'the offset is not applied a second time');
+});
+
+test('production dispatch relocates delicate builds without digging and preserves exact placement when search is off', async (t) => {
+    const world = new Map([['0,64,0', 'water'], ['1,63,0', 'stone']]);
+    const f = await productionBuildFixture(t, world);
+    const searched = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'delicate',
+        x: 0, y: 64, z: 0, search: true, radius: 1, strategy: 'all' });
+    assert.equal(searched.error, undefined);
+    const result = await executeCommand(f.agent, searched);
+    assert.match(result, /completed .* at 1,64,0/);
+    assert.equal(world.get('1,64,0'), 'stone');
+    assert.deepEqual(f.counts(), { placements: 1, digs: 0 }, 'delicate relocation never gains digging authority');
+
+    const exactWorld = new Map([['0,63,0', 'stone']]);
+    const exactFixture = await productionBuildFixture(t, exactWorld);
+    const exactSearch = await executeCommand(exactFixture.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'delicate', x: 0, y: 64, z: 0, search: true, radius: 0 }));
+    assert.match(exactSearch, /completed .* at 0,64,0/);
+    assert.equal(exactWorld.get('0,64,0'), 'stone', 'explicit zero radius preserves valid exact placement');
+
+    const exact = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'delicate', x: 0, y: 64, z: 0 }));
+    assert.match(exact, /Schematic build failed:/);
+    assert.match(exact, /Nearest evaluated candidate placement: 0,64,0/);
+    assert.equal(f.counts().placements, 1, 'search-disabled request does not relocate to the successful nearby site');
+});
+
+test('production commands reject all-air schematics before candidate acceptance for every policy', async (t) => {
+    for (const mode of ['delicate', 'clearing', 'raise']) {
+        const f = await productionBuildFixture(t, new Map(), { schematicState: 'air' });
+        const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+            mode, x: 0, y: 64, z: 0, search: true, radius: 1, strategy: 'all' }));
+
+        assert.match(result, /Schematic build failed: All-air schematics have no occupied placement footprint/, mode);
+        assert.deepEqual(f.counts(), { placements: 0, digs: 0 }, `${mode} all-air search must not mutate the world`);
+    }
+});
+
+test('production search revalidates its selected owned site immediately before placement', async (t) => {
+    const world = new Map([['0,64,0', 'water'], ['1,63,0', 'stone']]);
+    const f = await productionBuildFixture(t, world, { onEquip: () => world.set('1,63,0', 'air') });
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'delicate', x: 0, y: 64, z: 0, search: true, radius: 1, strategy: 'all' }));
+    assert.match(result, /Schematic build failed:/);
+    assert.match(result, /changed support/);
+    assert.equal(world.get('1,64,0'), undefined);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 }, 'a stale selected site is rejected without mutation');
+});
+
+test('production clearing search keeps consent and protected-block boundaries and renders bounded diagnostics', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,64,0', 'chest']]), { defaultBlock: 'chest' });
+    let consentCalls = 0;
+    f.setClearConsent(() => { consentCalls++; return false; });
+    const request = (extra = {}) => buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'clearing',
+        x: 0, y: 64, z: 0, search: true, radius: 0, strategy: 'all', ...extra });
+
+    const protectedResult = await executeCommand(f.agent, request());
+    assert.match(protectedResult, /Schematic build failed:/);
+    assert.match(protectedResult, /Blocker: chest at 0,64,0/);
+    assert.match(protectedResult, /Clearing cannot resolve this protected or non-allowlisted obstruction/);
+    assert.match(protectedResult, /destructive mode is unavailable through this command/);
+    assert.equal(consentCalls, 0, 'protected blocks are rejected before consent is requested');
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+
+    f.world.set('0,64,0', 'poppy');
+    const consentResult = await executeCommand(f.agent, request());
+    assert.match(consentResult, /Schematic build failed: Fresh clearing consent was declined or invalidated/);
+    assert.equal(consentCalls, 1, 'allowlisted vegetation still needs per-operation consent');
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 }, 'declined consent causes no edit');
+});
+
+test('production raise search accepts signed surface anchors but enforces request-relative rise bounds', async (t) => {
+    const negative = await productionBuildFixture(t,
+        new Map([['0,62,0', 'stone'], ['0,63,0', 'stone'], ['0,64,0', 'chest']]),
+        { botPosition: { x: 0.5, y: 100, z: 0.5 } });
+    const result = await executeCommand(negative.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'raise', x: 0, y: 64, z: 0, search: true, radius: 0, strategy: 'all' }));
+    assert.match(result, /completed .* at 0,63,0/);
+    assert.equal(negative.world.get('0,63,0'), 'stone');
+    assert.deepEqual(negative.counts(), { placements: 0, digs: 0 }, 'negative signed anchor is selected without an unnecessary edit');
+
+    const bounded = await productionBuildFixture(t, new Map([['0,96,0', 'stone'], ['0,97,0', 'air']]),
+        { botPosition: { x: 0.5, y: 120, z: 0.5 }, defaultBlock: 'chest' });
+    const boundedResult = await executeCommand(bounded.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'raise', x: 0, y: 64, z: 0, search: true, radius: 0, strategy: 'all' }));
+    assert.match(boundedResult, /Schematic build failed:/);
+    assert.deepEqual(bounded.counts(), { placements: 0, digs: 0 }, 'signed anchor does not bypass verified dimension or original-rise bounds');
+});
+
+test('production raise-search failure renders evaluated placement and completed support evidence', async (t) => {
+    const f = await productionBuildFixture(t, new Map(), { defaultBlock: 'air' });
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'raise', x: 0, y: 64, z: 0, search: true, radius: 0, strategy: 'all' }));
+    assert.match(result, /Schematic build failed:/);
+    assert.match(result, /Nearest evaluated candidate placement: 0,64,0/);
+    assert.match(result, /Completed support inspection found 1 unsupported placement/);
+    assert.match(result, /clearing or destructive removal cannot supply support/);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 }, 'failed raise diagnostics never authorize edits');
+});
+
+test('production raise-search failure reports unavailable observations without invented support evidence', async (t) => {
+    const f = await productionBuildFixture(t);
+    f.bot.blockAt = () => null;
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        mode: 'raise', x: 0, y: 64, z: 0, search: true, radius: 0, strategy: 'all' }));
+    assert.match(result, /Schematic build failed:/);
+    assert.match(result, /Nearest evaluated candidate placement: 0,64,0/);
+    assert.match(result, /Required world observations were unavailable at 0,63,0/);
+    assert.doesNotMatch(result, /Blocker:|Completed support inspection found/);
+    assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+});
+
+test('production raise budget diagnostics distinguish no evidence from completed evidence', async (t) => {
+    for (const search of [false, true]) {
+        for (const stopAtRead of [1, 33]) {
+            const f = await productionBuildFixture(t, new Map(), { defaultBlock: 'air' });
+            const originalBlockAt = f.bot.blockAt;
+            let time = 0;
+            let reads = 0;
+            f.bot.blockAt = (position) => {
+                const result = originalBlockAt(position);
+                if (++reads === stopAtRead) time = 2_000;
+                return result;
+            };
+            const originalNow = Object.getOwnPropertyDescriptor(performance, 'now');
+            let result;
+            try {
+                Object.defineProperty(performance, 'now', { configurable: true, value: () => time });
+                result = await executeCommand(f.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+                    mode: 'raise', x: 0, y: 64, z: 0, search, radius: 0, strategy: 'all' }));
+            } finally {
+                if (originalNow) Object.defineProperty(performance, 'now', originalNow);
+                else delete performance.now;
+            }
+            assert.match(result, /Schematic build failed: .*budget/);
+            assert.match(result, /Search stopped before completion; evidence covers only \d+ fully evaluated candidates?\./);
+            if (stopAtRead === 1) {
+                assert.match(result, /Requested placement: 0,64,0/);
+                assert.match(result, /only 0 fully evaluated candidates/);
+                assert.doesNotMatch(result, /Nearest evaluated candidate|Blocker:|Completed support inspection found|observations were unavailable/);
+            } else {
+                assert.match(result, /Nearest evaluated candidate placement: 0,64,0/);
+                assert.match(result, /Completed support inspection found 1 unsupported placement/);
+                assert.match(result, /only 1 fully evaluated candidate\./);
+            }
+            assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
+        }
+    }
+});
+
+test('schematic search radius resolves explicit, configured, and conditional fallback values', () => {
+    const resolve = (args, config, search) => resolveSchematicPlacementOptions(args, config, { search });
+
+    assert.equal(resolve({}, {}, false).radius, 4, 'search-disabled fallback remains unchanged');
+    assert.equal(resolve({}, {}, true).radius, 12, 'search-enabled fallback is bounded at the supported radius');
+    assert.equal(resolve({ radius: 6 }, { schematic_search_radius: 3 }, true).radius, 6,
+        'explicit values override local settings');
+    assert.equal(resolve({}, { schematic_search_radius: 7 }, true).radius, 7,
+        'local settings override the conditional fallback');
+    assert.equal(resolve({ radius: 0 }, { schematic_search_radius: 7 }, true).radius, 0,
+        'explicit zero is meaningful');
+    assert.equal(resolve({}, { schematic_search_radius: 0 }, true).radius, 0,
+        'configured zero is meaningful');
+
+    assert.throws(() => resolve({ radius: -1 }, {}, true),
+        (error) => error.code === 'SCHEMATIC_INVALID_OPTION' && error.field === 'radius');
+    assert.throws(() => resolve({}, { schematic_search_radius: 17 }, true),
+        (error) => error.code === 'SCHEMATIC_INVALID_CONFIG' && error.field === 'radius');
+});
+
+test('named validation rejects unknown options and unsupported grading/destructive policies', () => {
+    for (const params of [
+        { pack: 'p', name: 'n', option: 1 },
+        { pack: 'p', name: 'n', options: 2 },
+        { pack: 'p', name: 'n', maxTier: 'clearing' },
+        { pack: 'p', name: 'n', gradingMaxCut: 1 },
+        { pack: 'p', name: 'n', destructive: true },
+    ]) assert.match(buildCommand('buildSchematic', params).error, /no param/);
+    for (const mode of ['grading', 'destructive', 'finder']) {
+        const request = parseSchematicRequest(`Andy, build pack1/hall mode=${mode}`, { botName: 'Andy' });
+        assert.equal(request.kind, 'error', mode);
+    }
+});
+
+test('unsupported direct build policy is rejected before catalog or block access', async () => {
+    let reads = 0;
+    const bot = { get version() { reads++; throw new Error('world access occurred'); },
+        get entity() { reads++; throw new Error('world access occurred'); },
+        output: '',
+    };
+    const agent = { bot, actions: { async runAction(_label, fn) { await fn(); return { message: bot.output }; } } };
+    const result = await getCommand('buildSchematic').perform(agent, 'p', 'n', undefined, undefined, 'grading');
+    assert.match(result, /Schematic build failed:.*delicate, raise, or clearing/);
+    assert.equal(reads, 0);
+});
+
+test('continuation preserves early refusal for absent, self, and other-bot requesters', async (t) => {
+    const f = await productionBuildFixture(t);
+    f.bot.output = '';
+    const originalAgents = serverProxy.agents;
+    t.after(() => { serverProxy.agents = originalAgents; });
+
+    const continuation = buildCommand('!continueSchematic', {});
+    const requesters = [
+        { category: 'absent', source: undefined, agents: [] },
+        { category: 'self', source: f.agent.name, agents: [] },
+        { category: 'other-bot', source: 'OtherBot', agents: [{ name: 'OtherBot' }] },
+    ];
+    for (const { category, source, agents } of requesters) {
+        f.agent._schematicCommandSource = source;
+        serverProxy.agents = agents;
+        const result = await executeCommand(f.agent, continuation);
+        assert.match(result, /Schematic continuation failed: Schematic continuation requires an explicit player-issued request\./,
+            `${category} requester should receive the normal continuation refusal`);
+    }
+});
+
+test('named build command hands resolved placement metadata to the executor exactly once', async (t) => {
+    const previousDirectory = process.env.SCHEMATICS_DIR;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-command-build-'));
+    process.env.SCHEMATICS_DIR = root;
+    t.after(async () => {
+        if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+        else process.env.SCHEMATICS_DIR = previousDirectory;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const asset = path.join(root, 'pack', 'house');
+    await fs.mkdir(asset, { recursive: true });
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge());
+
+    const definitions = Object.fromEntries(['air', 'stone'].map((name, stateId) => [name, {
+        name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
+        diggable: name !== 'air', boundingBox: name === 'air' ? 'empty' : 'block', hardness: 1, tags: [],
+    }]));
+    const runtimeBlock = (definition) => ({ ...definition, properties: {}, getProperties: () => ({}),
+        entity: null, blockEntity: null, nbt: null });
+    const world = new Map([['0,63,0', runtimeBlock(definitions.stone)]]);
+    const bot = new EventEmitter();
+    let placements = 0;
+    Object.assign(bot, { version: '1.21.6', registry: { version: { dataVersion: 1234 }, blocksByName: definitions,
+        blocksByStateId: Object.fromEntries(Object.values(definitions).map((block) => [block.stateId, block])) },
+    world: {}, game: { dimension: 'overworld', gameMode: 'survival' }, _client: Object.assign(new EventEmitter(), { host: 'test.local', port: 25565 }),
+    entity: { position: { x: 0.5, y: 64, z: 0.5 } },
+    interrupt_code: false, health: 20, inventory: { findInventoryItem: (name) => ({ name }) },
+    blockAt(position) { return world.get(`${position.x},${position.y},${position.z}`) ?? runtimeBlock(definitions.air); },
+    equip() { return Promise.resolve(); }, lookAt() { return Promise.resolve(); },
+    placeBlock() { placements++; world.set('0,64,0', runtimeBlock(definitions.stone)); },
+    stopDigging() {}, chat() {} });
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const agent = { name: 'Andy', bot, _schematicCommandSource: 'Builder', schematicOperationMemory: memory,
+        requestSchematicContinuationConsent: () => true,
+        actions: { async runAction(_name, callback) {
+            await callback();
+            const message = agent.bot.output;
+            agent.bot.output = '';
+            return { message, interrupted: false, timedout: false };
+        } } };
+    const command = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'delicate', x: 0, y: 64, z: 0 });
+    assert.equal(command.error, undefined);
+    assert.match(await executeCommand(agent, command), /completed/);
+    assert.equal(world.get('0,64,0').name, 'stone');
+    assert.equal(placements, 1);
+    const stored = (await memory.read()).record;
+    assert.equal(stored.mode, 'delicate');
+    assert.equal(stored.contentFingerprint.length, 64);
+    assert.equal(stored.owner, 'Builder');
+    assert.equal(stored.dimension, 'overworld');
+    assert.equal(stored.worldIdentity.length, 64);
+
+    const continuation = buildCommand('!continueSchematic', {});
+    assert.equal(continuation.error, undefined);
+    assert.match(await executeCommand(agent, continuation), /already complete/);
+    assert.equal(placements, 1, 'valid continuation revalidates the completed build without another placement');
+
+    const originalWorld = bot.world;
+    const originalClient = bot._client;
+    for (const replacement of [
+        { ...bot },
+        { ...bot, _client: Object.assign(new EventEmitter(), { host: 'test.local', port: 25565 }) },
+        { ...bot, world: {} },
+    ]) {
+        agent.bot = Object.assign(new EventEmitter(), replacement);
+        const result = await executeCommand(agent, continuation);
+        assert.match(result, /remembered operation owner, world, or dimension no longer matches/);
+        assert.equal(placements, 1, 'continuation refuses a different bot, connection, or world at the same endpoint');
+    }
+    agent.bot = bot;
+    bot.world = originalWorld;
+    bot._client = originalClient;
+
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge('air'));
+    assert.match(await executeCommand(agent, continuation), /content fingerprint changed/);
+    assert.equal(placements, 1, 'changed content is rejected before any continuation placement');
+
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge());
+    let preparationCalls = 0;
+    for (const race of ['target', 'support', 'lifecycle', 'look-target', 'look-support', 'look-lifecycle', 'world']) {
+        world.set('0,64,0', runtimeBlock(definitions.air));
+        world.set('0,63,0', runtimeBlock(definitions.stone));
+        bot.world = originalWorld;
+        bot.interrupt_code = false;
+        preparationCalls = 0;
+        bot.equip = () => {
+            preparationCalls++;
+            if (race === 'target') world.set('0,64,0', runtimeBlock(definitions.stone));
+            if (race === 'support') world.set('0,63,0', runtimeBlock(definitions.air));
+            if (race === 'lifecycle') bot.interrupt_code = true;
+            if (race === 'world') bot.world = {};
+            return Promise.resolve();
+        };
+        bot.lookAt = () => {
+            preparationCalls++;
+            if (race === 'look-target') world.set('0,64,0', runtimeBlock(definitions.stone));
+            if (race === 'look-support') world.set('0,63,0', runtimeBlock(definitions.air));
+            if (race === 'look-lifecycle') bot.interrupt_code = true;
+            return Promise.resolve();
+        };
+        const result = await executeCommand(agent, command);
+        assert.match(result, /Schematic build failed:/, `${race} race should refuse the placement`);
+        assert.ok(preparationCalls > 0, `${race} must exercise equip/look preparation`);
+        assert.equal(placements, 1, `${race} changed after equip must be rejected before placement`);
+    }
+});
+
+test('preview and build action handlers resolve minecraft-data block metadata without schematicStates', async (t) => {
+    const previousDirectory = process.env.SCHEMATICS_DIR;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-action-active-registry-'));
+    process.env.SCHEMATICS_DIR = root;
+    t.after(async () => {
+        if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+        else process.env.SCHEMATICS_DIR = previousDirectory;
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const registry = minecraftData('1.21.6');
+    const stoneBricks = registry.blocksByName.stone_bricks;
+    assert.equal(stoneBricks.schematicStates, undefined);
+    assert.deepEqual(stoneBricks.states, []);
+    const asset = path.join(root, 'registry-pack', 'stone-bricks');
+    await fs.mkdir(asset, { recursive: true });
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), activeRegistrySponge(registry, 'stone_bricks'));
+
+    const world = new Map([['0,63,0', 'stone']]);
+    const runtimeBlock = (name) => {
+        const definition = registry.blocksByName[name];
+        return { ...definition, stateId: definition.defaultState, boundingBox: name === 'air' ? 'empty' : 'block', diggable: true,
+            properties: {}, getProperties: () => ({}) };
+    };
+    const bot = new EventEmitter();
+    let placements = 0;
+    Object.assign(bot, {
+        version: '1.21.6', registry, output: '', world: {},
+        game: { dimension: 'overworld', gameMode: 'survival' },
+        _client: Object.assign(new EventEmitter(), { host: 'registry.test', port: 25565 }),
+        entity: { position: { x: 0.5, y: 64, z: 0.5 } }, interrupt_code: false, health: 20,
+        inventory: { items: () => [], findInventoryItem: (name) => ({ name }) },
+        blockAt(position) {
+            const name = world.get(`${Math.floor(position.x)},${Math.floor(position.y)},${Math.floor(position.z)}`) ?? 'air';
+            return runtimeBlock(name);
+        },
+        equip: () => Promise.resolve(), lookAt: () => Promise.resolve(), stopDigging() {}, chat() {},
+        placeBlock() { placements++; world.set('0,64,0', 'stone_bricks'); },
+    });
+    bot.pathfinder = { setGoal() {} };
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const agent = { name: 'Registry test', bot, _schematicCommandSource: 'Registry test', schematicOperationMemory: memory,
+        actions: { async runAction(_name, callback) {
+            await callback();
+            const message = bot.output;
+            bot.output = '';
+            return { message, interrupted: false, timedout: false };
+        } } };
+
+    const preview = await executeCommand(agent, buildCommand('!previewSchematicMaterials', {
+        pack: 'registry-pack', name: 'stone-bricks',
+    }));
+    assert.match(preview, /stone_bricks .* required 1/);
+    assert.doesNotMatch(preview, /Active canonical state table is unavailable/);
+
+    const build = await executeCommand(agent, buildCommand('!buildSchematic', {
+        pack: 'registry-pack', name: 'stone-bricks', mode: 'delicate', x: 0, y: 64, z: 0,
+    }));
+    assert.match(build, /completed/);
+    assert.equal(placements, 1);
+    assert.equal(world.get('0,64,0'), 'stone_bricks');
+});
+
+test('schematic file consumption refuses ancestor replacement at the safe-open boundary', async (t) => {
+    const container = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-open-race-'));
+    t.after(() => fs.rm(container, { recursive: true, force: true }));
+    const ancestor = path.join(container, 'ancestor');
+    const movedAncestor = path.join(container, 'ancestor-original');
+    const outside = path.join(container, 'outside');
+    const root = path.join(ancestor, 'catalog');
+    const outsideRoot = path.join(outside, 'catalog');
+    const entryPath = path.join(root, 'pack', 'house', '1.21.6.schem');
+    await fs.mkdir(path.dirname(entryPath), { recursive: true });
+    await fs.mkdir(path.join(outsideRoot, 'pack', 'house'), { recursive: true });
+    const originalBytes = Buffer.from('selected in pinned directory');
+    await fs.writeFile(entryPath, originalBytes);
+    await fs.writeFile(path.join(outsideRoot, 'pack', 'house', '1.21.6.schem'), 'outside replacement');
+    let swapped = false;
+    const filesystem = { ...fs, async open(target, ...args) {
+        if (!swapped && typeof target === 'string' && target.endsWith('/catalog')) {
+            swapped = true;
+            await fs.rename(ancestor, movedAncestor);
+            await fs.symlink(outside, ancestor, 'dir');
+        }
+        return fs.open(target, ...args);
+    } };
+    try {
+        await assert.rejects(readSchematicFile(root, entryPath, filesystem), /path changed during safe open/);
+        assert.equal(swapped, true, 'ancestor was replaced at the consuming open boundary');
+        assert.deepEqual(await fs.readFile(path.join(outsideRoot, 'pack', 'house', '1.21.6.schem')),
+            Buffer.from('outside replacement'), 'outside replacement content is never consumed');
+    } finally {
+        await fs.unlink(ancestor).catch(() => {});
+        await fs.rename(movedAncestor, ancestor).catch(() => {});
+    }
+});
+
+test('action and !listSchematics discovery refuse ancestor replacement before reading outside dimensions', async (t) => {
+    const container = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-command-discovery-race-'));
+    t.after(() => fs.rm(container, { recursive: true, force: true }));
+    const listSchematics = getCommand('!listSchematics');
+    const discoveryPaths = [
+        ['action', (options) => discoverCommandSchematics(options)],
+        ['query', (options) => listSchematics.perform(undefined, options)],
+    ];
+    for (const [label, discover] of discoveryPaths) {
+        const ancestor = path.join(container, `${label}-ancestor`);
+        const movedAncestor = path.join(container, `${label}-ancestor-original`);
+        const outside = path.join(container, `${label}-outside`);
+        const root = path.join(ancestor, 'catalog');
+        const outsideRoot = path.join(outside, 'catalog');
+        const entryPath = path.join(root, 'pack', 'house', '1.21.6.schem');
+        const outsideEntry = path.join(outsideRoot, 'pack', 'house', '1.21.6.schem');
+        await fs.mkdir(path.dirname(entryPath), { recursive: true });
+        await fs.mkdir(path.dirname(outsideEntry), { recursive: true });
+        await fs.writeFile(entryPath, minimalSponge());
+        await fs.writeFile(outsideEntry, minimalSponge('air'));
+
+        let swapped = false;
+        let readsAfterSwap = 0;
+        const filesystem = { ...fs, async open(target, ...args) {
+            if (!swapped && typeof target === 'string' && target.endsWith('/catalog')) {
+                swapped = true;
+                await fs.rename(ancestor, movedAncestor);
+                await fs.symlink(outside, ancestor, 'dir');
+            }
+            const handle = await fs.open(target, ...args);
+            return new Proxy(handle, { get(targetHandle, property) {
+                if (property === 'read') return (...readArgs) => {
+                    if (swapped) readsAfterSwap++;
+                    return targetHandle.read(...readArgs);
+                };
+                const value = Reflect.get(targetHandle, property, targetHandle);
+                return typeof value === 'function' ? value.bind(targetHandle) : value;
+            } });
+        } };
+        try {
+            await assert.rejects(discover({ env: { SCHEMATICS_DIR: root }, filesystem }),
+                /path changed during safe open/);
+            assert.equal(swapped, true, `${label} discovery hit the ancestor replacement at metadata open`);
+            assert.equal(readsAfterSwap, 0, `${label} discovery read no outside file bytes or dimensions after replacement`);
+        } finally {
+            await fs.unlink(ancestor).catch(() => {});
+            await fs.rename(movedAncestor, ancestor).catch(() => {});
+        }
+    }
+});
+
+test('adapted schematic consumers reject reader results with inexact legacy state fallback', () => {
+    assert.throws(() => assertExactSchematicInterpretation({
+        warnings: [{ code: 'legacy-metadata-zero-fallback', uncertainCells: 1 }],
+    }), /inexact ID\/zero-metadata state fallback/);
+    assert.doesNotThrow(() => assertExactSchematicInterpretation({ warnings: [] }));
+});
+
+{
+    const parse = (message, options = { botName: 'Andy', knownBotNames: ['Alex'] }) => parseSchematicRequest(message, options);
+
+    test('addressed and bang build ingress normalize to the shared named command', () => {
+        const addressed = parse('Andy, build pack1/hall clearing facing east search=true at 1 64 -2');
+        const bang = parse('!buildSchematic pack1 hall mode=clearing orientation=east search=true x=1 y=64 z=-2');
+        const expected = {
+            kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', name: 'hall', mode: 'clearing', orientation: 'east', search: true, x: 1, y: 64, z: -2 },
+        };
+        assert.deepEqual(addressed, expected);
+        assert.deepEqual(bang, expected);
+        assert.deepEqual(buildCommand(addressed.commandName, addressed.params).params, expected.params);
+    });
+
+    test('natural-language defaults keep coordinates omitted and do not manufacture search consent', () => {
+        const defaulted = parse('Andy, build pack1/hall');
+        assert.deepEqual(defaulted, { kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', name: 'hall' } });
+        assert.equal(buildCommand(defaulted.commandName, defaulted.params).error, undefined);
+
+        const nearby = parse('Andy, build pack1/hall nearby');
+        assert.deepEqual(nearby, { kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', name: 'hall', search: true } });
+        assert.equal(buildCommand(nearby.commandName, nearby.params).error, undefined);
+        for (const partial of ['at 1 2', 'x=1 y=2', 'at x=1 y=2']) {
+            assert.equal(parse(`Andy, build pack1/hall ${partial}`).kind, 'error', partial);
+        }
+    });
+
+    test('documented continuation bang command is recognized case-insensitively', () => {
+        for (const message of ['!continueSchematic', '!continueschematic', '!CONTINUESCHEMATIC']) {
+            assert.deepEqual(parse(message), { kind: 'request', commandName: '!continueSchematic', params: {} }, message);
+        }
+    });
+
+    test('prefix selection, coordinates, and cardinal orientation are supported without option selection', () => {
+        assert.deepEqual(parse('Andy, build #02 from pack1 rotated south at x=-4 y=70 z=9'), {
+            kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', prefix: '02', orientation: 'south', x: -4, y: 70, z: 9 },
+        });
+        assert.equal(parse('Andy, build pack1/hall option=1').kind, 'error');
+        assert.equal(parse('!buildSchematic pack1 hall maxTier=raise').kind, 'error');
+        for (const coordinates of [
+            'at x=1 y=2', 'at x=1 y=2 z=NaN', 'at x=1 y=2 z=3=4',
+            'at y=2 x=1 z=3', 'at x=1 2 z=3', 'x=1 at x=1 y=2 z=3',
+        ]) assert.equal(parse(`Andy, build pack1/hall ${coordinates}`).kind, 'error', coordinates);
+    });
+
+    test('addressed and bang finder requests normalize while unsupported policy requests remain terminal refusals', () => {
+        assert.deepEqual(parse('Andy, where can you build pack1/hall'), {
+            kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', name: 'hall' },
+        });
+        assert.deepEqual(parse('Andy, find a spot for pack1/hall'), {
+            kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', name: 'hall' },
+        });
+        assert.deepEqual(parse('!findSchematicSite pack1 hall'), {
+            kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', name: 'hall' },
+        });
+        for (const message of [
+            'Andy, build pack1/hall option 2',
+            'Andy, build pack1/hall tier=raise',
+            'Andy, build pack1/hall grading',
+            '!buildSchematic pack1 hall mode=destructive',
+            'Andy, build pack1/hall demolish and rebuild',
+        ]) assert.equal(parse(message).kind, 'error', message);
+    });
+
+    test('local addressed build ingress dispatches normalized requests and rejects before world work', async (t) => {
+        const previousAgents = serverProxy.agents;
+        serverProxy.agents = [{ name: 'Alex', in_game: true }];
+        t.after(() => { serverProxy.agents = previousAgents; });
+        const dispatches = [];
+        const responses = [];
+        const agent = Object.create(Agent.prototype, Object.getOwnPropertyDescriptors({
+            name: 'Andy', shut_up: false,
+            routeResponse: (...args) => responses.push(args),
+            runUserCommand: (...args) => dispatches.push(args),
+            get bot() { assert.fail('rejected requests must not access world state'); return undefined; },
+        }));
+
+        assert.equal(await agent.handleMessage('player', 'Andy, build pack1/hall east'), true);
+        assert.equal(dispatches.length, 1);
+        assert.deepEqual(dispatches[0][1].params, { pack: 'pack1', name: 'hall', orientation: 'east' });
+
+        for (const message of [
+            'Andy, build pack1/hall option=2',
+            'Andy, build pack1/hall grading',
+        ]) assert.equal(await agent.handleMessage('player', message), false, message);
+        assert.equal(dispatches.length, 1);
+        assert.equal(responses.length, 2);
+        assert.ok(responses.every(([, text]) => /Schematic request refused/.test(text)));
+
+        assert.equal(await agent.handleMessage('player', 'Alex, build pack1/hall'), false);
+        assert.equal(dispatches.length, 1, 'another bot address is not handled locally');
+    });
+
+    test('shared chat ingress preserves public and whisper context for the same speaker', async (t) => {
+        const previousSettings = { ...settings };
+        const previousAgents = serverProxy.agents;
+        const previousAgent = serverProxy.agent;
+        setSettings({ ...previousSettings, only_chat_with: [], listen_cooldown: 0, max_commands: 1 });
+        serverProxy.agents = [{ name: 'Andy', in_game: true }, { name: 'Alex', in_game: false }];
+        t.after(() => {
+            setSettings(previousSettings);
+            serverProxy.agents = previousAgents;
+            serverProxy.agent = previousAgent;
+        });
+
+        const dispatches = [];
+        const ingressCalls = [];
+        const bot = new EventEmitter();
+        Object.assign(bot, {
+            autoEat: { eat() {} },
+            modes: { behavior_log: '', flushBehaviorLog: () => '' },
+        });
+        const agent = Object.create(Agent.prototype);
+        Object.assign(agent, {
+            name: 'Andy', bot, shut_up: true, player_messages: [],
+            history: { async add() {}, save() {} },
+            self_prompter: { isActive: () => false, shouldInterrupt: () => true },
+            routeResponse() {},
+            runUserCommand(...args) { dispatches.push(args); return 'done'; },
+        });
+        await agent._setupEventHandlers(null, null);
+        const originalHandleMessage = agent.handleMessage.bind(agent);
+        agent.handleMessage = (...args) => {
+            const call = { args, result: originalHandleMessage(...args) };
+            ingressCalls.push(call);
+            return call.result;
+        };
+        serverProxy.setAgent(agent);
+
+        const send = async (event, ...args) => {
+            const previousCount = ingressCalls.length;
+            bot.emit(event, ...args);
+            while (ingressCalls.length === previousCount) await new Promise((resolve) => setImmediate(resolve));
+            return ingressCalls.at(-1);
+        };
+
+        const publicCall = await send('chat', 'Builder', 'build pack1/hall');
+        assert.equal(await publicCall.result, false);
+        assert.deepEqual(publicCall.args[3], { channel: 'public', direct: false });
+        assert.equal(dispatches.length, 0, 'an unprefixed public request stays non-intercepting');
+
+        const whisperCall = await send('whisper', 'Builder', 'build pack1/hall');
+        assert.equal(await whisperCall.result, true);
+        assert.deepEqual(whisperCall.args[3], { channel: 'whisper', direct: true });
+        assert.equal(dispatches.length, 1, 'the same speaker can issue the request in a whisper');
+    });
+
+    test('ADMIN web conversation is direct, missing context stays public, and named commands dispatch once', async (t) => {
+        const previousSettings = { ...settings };
+        const previousAgents = serverProxy.agents;
+        const previousAgent = serverProxy.agent;
+        setSettings({ ...previousSettings, only_chat_with: [], listen_cooldown: 0, max_commands: 1 });
+        serverProxy.agents = [{ name: 'Andy', in_game: true }, { name: 'Alex', in_game: false }];
+        t.after(() => {
+            setSettings(previousSettings);
+            serverProxy.agents = previousAgents;
+            serverProxy.agent = previousAgent;
+        });
+
+        const dispatches = [];
+        const bot = new EventEmitter();
+        Object.assign(bot, { autoEat: { eat() {} }, modes: { behavior_log: '', flushBehaviorLog: () => '' } });
+        const agent = Object.create(Agent.prototype);
+        Object.assign(agent, {
+            name: 'Andy', bot, shut_up: true, player_messages: [],
+            history: { async add() {}, save() {} },
+            self_prompter: { isActive: () => false, shouldInterrupt: () => true },
+            routeResponse() {},
+            runUserCommand(...args) { dispatches.push(args); return 'done'; },
+        });
+        await agent._setupEventHandlers(null, null);
+        serverProxy.setAgent(agent);
+
+        assert.equal(await agent.handleMessage('Builder', 'build pack1/hall'), false,
+            'callers without explicit metadata retain public-safe parsing');
+        assert.equal(dispatches.length, 0);
+
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: 'build pack1/hall' });
+        assert.equal(dispatches.length, 1, 'web conversational text enters the direct parser exactly once');
+        assert.equal(dispatches[0][0], 'ADMIN');
+        assert.equal(dispatches[0][1].commandName, '!buildSchematic');
+        assert.equal(dispatches[0][2], 'build pack1/hall');
+
+        const named = await serverProxy.runNamedCommand('ADMIN', {
+            name: '!buildSchematic', params: { pack: 'pack1', name: 'hall' },
+        });
+        assert.deepEqual(named, { result: 'done', error: null });
+        assert.equal(dispatches.length, 2, 'the separate named-command route executes only its own request');
+        assert.equal(dispatches[1][0], 'ADMIN');
+        assert.equal(dispatches[1].length, 4, 'the named-command route omits text and supplies web channel context');
+        assert.equal(dispatches[1][2], null);
+        assert.deepEqual(dispatches[1][3], { channel: 'web', direct: true });
+
+        assert.equal(await agent.handleMessage('Builder', 'Alex, build pack1/hall'), false);
+        assert.equal(dispatches.length, 2, 'another known bot address is excluded in public mode');
+        assert.equal(await agent.handleMessage('ADMIN', 'Alex, build pack1/hall', null, { channel: 'web', direct: true }), false);
+        assert.equal(dispatches.length, 2, 'another known bot address is excluded in direct mode');
+    });
+
+    test('schematic refusals and named results emit once through both configured web-output branches', async (t) => {
+        const previousSettings = { ...settings };
+        const previousAgent = serverProxy.agent;
+        const previousGetSocket = serverProxy.getSocket;
+        const previousDirectory = process.env.SCHEMATICS_DIR;
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-web-output-'));
+        const emissions = [];
+        const whispers = [];
+        const chats = [];
+        const history = [];
+        const socket = { connected: true, emit: (...args) => emissions.push(args) };
+        serverProxy.getSocket = () => socket;
+        const agent = Object.create(Agent.prototype);
+        Object.assign(agent, {
+            name: 'Andy', shut_up: false,
+            bot: { modes: { behavior_log: '' }, chat: (message) => chats.push(message),
+                whisper: (name, message) => whispers.push([name, message]) },
+            prompter: { profile: { speak_model: null } },
+            history: { add(source, message) { history.push([source, message]); }, save() {} },
+        });
+        serverProxy.setAgent(agent);
+        process.env.SCHEMATICS_DIR = root;
+        t.after(async () => {
+            setSettings(previousSettings);
+            serverProxy.setAgent(previousAgent);
+            serverProxy.getSocket = previousGetSocket;
+            if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+            else process.env.SCHEMATICS_DIR = previousDirectory;
+            await fs.rm(root, { recursive: true, force: true });
+        });
+
+        setSettings({ ...previousSettings, only_chat_with: [], speak: false, chat_ingame: true,
+            max_ingame_chat_chars: 500, show_command_syntax: 'none' });
+        assert.equal(await agent.handleMessage('Builder', 'Andy, build pack1/hall grading'), false);
+        const refusal = history.find(([, message]) => /Schematic request refused/.test(message))?.[1];
+        assert.ok(refusal, 'the parser refusal is recorded in History');
+        assert.equal(history.filter(([, message]) => message === refusal).length, 1);
+        assert.equal(emissions.filter(([event, , message]) => event === 'bot-output' && message === refusal).length, 1);
+        assert.equal(chats.filter((message) => message === refusal).length, 1,
+            'the applicable in-game route receives one copy');
+
+        emissions.length = 0;
+        chats.length = 0;
+        whispers.length = 0;
+        setSettings({ ...settings, only_chat_with: ['Builder', 'ADMIN'], chat_ingame: false });
+        const named = await serverProxy.runNamedCommand('ADMIN', { name: '!listSchematics', params: {} });
+        assert.equal(named.error, null);
+        assert.match(named.result, /COMPILED SCHEMATICS/);
+        const deliveredResult = named.result.trim().replaceAll('\n', ' ');
+        assert.equal(emissions.filter(([event, , message]) => event === 'bot-output' && message === deliveredResult).length, 1,
+            'the named schematic result has one real transport emission');
+        assert.equal(history.filter(([, message]) => message === named.result).length, 1,
+            'the named schematic result has one History entry');
+        assert.deepEqual(whispers.filter(([, message]) => message === deliveredResult), [['Builder', deliveredResult]],
+            'the configured player gets the result exactly once');
+        assert.deepEqual(whispers.filter(([, message]) => message === '*ADMIN used listSchematics*'),
+            [['Builder', '*ADMIN used listSchematics*']], 'the existing command announcement is preserved');
+        assert.equal(whispers.some(([recipient]) => recipient === 'ADMIN'), false,
+            'ADMIN is never treated as an in-game whisper recipient');
+    });
+
+    test('consent prompts bind replies to source/channel/action and fail closed on stale, ambiguous, or failed delivery', async (t) => {
+        const previousSettings = { ...settings };
+        const previousAgents = serverProxy.agents;
+        const previousAgent = serverProxy.agent;
+        const previousGetSocket = serverProxy.getSocket;
+        setSettings({ ...previousSettings, only_chat_with: [], listen_cooldown: 0, max_commands: 1 });
+        serverProxy.agents = [];
+        const emissions = [];
+        const whispers = [];
+        const ordinary = [];
+        const history = [];
+        let failWhisper = false;
+        let delayedHistory = null;
+        let delayedWeb = null;
+        const socket = { connected: true, emit: (...args) => {
+            assert.ok(agent._schematicClearPrompt, 'pending consent exists before transport delivery');
+            emissions.push(args);
+            return delayedWeb?.promise;
+        } };
+        serverProxy.getSocket = () => socket;
+        const bot = new EventEmitter();
+        Object.assign(bot, {
+            autoEat: { eat() {} }, modes: { behavior_log: '', flushBehaviorLog: () => '' }, interrupt_code: false,
+            whisper(source, message) {
+                if (failWhisper) throw new Error('whisper unavailable');
+                whispers.push([source, message]);
+            },
+            chat() {},
+        });
+        const agent = Object.create(Agent.prototype);
+        Object.assign(agent, {
+            name: 'Andy', bot, shut_up: true, player_messages: [], _schematicClearPrompt: null,
+            history: { add(source, message) { history.push([source, message]); return delayedHistory?.promise; }, save() {} },
+            self_prompter: { isActive: () => false, shouldInterrupt: () => true },
+        });
+        await agent._setupEventHandlers(null, null);
+        const originalRespond = agent.respondFunc;
+        agent.respondFunc = (...args) => { ordinary.push(args); return originalRespond(...args); };
+        serverProxy.setAgent(agent);
+        t.after(() => {
+            setSettings(previousSettings);
+            serverProxy.agents = previousAgents;
+            serverProxy.setAgent(previousAgent);
+            serverProxy.getSocket = previousGetSocket;
+        });
+        const tick = () => new Promise((resolve) => setImmediate(resolve));
+        const consentReply = (answer, pending = agent._schematicClearPrompt) => `${answer} ${pending.replyToken}`;
+        const deferred = () => {
+            let resolve;
+            let reject;
+            const promise = new Promise((resolvePromise, rejectPromise) => { resolve = resolvePromise; reject = rejectPromise; });
+            return { promise, resolve, reject };
+        };
+
+        const adminApproved = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Admin prompt? yes/no' });
+        await tick();
+        assert.equal(whispers.length, 0, 'ADMIN prompt does not require or invoke whisper');
+        const adminPrompt = agent._schematicClearPrompt.message;
+        assert.match(adminPrompt, /yes schematic-consent-\d+.*no schematic-consent-\d+/);
+        assert.equal(emissions.filter(([event, , message]) => event === 'bot-output' && message === adminPrompt).length, 1);
+        assert.equal(history.filter(([, message]) => message === adminPrompt).length, 1);
+        const firstPending = agent._schematicClearPrompt;
+        assert.equal(await agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Second ADMIN prompt' }), false,
+            'a second indistinguishable ADMIN action is refused while the first is pending');
+        assert.equal(agent._schematicClearPrompt, firstPending);
+        await serverProxy.handleWebMessage({ from: 'not-ADMIN', message: 'yes' });
+        assert.equal(agent._schematicClearPrompt, firstPending, 'cross-source web reply cannot consume or approve');
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('yes', firstPending) });
+        assert.equal(await adminApproved, true, 'the matching web reply approves once');
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: 'yes' });
+        assert.equal(ordinary.length, 0, 'duplicate bare confirmation is not sent to ordinary command handling');
+
+        delayedHistory = deferred();
+        const historyRace = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Delayed History? yes/no' });
+        const historyPending = agent._schematicClearPrompt;
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('yes', historyPending) });
+        assert.equal(historyPending.deliveryReady, false, 'a reply cannot approve while History delivery is pending');
+        assert.strictEqual(agent._schematicClearPrompt, historyPending, 'premature reply is consumed without settling pending consent');
+        const historyFailure = delayedHistory;
+        delayedHistory = null;
+        historyFailure.reject(new Error('delayed History failure'));
+        assert.equal(await historyRace, false, 'a reply racing delayed History failure cannot authorize the action');
+        assert.equal(agent._schematicClearPrompt, null);
+
+        delayedWeb = deferred();
+        const webRace = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Delayed web? yes/no' });
+        await tick();
+        const webPending = agent._schematicClearPrompt;
+        assert.equal(webPending.deliveryReady, false, 'web transport completion is required before approval');
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('yes', webPending) });
+        assert.equal(agent._schematicClearPrompt, webPending, 'reply during web delivery does not settle the action');
+        const webFailure = delayedWeb;
+        delayedWeb = null;
+        webFailure.reject(new Error('delayed web transport failure'));
+        assert.equal(await webRace, false, 'a reply racing delayed web transport failure cannot authorize the action');
+        assert.equal(agent._schematicClearPrompt, null);
+
+        const nextAdminApproval = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Next ADMIN prompt' });
+        await tick();
+        const nextAdminPending = agent._schematicClearPrompt;
+        assert.notEqual(nextAdminPending.replyToken, firstPending.replyToken, 'each action has a distinct reply token');
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: 'yes' });
+        assert.strictEqual(agent._schematicClearPrompt, nextAdminPending, 'a stale bare yes cannot approve a later action');
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('yes', firstPending) });
+        assert.strictEqual(agent._schematicClearPrompt, nextAdminPending, 'a prior action token cannot approve a later action');
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('yes', nextAdminPending) });
+        assert.equal(await nextAdminApproval, true, 'a prompt-specific timely reply still approves');
+
+        const playerApproved = agent.requestSchematicConsent({ source: 'Builder', isCurrent: () => true, message: 'Player prompt? yes/no' });
+        await tick();
+        const playerPending = agent._schematicClearPrompt;
+        assert.deepEqual(whispers.at(-1), ['Builder', playerPending.message]);
+        assert.equal(emissions.filter(([event, , message]) => event === 'bot-output' && message === playerPending.message).length, 1,
+            'the player prompt reaches web output exactly once');
+        assert.equal(history.filter(([, message]) => message === playerPending.message).length, 1,
+            'the player prompt has one History entry');
+        await serverProxy.handleWebMessage({ from: 'Builder', message: consentReply('yes', playerPending) });
+        assert.equal(agent._schematicClearPrompt.source, 'Builder', 'web reply cannot answer a player whisper prompt');
+        bot.emit('chat', 'Builder', 'yes');
+        assert.equal(agent._schematicClearPrompt.source, 'Builder', 'public chat cannot answer a player whisper prompt');
+        bot.emit('whisper', 'OtherPlayer', 'yes');
+        assert.equal(agent._schematicClearPrompt.source, 'Builder', 'another player cannot answer the pending prompt');
+        bot.emit('whisper', 'Builder', consentReply('yes', playerPending));
+        assert.equal(await playerApproved, true);
+        bot.emit('whisper', 'Builder', 'yes');
+        assert.equal(ordinary.length, 0, 'duplicate whisper confirmation is not ordinary conversational input');
+
+        const denied = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Deny this action? yes/no' });
+        await tick();
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('no') });
+        assert.equal(await denied, false, 'a matching no denies without authorization');
+
+        let now = Date.now();
+        const clock = t.mock.method(Date, 'now', () => now);
+        const timely = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Timely action? yes/no' });
+        await tick();
+        now = agent._schematicClearPrompt.expiresAt - 1;
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: consentReply('yes') });
+        assert.equal(await timely, true, 'a matching reply just before the deadline approves');
+
+        for (const [source, offset] of [['ADMIN', 0], ['ADMIN', 1], ['Builder', 1]]) {
+            const expired = agent.requestSchematicConsent({ source, isCurrent: () => true, message: 'Expire this action? yes/no' });
+            await tick();
+            const pending = agent._schematicClearPrompt;
+            now = pending.expiresAt + offset;
+            assert.equal(agent._schematicClearPrompt, pending, 'the timeout callback has not run');
+            if (source === 'ADMIN') await serverProxy.handleWebMessage({ from: source, message: consentReply('yes', pending) });
+            else bot.emit('whisper', source, consentReply('yes', pending));
+            assert.equal(await expired, false, 'a reply at or after the deadline denies the action');
+            assert.equal(agent._schematicClearPrompt, null, 'the expired pending action is cleared');
+        }
+        clock.mock.restore();
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: 'yes' });
+        assert.equal(ordinary.length, 0, 'an expired reply cannot authorize later work');
+
+        const cancelled = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Cancel this action? yes/no' });
+        await tick();
+        const cancelledToken = agent._schematicClearPrompt.replyToken;
+        agent.cancelSchematicConsent();
+        assert.equal(await cancelled, false);
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: `yes ${cancelledToken}` });
+        assert.equal(ordinary.length, 0, 'a post-cancellation reply is consumed but cannot authorize');
+
+        failWhisper = true;
+        const failedPlayer = agent.requestSchematicConsent({ source: 'Builder', isCurrent: () => true, message: 'Undeliverable whisper? yes/no' });
+        assert.equal(await failedPlayer, false, 'player whisper delivery failure denies the action');
+        assert.equal(agent._schematicClearPrompt, null);
+
+        socket.connected = false;
+        const failedAdmin = agent.requestSchematicConsent({ source: 'ADMIN', isCurrent: () => true, message: 'Undeliverable web? yes/no' });
+        assert.equal(await failedAdmin, false, 'ADMIN web transport failure denies the action');
+        assert.equal(agent._schematicClearPrompt, null);
+    });
+
+    test('model command blocks remain on the existing named-parameter validation path', () => {
+        const parsed = parseCommandBlock('```command\n{"name":"buildSchematic","params":{"pack":"pack1","name":"hall","orientation":"west","search":true}}\n```');
+        assert.equal(parsed.commandName, '!buildSchematic');
+        assert.equal(parsed.error, undefined);
+        assert.deepEqual(parsed.params, { pack: 'pack1', name: 'hall', orientation: 'west', search: true });
+        assert.match(buildCommand(parsed.commandName, { ...parsed.params, maxTier: 'destructive' }).error, /no param/);
+    });
+
+    test('user guide has a concise exact-token usage grammar reference', async () => {
+        const guide = await fs.readFile(new URL('../../schematics/USER_GUIDE.md', import.meta.url), 'utf8');
+        const heading = '## CLI-style Usage & Keyword Grammar Reference';
+        const start = guide.indexOf(`${heading}\n`);
+        const nextHeading = guide.indexOf('\n## ', start + heading.length);
+        const section = start < 0 ? '' : guide.slice(start, nextHeading < 0 ? guide.length : nextHeading);
+
+        assert.ok(section, 'usage reference section exists');
+        for (const token of [
+            '!listSchematics', '!previewSchematicMaterials', '!buildSchematic', '!findSchematicSite', '!continueSchematic',
+            '<pack>/<name>', '[#]<digits> <of|from> <pack>', 'prefix=<digits>', 'facing|rotated',
+            'at <x> <y> <z>', 'nearby|search', 'elevation=<0..128>|lift=<0..128>', 'delicate', 'clearing', 'raise',
+            'continue building', 'list schematics', 'preview materials', 'mode=<delicate|raise|clearing>',
+            'Unknown or trailing words',
+        ]) assert.ok(section.includes(token), `usage reference includes ${token}`);
+
+        assert.doesNotMatch(guide, /Verification limitation|task 3\.3/i);
+        assert.match(guide, /\| Policy \| Accepted token or phrase \|/);
+        assert.match(guide, /\| Setting \| Built-in default \| Accepted values \|/);
+        assert.ok(guide.includes('Supported placement policies in this runtime are `delicate`, `raise`, and `clearing`.'));
+        assert.ok(guide.includes('Each placement policy has a distinct safety boundary:'));
+        assert.ok(guide.includes('The offline runtime checks are `npm test`, `npm run test:schematic`, and `npm run test:ownership`.'));
+    });
+
+    test('guide elevation aliases, phrase grammar, mode rules, limits, and finder contract match public commands', async () => {
+        const guide = await fs.readFile(new URL('../../schematics/USER_GUIDE.md', import.meta.url), 'utf8');
+        const phrases = [
+            'at height N', 'lift N', 'elevate N', 'elevation N', 'altitude N', 'N blocks high',
+            'N blocks above ground', 'in the air N', 'на висоті N', 'підніми на N', 'підняти на N',
+            'висота N', 'на N блоків вгору', 'у повітрі на N',
+        ];
+        const commands = ['buildSchematic', 'findSchematicSite'];
+
+        assert.match(guide, /defaults to `0` and accepts at most `128`/);
+        assert.match(guide, /complete translated schematic grid \(including declared air cells\).*active dimension's verified vertical bounds/);
+        assert.match(guide, /`elevation` is a non-negative integer.*`lift` is an alias/);
+        assert.match(guide, /`!findSchematicSite`.*Read-only/);
+        assert.match(guide, /Creative mode, active flight, observed zero gravity, or a trusted explicit mid-air capability/);
+        assert.match(guide, /Missing or unknown capability evidence uses grounded-survival rules/);
+        assert.match(guide, /six-directionally connected build path/);
+        assert.match(guide, /clear, verified shaft/);
+        assert.match(guide, /ordinary full solid blocks that are non-liquid, non-gravity, non-interactive, non-block-entity/);
+        assert.match(guide, /connected schematic work is built from confirmed support/);
+        assert.match(guide, /removing only recorded temporary blocks top-to-bottom/);
+        assert.match(guide, /diagnostic identifies the unresolved location/);
+        assert.match(guide, /`raise` remains a separate existing policy.*existing 32-block limit/);
+
+        for (const phrase of phrases) {
+            assert.ok(guide.includes(`\`${phrase}\``), `guide documents ${phrase}`);
+            for (const commandName of commands) {
+                const text = commandName === 'buildSchematic'
+                    ? `Andy, build pack/house ${phrase.replace('N', '3')}`
+                    : `Andy, where can you build pack/house ${phrase.replace('N', '3')}`;
+                assert.deepEqual(parseSchematicRequest(text, { botName: 'Andy' }), {
+                    kind: 'request', commandName: `!${commandName}`,
+                    params: { pack: 'pack', name: 'house', elevation: 3 },
+                }, `${commandName} accepts ${phrase}`);
+            }
+        }
+
+        for (const commandName of commands) {
+            const command = getCommand(commandName);
+            assert.ok(Object.hasOwn(command.params, 'elevation'), `${commandName} exposes elevation`);
+            assert.ok(Object.hasOwn(command.params, 'lift'), `${commandName} exposes lift`);
+            assert.equal(buildCommand(commandName, { pack: 'pack', name: 'house', elevation: 0 }).error, undefined);
+            assert.equal(buildCommand(commandName, { pack: 'pack', name: 'house', lift: 128 }).error, undefined);
+            assert.equal(Object.hasOwn(command.params, 'allowMidAir'), false,
+                `${commandName} cannot accept request-supplied flight authority`);
+        }
+        assert.throws(() => resolveSchematicPlacementOptions({ elevation: 129 }, {}),
+            (error) => error.field === 'elevation', 'the shared public option validator rejects values above 128');
+    });
+}
+
+// Parser regressions for bounded elevation grammar; kept separate from format fixtures.
+await (async () => {
+    const assert = (await import('node:assert/strict')).default;
+    const test = (await import('node:test')).default;
+    const { parseSchematicRequest } = await import('../../src/agent/commands/schematic-request.js');
+
+    const english = [
+        (n) => `at height ${n}`,
+        (n) => `lift ${n}`,
+        (n) => `elevate ${n}`,
+        (n) => `elevation ${n}`,
+        (n) => `altitude ${n}`,
+        (n) => `${n} blocks high`,
+        (n) => `${n} blocks above ground`,
+        (n) => `in the air ${n}`,
+    ];
+    const ukrainian = [
+        (n) => `на висоті ${n}`,
+        (n) => `підніми на ${n}`,
+        (n) => `підняти на ${n}`,
+        (n) => `висота ${n}`,
+        (n) => `на ${n} блоків вгору`,
+        (n) => `у повітрі на ${n}`,
+    ];
+    const parse = (message) => parseSchematicRequest(message, { botName: 'Andy', knownBotNames: ['Alex'] });
+    const parseDirect = (message) => parseSchematicRequest(message, { botName: 'Andy', knownBotNames: ['Alex'], direct: true });
+
+    test('missing channel intent stays public-safe while direct intent accepts unprefixed natural forms', () => {
+        assert.deepEqual(parse('build pack1/hall'), { kind: 'no-match' });
+        assert.deepEqual(parse('find a spot for pack1/hall'), { kind: 'no-match' });
+
+        assert.deepEqual(parseDirect('build pack1/hall'), {
+            kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall' },
+        });
+        assert.deepEqual(parseDirect('find a spot for pack1/hall'), {
+            kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', name: 'hall' },
+        });
+        assert.deepEqual(parseDirect('where can you build #04 from pack1'), {
+            kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', prefix: '04' },
+        });
+        assert.deepEqual(parseDirect('continue the last schematic'), {
+            kind: 'request', commandName: '!continueSchematic', params: {},
+        });
+    });
+
+    test('direct requests may optionally address this bot without changing the parsed request', () => {
+        assert.deepEqual(parseDirect('Andy, build pack1/hall clearing facing west search=true at 1 64 -2'),
+            parseDirect('build pack1/hall clearing facing west search=true at 1 64 -2'));
+        assert.equal(parseDirect('Alex, build pack1/hall').kind, 'other-bot');
+        assert.deepEqual(parseDirect('Unknown, build pack1/hall'), { kind: 'no-match' });
+    });
+
+    test('direct parsing retains named-command grammar and ignores unrelated conversation', () => {
+        assert.deepEqual(parseDirect('build #02 from pack1 rotated south at x=-4 y=70 z=9'), {
+            kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', prefix: '02', orientation: 'south', x: -4, y: 70, z: 9 },
+        });
+        assert.deepEqual(parseDirect('Could you build pack1/hall?'), { kind: 'no-match' });
+        assert.deepEqual(parseDirect('hello, how are you?'), { kind: 'no-match' });
+        assert.deepEqual(parse('!buildSchematic pack1 hall'), {
+            kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall' },
+        });
+    });
+
+    test('every English and Ukrainian elevation phrase parses for builds and addressed finders', () => {
+        for (const phrase of [...english, ...ukrainian]) {
+            for (const render of [phrase, (number) => phrase(number).toLocaleUpperCase()]) {
+                const text = render(17);
+                assert.deepEqual(parse(`Andy, build pack1/hall ${text}`), {
+                    kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall', elevation: 17 },
+                }, `build: ${text}`);
+                assert.deepEqual(parse(`Andy, find pack1/hall ${text}`), {
+                    kind: 'request', commandName: '!findSchematicSite', params: { pack: 'pack1', name: 'hall', elevation: 17 },
+                }, `finder: ${text}`);
+            }
+        }
+    });
+
+    test('elevation and lift assignments canonicalize equal aliases and enforce inclusive bounds', () => {
+        for (const elevation of [0, 128]) {
+            for (const command of ['build', 'find']) {
+                const parsed = parse(`Andy, ${command} pack1/hall elevation=${elevation} lift=${elevation}`);
+                assert.equal(parsed.kind, 'request');
+                assert.equal(parsed.params.elevation, elevation);
+                assert.equal(Object.hasOwn(parsed.params, 'lift'), false);
+            }
+        }
+        assert.deepEqual(parse('!buildSchematic pack1 hall elevation=7 lift=7'), {
+            kind: 'request', commandName: '!buildSchematic', params: { pack: 'pack1', name: 'hall', elevation: 7 },
+        });
+    });
+
+    test('conflicting elevation aliases and mixed natural-language phrases fail closed', () => {
+        for (const message of [
+            'Andy, build pack1/hall elevation=4 lift=5',
+            'Andy, find pack1/hall lift=4 elevation=5',
+            'Andy, build pack1/hall lift 4 elevation 5',
+            'Andy, find pack1/hall на висоті 4 lift 5',
+        ]) {
+            assert.equal(parse(message).kind, 'error', message);
+        }
+    });
+
+    test('malformed, missing, fractional, unsafe, and out-of-range elevation numbers are rejected', () => {
+        for (const number of ['-1', '+1', '1.5', '1e2', 'NaN', '9007199254740992', '129']) {
+            for (const command of ['build', 'find']) {
+                const parsed = parse(`Andy, ${command} pack1/hall lift ${number}`);
+                assert.equal(parsed.kind, 'error', `${command} lift ${number}`);
+            }
+        }
+        for (const message of [
+            'Andy, build pack1/hall at height',
+            'Andy, find pack1/hall у повітрі на',
+            'Andy, build pack1/hall на висоті 129',
+            'Andy, find pack1/hall altitude 1.25',
+            'Andy, build pack1/hall на 1.5 блоків вгору',
+        ]) assert.equal(parse(message).kind, 'error', message);
+    });
+
+    test('phrase matching has token boundaries and preserves selectors, coordinates, raise, and unrelated chat', () => {
+        assert.deepEqual(parse('Andy, build pack1/at-height raise at 1 64 -2'), {
+            kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', name: 'at-height', mode: 'raise', x: 1, y: 64, z: -2 },
+        });
+        assert.deepEqual(parse('Andy, build pack1/lift at 1 64 -2 elevation 3 raise'), {
+            kind: 'request', commandName: '!buildSchematic',
+            params: { pack: 'pack1', name: 'lift', x: 1, y: 64, z: -2, elevation: 3, mode: 'raise' },
+        });
+        for (const text of [
+            'Andy, build pack1/hall lifted 4',
+            'Andy, build pack1/hall altitude4',
+            'Andy, build pack1/hall 5blocks high',
+            'Andy, build pack1/hall in the airborne 4',
+        ]) assert.equal(parse(text).kind, 'error', text);
+        assert.equal(parse('Alex, build pack1/hall lift 4').kind, 'other-bot');
+        assert.deepEqual(parse('Andy, can you lift this box?'), { kind: 'no-match' });
+        assert.deepEqual(parse('Someone, build pack1/hall lift 4'), { kind: 'no-match' });
+    });
+})();
+
+test('schematic suite inventory and npm runners contain only current destinations', async () => {
+    const expectedDirectoryEntries = [
+        'README.md', 'catalog-and-registry.test.mjs', 'commands-and-grammar.test.mjs', 'executor-and-scaffolding.test.mjs',
+        'nbt-and-formats.test.mjs', 'planner-and-search.test.mjs', 'recovery-and-memory.test.mjs', 'site-validation-and-grading.test.mjs',
+        'transforms-and-symmetry.test.mjs',
+    ];
+    const expectedSuites = [
+        'catalog-and-registry.test.mjs', 'commands-and-grammar.test.mjs', 'executor-and-scaffolding.test.mjs',
+        'nbt-and-formats.test.mjs', 'planner-and-search.test.mjs', 'recovery-and-memory.test.mjs', 'site-validation-and-grading.test.mjs',
+        'transforms-and-symmetry.test.mjs',
+    ];
+    const directoryEntries = await fs.readdir(new URL('.', import.meta.url));
+    assert.deepEqual(directoryEntries.sort(), expectedDirectoryEntries);
+    const suiteFiles = directoryEntries
+        .filter((filename) => filename.endsWith('.test.mjs')).sort();
+    assert.deepEqual(suiteFiles, expectedSuites);
+
+    const readme = await fs.readFile(new URL('./README.md', import.meta.url), 'utf8');
+    for (const suite of expectedSuites) {
+        assert.ok(readme.includes(suite), `README documents ${suite}`);
+    }
+    for (const command of ['npm test', 'npm run test:schematic', 'npm run test:ownership']) {
+        assert.ok(readme.includes(command), `README documents ${command}`);
+    }
+    assert.match(readme, /offline fixtures/i, 'README describes the offline test scope');
+    assert.match(readme, /live Minecraft-world behavior/i, 'README distinguishes live-world verification');
+    assert.equal(directoryEntries.includes('coverage-migration.md'), false,
+        'the migration ledger is absent');
+    const manifest = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+    const expectedRunner = 'node --test tests/schematic/*.test.mjs';
+    assert.equal(manifest.scripts['test:schematic'], expectedRunner);
+
+    const supersededSuites = [
+        'anchor-placement.test.mjs', 'candidate-generator.test.mjs', 'catalog.test.mjs', 'chat-ingress.test.mjs',
+        'compiler-shopping-list.test.mjs', 'config.test.mjs', 'continuation.test.mjs', 'formats.test.mjs',
+        'modes.test.mjs', 'nbt.test.mjs', 'operation-memory.test.mjs', 'ownership.test.mjs',
+        'placement-options.test.mjs', 'planner.test.mjs', 'raise.test.mjs', 'registry.test.mjs',
+        'transforms.test.mjs', 'user-guide.test.mjs',
+    ];
+    for (const [scriptName, script] of Object.entries(manifest.scripts)) {
+        for (const suite of supersededSuites) {
+            assert.doesNotMatch(script, new RegExp(`tests/schematic/${suite.replaceAll('.', '\\.')}(?=\\s|$)`),
+                `${scriptName} must not reference removed tests/schematic/${suite}`);
+        }
+    }
+});

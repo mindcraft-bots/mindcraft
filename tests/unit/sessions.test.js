@@ -2,8 +2,9 @@
 // save, load and autosave over its socket, with a stand-in for what starts and stops agent processes. No Minecraft
 // server, no model and no agent process: the "agents" here are folders of files and the settings held for them.
 
-import { test, after } from 'node:test';
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, utimesSync } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -155,27 +156,36 @@ test('the firehose is saved by adding to its copy, and carried on from a save', 
 
 // ---- the MindServer ----
 
-const PORT = 8141;
 /** Stands in for what starts and stops agent processes: it only notes what it was asked, and registers the agent. */
 const control = {
     created: [], destroyed: [],
-    async createAgent(settings, options) {
+    createAgent(settings, options) {
         this.created.push({ ...JSON.parse(JSON.stringify(settings)), options });
-        if (settings.profile.name === 'broken') return { success: false, error: 'no such server' };
+        if (settings.profile.name === 'broken') return Promise.resolve({ success: false, error: 'no such server' });
         mindserver.registerAgent(settings);
-        return { success: true, error: null };
+        return Promise.resolve({ success: true, error: null });
     },
-    async destroyAgentAndWait(name) { this.destroyed.push(name); },
+    destroyAgentAndWait(name) { this.destroyed.push(name); return Promise.resolve(); },
 };
-mindserver.createMindServer(false, PORT, { agent_control: control, autosave_ms: 60 });
-const socket = connect(`http://localhost:${PORT}`);
-await new Promise(resolve => socket.on('connect', resolve));
+let server, serverUrl, socket;
+let cleanupPromise;
+const cleanup = () => cleanupPromise ??= (async () => { socket?.close(); if (server) await mindserver.closeMindServer(); })();
+after(cleanup);
+
+before(async () => {
+    server = mindserver.createMindServer(false, 0, { agent_control: control, autosave_ms: 60 });
+    if (!server.listening) await once(server, 'listening', { signal: AbortSignal.timeout(3000) });
+    const { address, family, port } = server.address();
+    serverUrl = `http://${family === 'IPv6' ? `[${address}]` : address}:${port}`;
+    socket = connect(serverUrl, { reconnection: false, timeout: 3000 });
+    await once(socket, 'connect', { signal: AbortSignal.timeout(3000) });
+    socket.on('session-status', (s) => { status = s; });
+    socket.on('agents-status', (a) => { agents = a; });
+    socket.on('firehose-reset', () => { reset++; });
+});
+
 const ask = (event, ...args) => new Promise(resolve => socket.emit(event, ...args, resolve));
 let status = null, agents = [], reset = 0;
-socket.on('session-status', (s) => { status = s; });
-socket.on('agents-status', (a) => { agents = a; });
-socket.on('firehose-reset', () => { reset++; });
-after(async () => { socket.close(); await mindserver.closeMindServer(); });
 
 test('the MindServer saves the agents it holds, with their settings as they are now', async () => {
     botFiles('dee', 'dee before'); botFiles('eli', 'eli before');
@@ -411,10 +421,10 @@ test('autosave is on for a session unless it was saved with it off, and loading 
     assert.equal(status.autosave, false);
 });
 
-test('a mode an agent switches itself is kept in its settings, and so in a save', async () => {
-    const { io } = await import('socket.io-client');
-    const as_agent = io(`http://localhost:${PORT}`);
-    await new Promise(resolve => as_agent.on('connect', resolve));
+test('a mode an agent switches itself is kept in its settings, and so in a save', async (t) => {
+    const as_agent = connect(serverUrl, { reconnection: false, timeout: 3000 });
+    t.after(() => as_agent.close());
+    await once(as_agent, 'connect', { signal: AbortSignal.timeout(3000) });
     // from a socket that is no agent's, nothing is taken
     as_agent.emit('modes-changed', [{ name: 'elbow_room', on: false }]);
     await sleep(50);
@@ -427,7 +437,6 @@ test('a mode an agent switches itself is kept in its settings, and so in a save'
     assert.equal((await ask('save-session', { name: status.name })).success, true);
     const saved = sessions.readSession(status.name).agents.find(agent => agent.name === 'dee');
     assert.deepEqual(saved.settings.profile.modes, { elbow_room: false, hunting: true });
-    as_agent.close();
 });
 
 test('a stopped agent is saved as not connected and loads stopped, and only the connected are woken', async () => {

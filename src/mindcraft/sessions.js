@@ -17,9 +17,18 @@ import path from 'path';
 
 /** Where the working copy and the saves are. Point them elsewhere with setDirs before anything is saved or loaded. */
 export const dirs = { bots: './bots', sessions: './sessions' };
+let sessionGeneration = 0;
+
+/** Current in-process session generation; advancing it invalidates session-scoped runtime selections. */
+export function getSessionGeneration() {
+    return sessionGeneration;
+}
+
 export function setDirs({ bots, sessions } = {}) {
-    if (bots) dirs.bots = bots;
-    if (sessions) dirs.sessions = sessions;
+    let replaced = false;
+    if (bots && bots !== dirs.bots) { dirs.bots = bots; replaced = true; }
+    if (sessions && sessions !== dirs.sessions) { dirs.sessions = sessions; replaced = true; }
+    if (replaced) sessionGeneration++;
 }
 
 /** A session's name is also its folder's: letters, digits, and _ . - inside it. */
@@ -199,6 +208,7 @@ export function copySession(from, to) {
  */
 export function restoreSession(name) {
     const session = readSession(name);
+    sessionGeneration++;
     const dir = sessionDir(name);
     for (const agent of session.agents) {
         const saved = path.join(dir, 'bots', agent.name), working = path.join(dirs.bots, agent.name);
