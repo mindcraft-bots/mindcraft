@@ -1,21 +1,41 @@
 // eslint.config.js
 import globals from "globals";
+import { defineConfig } from "eslint/config";
 import pluginJs from "@eslint/js";
+import json from "@eslint/json";
+import markdown from "@eslint/markdown";
 import noFloatingPromise from "eslint-plugin-no-floating-promise";
 
 /** @type {import('eslint').Linter.Config[]} */
-export default [
+export default defineConfig([
   // First, import the recommended configuration
-  pluginJs.configs.recommended,
+  {
+    ...pluginJs.configs.recommended,
+    files: ["**/*.{js,mjs,cjs}"],
+  },
+
+  {
+    files: ["**/*.json"],
+    plugins: { json },
+    language: "json/json",
+    extends: ["json/recommended"],
+  },
+  {
+    files: ["**/*.md"],
+    plugins: { markdown },
+    language: "markdown/gfm",
+    extends: ["markdown/recommended"],
+  },
 
   // Then override or customize specific rules
   {
+    files: ["**/*.{js,mjs,cjs}"],
     plugins: {
       "no-floating-promise": noFloatingPromise,
     },
     languageOptions: {
       globals: globals.browser,
-      ecmaVersion: 2021,
+      ecmaVersion: 2022,
       sourceType: "module",
     },
     rules: {
@@ -28,4 +48,13 @@ export default [
       "no-floating-promise/no-floating-promise": "error", // Disallow Promises without error handling or awaiting
     },
   },
-];
+  {
+    files: ["src/**/*.js", "tests/**/*.mjs", "tests/unit/**/*.js"],
+    languageOptions: {
+      globals: {
+        ...Object.fromEntries(Object.keys(globals.browser).map(name => [name, "off"])),
+        ...globals.node,
+      },
+    },
+  },
+]);
