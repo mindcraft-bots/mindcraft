@@ -1128,6 +1128,61 @@ test('survival access builds bounded ground-connected scaffolding and steps only
     assert.equal(exhaustionPlacements, 1, 'budget exhaustion stops before creating an unreserved second step');
 });
 
+test('survival access bridges horizontally to an overhanging cell and removes the bridge in LIFO order', async (t) => {
+    const f = await productionBuildFixture(t, groundedColumn(0, 0), {
+        botPosition: { x: 0.5, y: 64, z: 1.5 }, inventoryItems: [{ name: 'stone', count: 20, type: 1 }],
+    });
+    const registry = minecraftData('1.21.6');
+    f.bot.registry = { ...registry, dimensionsByName: f.bot.registry.dimensionsByName };
+    f.bot.inventory.items = () => [{ type: registry.itemsByName.stone.id, count: 20 }];
+    const target = { x: 7, y: 64, z: 0 };
+    const policy = { bounds: { min: { x: 0, y: 63, z: -1 }, maxExclusive: { x: 9, y: 67, z: 2 } },
+        footprint: [{ name: 'stone', position: target }] };
+    const placements = [];
+    const removals = [];
+    f.bot.pathfinder = {
+        setMovements() {}, setGoal() {},
+        goto(goal) {
+            if (goal.x === target.x && goal.y === target.y) throw new Error('the overhang has no grounded route');
+            assert.equal(f.world.get(`${goal.x},${goal.y - 1},${goal.z}`), 'stone',
+                'the bot steps only onto a confirmed bridge block');
+            f.bot.entity.position = { x: goal.x + 0.5, y: goal.y, z: goal.z + 0.5 };
+            return Promise.resolve();
+        },
+    };
+    const access = createSchematicReachAccessAdapter({ bot: f.bot });
+    assert.equal(await access({ position: target, reviewedSpatialPolicy: policy, temporaryBlockLimit: 8,
+        placeTemporaryBlock: ({ position, validateGroundSupport }) => {
+            validateGroundSupport();
+            assert.notDeepEqual(position, target, 'bridge blocks never occupy the schematic target');
+            placements.push({ ...position });
+            f.world.set(`${position.x},${position.y},${position.z}`, 'stone');
+            return Promise.resolve();
+        } }), true);
+    assert.ok(placements.length >= 3, 'the access route includes a horizontal bridge from grounded terrain');
+    assert.ok(placements.every(({ y }) => y === 64), 'the overhang is reached with horizontal treads rather than only a vertical pillar');
+    for (let index = 1; index < placements.length; index++) {
+        const prior = placements[index - 1];
+        const current = placements[index];
+        assert.equal(Math.abs(prior.x - current.x) + Math.abs(prior.y - current.y) + Math.abs(prior.z - current.z), 1,
+            'each temporary bridge block touches its previously confirmed support');
+    }
+    assert.ok(Math.hypot(f.bot.entity.position.x - (target.x + 0.5),
+        f.bot.entity.position.y + f.bot.entity.eyeHeight - (target.y + 0.5), f.bot.entity.position.z - (target.z + 0.5)) <= 4.5,
+    'the bridge leaves the target within eye-to-center reach');
+
+    for (const position of [...placements].reverse()) {
+        const key = `${position.x},${position.y},${position.z}`;
+        assert.equal(f.world.get(key), 'stone', 'each journaled bridge cell is still owned before removal');
+        removals.push(key);
+        f.world.set(key, 'air');
+    }
+    assert.deepEqual(removals, placements.map(({ x, y, z }) => `${x},${y},${z}`).reverse(),
+        'temporary bridge cleanup removes placements in strict LIFO order');
+    assert.ok(placements.every(({ x, y, z }) => f.world.get(`${x},${y},${z}`) === 'air'),
+        'all temporary bridge blocks are removed after access');
+});
+
 test('scaffold bases reject floating solids and unavailable dimension ground evidence', async (t) => {
     for (const missingDimension of [false, true]) {
         const world = missingDimension ? groundedColumn(-1, 0) : new Map([['-1,63,0', 'stone']]);
