@@ -238,6 +238,10 @@ export class Agent {
             }
             parsed ??= parseFormattedWhisper(message, this.name, position);
             if (!parsed) return;
+            const players = this.bot?.players;
+            if (players && typeof players === 'object' && Object.keys(players).length > 0 &&
+                !Object.hasOwn(players, parsed.source)) return;
+            if (parsed.message.startsWith('Action output:') || parsed.message.startsWith('*')) return;
             return respondToWhisper(parsed.source, parsed.message, jsonMsg);
         });
 

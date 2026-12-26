@@ -1069,6 +1069,7 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         const emissions = [];
         const whispers = [];
         const ingressCalls = [];
+        let commandRoutes = 0;
         const socket = { connected: true, emit: (...args) => emissions.push(args) };
         const bot = new EventEmitter();
         Object.assign(bot, {
@@ -1082,6 +1083,7 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
             history: { add(source, message) { history.push([source, message]); }, save() {} },
             self_prompter: { isActive: () => false, shouldInterrupt: () => true },
             async runUserCommand(source, command, message, channelContext) {
+                commandRoutes++;
                 await this.routeResponse(source, `handled ${command.commandName}`, null, channelContext);
                 return 'done';
             },
@@ -1158,6 +1160,19 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
             'translated whisper requests receive a private command response');
         assert.ok(emissions.some(([event, source, message]) => event === 'bot-output' && source === 'Andy' && message === 'handled !buildSchematic'),
             'system and translated whisper replies are mirrored to web chat');
+
+        bot.players = { Sunny26639: {} };
+        const historyBeforeEcho = history.length;
+        const ingressBeforeEcho = ingressCalls.length;
+        const routesBeforeEcho = commandRoutes;
+        bot.emit('messagestr', '[self -> Sunny26639] Action output: !buildSchematic pack1 hall', 'system');
+        bot.emit('messagestr', '[Sunny26639 -> Andy] Action output: command completed', 'system');
+        bot.emit('messagestr', '[Sunny26639 -> Andy] *formatted server echo*', 'system');
+        bot.emit('messagestr', '[DisconnectedPlayer -> Sunny26639] !buildSchematic pack1 hall', 'system');
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(history.length, historyBeforeEcho, 'outgoing server echoes are not forwarded to the LLM history');
+        assert.equal(ingressCalls.length, ingressBeforeEcho, 'outgoing server echoes never reach message ingress');
+        assert.equal(commandRoutes, routesBeforeEcho, 'outgoing server echoes never reach the command router');
 
         whispers.length = 0;
         await Agent.prototype.runUserCommand.call(agent, 'Builder', {
