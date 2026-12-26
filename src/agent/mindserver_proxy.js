@@ -54,7 +54,7 @@ class MindServerProxy {
 		
         this.socket.on('send-message', (data) => {
             try {
-                this.agent.respondFunc(data.from, data.message);
+                this.handleWebMessage(data);
             } catch (error) {
                 console.error('Error: ', JSON.stringify(error, Object.getOwnPropertyNames(error)));
             }
@@ -101,9 +101,7 @@ class MindServerProxy {
         // a command picked in the MindServer page, as {name, params}. answers once it has finished, with what it reported
         this.socket.on('run-command', async (from, command, callback) => {
             try {
-                const built = buildCommand(command?.name, command?.params);
-                const result = await this.agent.runUserCommand(from, built);
-                callback({ result: result ?? null, error: built.error ?? null });
+                callback(await this.runNamedCommand(from, command));
             } catch (error) {
                 callback({ error: error.message });
             }
@@ -146,6 +144,20 @@ class MindServerProxy {
 
     setAgent(agent) {
         this.agent = agent;
+    }
+
+    /** Routes MindServer conversational input through the shared agent ingress as a direct message. */
+    handleWebMessage(data) {
+        if (this.agent?.consumeSchematicConsentReply?.(data?.from, data?.message, { channel: 'web', direct: true }))
+            return true;
+        return this.agent.respondFunc(data?.from, data?.message, { channel: 'web', direct: true });
+    }
+
+    /** Keeps the MindServer's named-command route separate from conversational message parsing. */
+    async runNamedCommand(from, command) {
+        const built = buildCommand(command?.name, command?.params);
+        const result = await this.agent.runUserCommand(from, built, null, { channel: 'web', direct: true });
+        return { result: result ?? null, error: built.error ?? null };
     }
 
     getAgents() {
@@ -209,5 +221,15 @@ export const serverProxy = new MindServerProxy();
 
 // for sending general output to server for display
 export function sendOutputToServer(agentName, message) {
-    serverProxy.getSocket().emit('bot-output', agentName, message);
+    const socket = serverProxy.getSocket();
+    if (!socket?.connected || typeof socket.emit !== 'function') return false;
+    try {
+        const delivery = socket.emit('bot-output', agentName, message);
+        if (delivery && typeof delivery.then === 'function') {
+            return Promise.resolve(delivery).then((result) => result !== false, () => false);
+        }
+        return true;
+    } catch {
+        return false;
+    }
 }
