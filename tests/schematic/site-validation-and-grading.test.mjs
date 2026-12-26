@@ -890,14 +890,6 @@ test('all five policies are exposed through one evaluator boundary', async () =>
     assert.deepEqual(f.reads, []);
 });
 
-test('the evaluator boundary exposes all five placement policies', async () => {
-    const f = fixture();
-    assert.deepEqual(schematicSiteEvaluatorPolicies, ['delicate', 'clearing', 'raise', 'grading', 'destructive']);
-    await assert.rejects(evaluateSchematicSite(f.bot, f.schematic,
-        { ...f.options, policy: 'invalid' }), /unsupported schematic evaluation policy/);
-    assert.deepEqual(f.reads, []);
-});
-
 test('delicate remains fixed-origin, rejects protected mismatches, and proves placement support', async () => {
     const protectedSite = fixture({ world: new Map([['0,64,0', block('chest')]]) });
     await assert.rejects(evaluateSchematicSite(protectedSite.bot, protectedSite.schematic, protectedSite.options),
