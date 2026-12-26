@@ -376,6 +376,8 @@ function reviewedAccessNodeAllowed(node, reviewedSpatialPolicy, occupied = null)
 }
 
 function safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy) {
+    // Creative flight has no ground-support requirement: validate only the two body cells,
+    // reviewed footprint/envelope, and the swept flight corridor before moving.
     const choices = [
         { x: position.x - 1, y: position.y, z: position.z }, { x: position.x + 1, y: position.y, z: position.z },
         { x: position.x, y: position.y, z: position.z - 1 }, { x: position.x, y: position.y, z: position.z + 1 },

@@ -1057,6 +1057,95 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
         assert.equal(dispatches.length, 2, 'another known bot address is excluded in direct mode');
     });
 
+    test('ADMIN schematic input is recorded and visible, and formatted whispers are handled and answered privately', async (t) => {
+        const previousSettings = { ...settings };
+        const previousAgents = serverProxy.agents;
+        const previousAgent = serverProxy.agent;
+        const previousGetSocket = serverProxy.getSocket;
+        const previousDirectory = process.env.SCHEMATICS_DIR;
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-whisper-routing-'));
+        const history = [];
+        const emissions = [];
+        const whispers = [];
+        const ingressCalls = [];
+        const socket = { connected: true, emit: (...args) => emissions.push(args) };
+        const bot = new EventEmitter();
+        Object.assign(bot, {
+            autoEat: { eat() {} },
+            modes: { behavior_log: '', flushBehaviorLog: () => '' },
+            whisper: (source, message) => whispers.push([source, message]),
+        });
+        const agent = Object.create(Agent.prototype);
+        Object.assign(agent, {
+            name: 'Andy', bot, shut_up: false, player_messages: [],
+            history: { add(source, message) { history.push([source, message]); }, save() {} },
+            self_prompter: { isActive: () => false, shouldInterrupt: () => true },
+            async runUserCommand(source, command, message, channelContext) {
+                await this.routeResponse(source, `handled ${command.commandName}`, null, channelContext);
+                return 'done';
+            },
+        });
+        setSettings({ ...previousSettings, language: 'english', only_chat_with: [], listen_cooldown: 0, max_commands: 1,
+            speak: false, chat_ingame: false });
+        process.env.SCHEMATICS_DIR = root;
+        serverProxy.agents = [{ name: 'Andy', in_game: true }];
+        serverProxy.getSocket = () => socket;
+        t.after(async () => {
+            setSettings(previousSettings);
+            serverProxy.agents = previousAgents;
+            serverProxy.setAgent(previousAgent);
+            serverProxy.getSocket = previousGetSocket;
+            if (previousDirectory === undefined) delete process.env.SCHEMATICS_DIR;
+            else process.env.SCHEMATICS_DIR = previousDirectory;
+            await fs.rm(root, { recursive: true, force: true });
+        });
+        await agent._setupEventHandlers(null, null);
+        serverProxy.setAgent(agent);
+        const originalHandleMessage = agent.handleMessage.bind(agent);
+        agent.handleMessage = (...args) => {
+            const result = originalHandleMessage(...args);
+            ingressCalls.push({ args, result });
+            return result;
+        };
+
+        const webMessage = 'build pack1/hall';
+        await serverProxy.handleWebMessage({ from: 'ADMIN', message: webMessage });
+        assert.ok(history.some(([source, message]) => source === 'ADMIN' && message === webMessage),
+            'the intercepted ADMIN request is recorded as the incoming user message');
+        assert.ok(emissions.some(([event, source, message]) => event === 'bot-output' && source === 'ADMIN' && message === webMessage),
+            'the incoming ADMIN request is emitted to the web chat');
+
+        const whisperMessage = '!buildSchematic pack1 hall';
+        const chatPacket = {};
+        const previousIngressCount = ingressCalls.length;
+        bot.emit('messagestr', `[Builder -> Andy] ${whisperMessage}`, 'chat', chatPacket);
+        for (let attempt = 0; attempt < 50 && ingressCalls.length === previousIngressCount; attempt++) {
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+        assert.equal(ingressCalls.length, previousIngressCount + 1, 'the formatted whisper reaches message ingress once');
+        await ingressCalls.at(-1).result;
+        assert.ok(history.some(([source, message]) => source === 'Builder' && message === whisperMessage),
+            'the formatted direct whisper reaches the schematic request handler');
+        assert.ok(emissions.some(([event, source, message]) => event === 'bot-output' && source === 'Builder' && message === whisperMessage),
+            'the incoming whisper is visible in web chat');
+        assert.deepEqual(whispers, [['Builder', 'handled !buildSchematic']],
+            'the schematic response is whispered to its requester');
+        assert.ok(emissions.some(([event, source, message]) => event === 'bot-output' && source === 'Andy' && message === 'handled !buildSchematic'),
+            'the whisper reply is echoed to web chat');
+
+        whispers.length = 0;
+        await Agent.prototype.runUserCommand.call(agent, 'Builder', {
+            commandName: '!buildSchematic', error: 'test command failure',
+        }, whisperMessage, { channel: 'whisper', direct: true });
+        assert.deepEqual(whispers, [['Builder', 'test command failure']],
+            'the real user-command error path preserves whisper routing');
+
+        const whisperCount = whispers.length;
+        bot.emit('whisper', 'Builder', whisperMessage, undefined, chatPacket);
+        assert.equal(whispers.length, whisperCount,
+            'Mineflayer whisper and formatted-message fallback do not dispatch the same packet twice');
+    });
+
     test('schematic refusals and named results emit once through both configured web-output branches', async (t) => {
         const previousSettings = { ...settings };
         const previousAgent = serverProxy.agent;

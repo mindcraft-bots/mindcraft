@@ -859,6 +859,28 @@ test('creative access bounds standoff attempts per action and stops retrying aft
     assert.equal(cancelled.events.filter((event) => event === 'fly').length, 1);
 });
 
+test('creative flight accepts a high-altitude standoff with empty air beneath the bot', async (t) => {
+    const f = await productionBuildFixture(t, new Map(), {
+        dimensionHeight: 320,
+        botPosition: { x: 0.5, y: 64, z: 0.5 },
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
+    });
+    f.bot.game.gameMode = 'creative';
+    const policy = reviewedFlightPolicy([], {
+        min: { x: -8, y: 0, z: -8 }, maxExclusive: { x: 9, y: 320, z: 9 },
+    });
+
+    assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: { x: 0, y: 159, z: 0 }, reviewedSpatialPolicy: policy,
+    }), true);
+    assert.equal(f.events.filter((event) => event === 'fly').length, 1);
+    const feet = f.bot.entity.position;
+    const floor = f.bot.blockAt({ x: Math.floor(feet.x), y: Math.floor(feet.y) - 1, z: Math.floor(feet.z) });
+    assert.equal(floor.name, 'air', 'mid-air standoff must not require solid ground beneath the bot');
+    assert.ok(Math.hypot(feet.x - 0.5, feet.y + f.bot.entity.eyeHeight - 159.5, feet.z - 0.5) <= 4.5,
+        'the final mid-air pose remains within server edit reach of the high-altitude target');
+});
+
 test('creative flight timeout and cancellation stop and drain movement before access returns', async (t) => {
     for (const interruption of ['timeout', 'cancellation']) {
         await t.test(interruption, async (subtest) => {
