@@ -771,7 +771,7 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
         },
         inventory: { items: () => { inventoryReads++; return inventoryItems.map((stack) => ({ ...stack })); },
             findInventoryItem: (name) => ({ name }) },
-        equip: () => { onEquip({ bot, world }); return Promise.resolve(); },
+        equip: (item) => { bot.equippedName = item?.name ?? 'stone'; onEquip({ bot, world }); return Promise.resolve(); },
         lookAt: () => Promise.resolve(), stopDigging() {}, chat() {},
         placeBlock(support, face) {
             assert.equal(support?.boundingBox, 'block', 'every vanilla placement reference must be a solid block');
@@ -779,7 +779,8 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
                 'air and liquid references are never sent to placeBlock');
             placements++;
             events.push('place');
-            world.set(`${support.position.x + face.x},${support.position.y + face.y},${support.position.z + face.z}`, 'stone');
+            world.set(`${support.position.x + face.x},${support.position.y + face.y},${support.position.z + face.z}`,
+                bot.equippedName ?? 'stone');
         },
         dig(block) {
             digs++;
@@ -951,6 +952,53 @@ test('creative elevated builds anchor from the ground and clean the temporary sh
     assert.equal(f.world.get('0,159,0'), 'stone', 'the elevated schematic cell is placed');
     assert.equal(f.world.get('0,146,0'), 'stone', 'the ground surface that seeds the anchor remains intact');
     assert.equal(f.world.get('0,145,0'), 'stone', 'the ground support remains intact');
+});
+
+test('creative elevated builds synthesize and clear a temporary scaffold item with empty inventory', async (t) => {
+    const terrain = new Map([['0,146,0', 'stone'], ['0,145,0', 'stone']]);
+    const f = await productionBuildFixture(t, terrain, {
+        dimensionHeight: 320,
+        botPosition: { x: 2.5, y: 147, z: 0.5 },
+        inventoryItems: [],
+        allowTemporaryRemoval: true,
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
+    });
+    f.bot.game.gameMode = 'creative';
+    useVersion(f.bot.version);
+    const dirtItem = { id: minecraftData(f.bot.version).itemsByName.dirt.id, name: 'dirt' };
+    f.bot.registry.itemsByName.dirt = dirtItem;
+    f.bot.registry.items[dirtItem.id] = dirtItem;
+    f.bot.inventory.slots = Array(45).fill(null);
+    f.bot.inventory.items = () => f.bot.inventory.slots.slice(36, 45).filter(Boolean)
+        .map((item) => ({ ...item, type: item.type ?? item.id, count: item.count ?? 1 }));
+    f.bot.inventory.findInventoryItem = (name) => f.bot.inventory.slots.find((item) => item?.name === name) ?? null;
+    const creativeSlotUpdates = [];
+    f.bot.creative.setInventorySlot = (slot, item) => {
+        creativeSlotUpdates.push({ slot, name: item?.name ?? null });
+        f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
+        return Promise.resolve();
+    };
+    f.bot.creative.clearSlot = (slot) => {
+        creativeSlotUpdates.push({ slot, name: null });
+        f.bot.inventory.slots[slot] = null;
+        return Promise.resolve();
+    };
+
+    assert.deepEqual(f.bot.inventory.items(), [], 'the creative bot starts with no disposable inventory items');
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 147, z: 0, elevation: 12,
+    }));
+
+    assert.match(result, /completed/);
+    assert.ok(creativeSlotUpdates.some(({ name }) => name === 'dirt'), 'a temporary dirt item is synthesized in a creative hotbar slot');
+    assert.ok(creativeSlotUpdates.some(({ name }) => name === null), 'the temporary creative slot is cleared after anchor cleanup');
+    assert.ok(f.bot.inventory.slots.slice(36, 45).every((item) => item === null), 'no temporary scaffold item remains in the hotbar');
+    const record = (await f.memory.read()).record;
+    assert.ok(record.temporaryBlocks.length >= 13 && record.temporaryBlocks.length <= 128,
+        'the operation journals the ground-connected temporary anchor chain');
+    assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'), 'all temporary anchors are cleaned');
+    assert.equal(f.world.get('0,159,0'), 'stone', 'the elevated schematic block is placed');
+    assert.equal(f.world.get('0,146,0'), 'stone', 'the ground anchor remains intact');
 });
 
 test('creative builds at a direct elevated origin with elevation zero find and clean a ground anchor shaft', async (t) => {
@@ -1238,8 +1286,10 @@ test('creative and active-flight command builds require solid placement support 
                 let assignedSlot = null;
                 f.bot.creative = { setInventorySlot(slot, item) {
                     assignedSlot = slot;
-                    assert.equal(item.name, 'stone');
-                    f.bot.inventory.findInventoryItem = (name) => ({ name });
+                    if (item) {
+                        assert.equal(item.name, 'stone');
+                        f.bot.inventory.findInventoryItem = (name) => ({ name });
+                    }
                     return Promise.resolve();
                 } };
                 const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {

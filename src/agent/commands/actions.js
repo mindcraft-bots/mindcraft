@@ -497,14 +497,49 @@ function schematicAccessMaterial(bot) {
     const available = new Set((Array.isArray(stacks) ? stacks : []).filter((stack) => Number.isSafeInteger(stack?.count) && stack.count > 0)
         .map((stack) => bot.registry?.items?.[stack.type]?.name)
         .filter(Boolean));
+    const creativeInventory = bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function';
     const eligible = Object.values(bot.registry?.blocksByName ?? {}).filter((block) => block &&
         block.boundingBox === 'block' && block.gravity !== true && block.falling !== true &&
         block.blockEntity == null && block.blockEntityType == null && block.interactive !== true &&
         !/(?:water|lava)/i.test(block.name) && (available.has(block.name) ||
-            (bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function')));
+            (creativeInventory && bot.registry?.itemsByName?.[block.name])));
     eligible.sort((left, right) => (left.name === 'cobblestone' ? -1 : right.name === 'cobblestone' ? 1 :
         left.name === 'stone' ? -1 : right.name === 'stone' ? 1 : left.name.localeCompare(right.name)));
+    const carried = eligible.find((block) => available.has(block.name));
+    if (carried) return carried.name;
+    if (creativeInventory) {
+        const creativeBlock = ['dirt', 'cobblestone'].find((name) => eligible.some((block) => block.name === name));
+        if (creativeBlock) return creativeBlock;
+    }
     return eligible[0]?.name ?? null;
+}
+
+async function ensureCreativeHotbarItem(bot, name, temporarySlot) {
+    if (bot.game?.gameMode !== 'creative' || typeof bot.creative?.setInventorySlot !== 'function' || !temporarySlot) return null;
+    temporarySlot.items ??= new Map();
+    let itemSlot = temporarySlot.items.get(name);
+    if (!itemSlot) {
+        const slots = bot.inventory?.slots;
+        const hotbar = Array.from({ length: 9 }, (_, index) => 36 + index);
+        const occupiedByBuild = new Set([...temporarySlot.items.values()].map(({ slot }) => slot));
+        const slot = hotbar.find((candidate) => !occupiedByBuild.has(candidate) && !slots?.[candidate]) ??
+            hotbar.find((candidate) => !occupiedByBuild.has(candidate));
+        if (!Number.isSafeInteger(slot)) throw new Error('no creative hotbar slot is available for schematic placement');
+        itemSlot = { slot, previous: slots?.[slot] ?? null, item: makeItem(name, 64) };
+        temporarySlot.items.set(name, itemSlot);
+        await bot.creative.setInventorySlot(slot, itemSlot.item);
+    }
+    return bot.inventory?.findInventoryItem?.(name) ?? bot.inventory?.slots?.[itemSlot.slot] ??
+        Object.assign(makeItem(name, 64), { slot: itemSlot.slot });
+}
+
+async function clearCreativeHotbarItem(bot, temporarySlot) {
+    for (const { slot, previous } of [...(temporarySlot?.items?.values?.() ?? [])].reverse()) {
+        if (previous) await bot.creative.setInventorySlot(slot, previous);
+        else if (typeof bot.creative?.clearSlot === 'function') await bot.creative.clearSlot(slot);
+        else if (typeof bot.creative?.setInventorySlot === 'function') await bot.creative.setInventorySlot(slot, null);
+    }
+    temporarySlot?.items?.clear?.();
 }
 
 function safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy) {
@@ -1031,7 +1066,8 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
 }
 
 async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLifecycle = () => {}, onTemporaryPlaced,
-    ensureAccess, placeTemporaryBlock, temporaryBlockLimit = 0, reviewedSpatialPolicy, temporary = false, validateGroundSupport }) {
+    ensureAccess, placeTemporaryBlock, temporaryBlockLimit = 0, reviewedSpatialPolicy, temporary = false, validateGroundSupport,
+    ensureCreativeScaffoldItem }) {
     if (bot.interrupt_code) throw new Error('schematic placement interrupted before cell edit');
     if (!bot.modes?.isOn?.('cheat')) {
         await ensureAccess?.({ bot, cell, position, validateLifecycle,
@@ -1054,9 +1090,13 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
     }
     const creativeMode = bot.game?.gameMode === 'creative' || bot.player?.gamemode === 1;
     let item = bot.inventory?.findInventoryItem?.(cell.name);
+    if (!item && typeof ensureCreativeScaffoldItem === 'function') {
+        item = await ensureCreativeScaffoldItem(cell.name);
+    }
     if (!item && creativeMode && typeof bot.creative?.setInventorySlot === 'function') {
         await bot.creative.setInventorySlot(36, makeItem(cell.name, 1));
-        item = bot.inventory?.findInventoryItem?.(cell.name);
+        item = bot.inventory?.findInventoryItem?.(cell.name) ?? bot.inventory?.slots?.[36] ??
+            Object.assign(makeItem(cell.name, 1), { slot: 36 });
     }
     if (!item) throw new Error(`required inventory item unavailable: ${cell.name}`);
     if (typeof bot.equip !== 'function' || typeof bot.placeBlock !== 'function') {
@@ -1295,6 +1335,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
     radius, threshold, strategy, step, selection, bisectDepth, search, elevation, lift }) {
     let build;
     let stopWatchingTemporaryBlocks = null;
+    const temporaryCreativeSlot = { items: new Map() };
     const temporaryOwnership = new Map();
     try {
         build = await prepareSchematicBuild(agent, pack, name, format, {
@@ -1308,6 +1349,12 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         build = { ...build, requestSource: agent._schematicCommandSource };
         schematicBuilds.set(agent, build);
         const bot = agent.bot;
+        if (bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function') {
+            const material = schematicAccessMaterial(bot);
+            if (material && !bot.inventory?.findInventoryItem?.(material)) {
+                await ensureCreativeHotbarItem(bot, material, temporaryCreativeSlot);
+            }
+        }
         const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });
         const ensureAccess = (access) => reachAccess({ ...access, validateLifecycle: () => {
             access.validateLifecycle?.();
@@ -1342,9 +1389,11 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                 contentFingerprint: build.sourceFingerprint },
             sourceIdentity: { path: build.entry.path, format: build.entry.format, version: build.entry.version, fingerprint: build.sourceFingerprint },
             Vec3Class: Vec3,
-            placeCell: (options) => placeSchematicCell({ ...options, ensureAccess, onTemporaryPlaced: options.temporary
-                ? ({ position, expectedState }) => temporaryOwnership.set(`${position.x},${position.y},${position.z}`, expectedState)
-                : undefined,
+            placeCell: (options) => placeSchematicCell({ ...options, ensureAccess,
+                ensureCreativeScaffoldItem: (materialName) => ensureCreativeHotbarItem(bot, materialName, temporaryCreativeSlot),
+                onTemporaryPlaced: options.temporary
+                    ? ({ position, expectedState }) => temporaryOwnership.set(`${position.x},${position.y},${position.z}`, expectedState)
+                    : undefined,
             }),
             settle: settleSchematicCell,
             removeTemporaryBlock: (options) => removeTemporarySchematicBlock({ ...options, ensureAccess }),
@@ -1390,6 +1439,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
     } finally {
         stopWatchingTemporaryBlocks?.();
         temporaryOwnership.clear();
+        await clearCreativeHotbarItem(agent.bot, temporaryCreativeSlot);
         if (schematicBuilds.get(agent) === build) schematicBuilds.delete(agent);
     }
 }
