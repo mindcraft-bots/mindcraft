@@ -881,6 +881,42 @@ test('creative flight accepts a high-altitude standoff with empty air beneath th
         'the final mid-air pose remains within server edit reach of the high-altitude target');
 });
 
+test('creative build flies from a nearby ground platform to an elevated y=159 target', async (t) => {
+    const platform = new Map();
+    for (let x = -1; x <= 5; x++) {
+        for (let z = -2; z <= 2; z++) platform.set(`${x},146,${z}`, 'stone');
+    }
+    for (let x = 3; x <= 4; x++) {
+        for (let y = 149; y <= 153; y++) {
+            for (let z = -1; z <= 1; z++) platform.set(`${x},${y},${z}`, 'stone');
+        }
+    }
+    platform.set('1,159,0', 'stone');
+    const flights = [];
+    const f = await productionBuildFixture(t, platform, {
+        dimensionHeight: 320,
+        botPosition: { x: 5.5, y: 147, z: 0.5 },
+        inventoryItems: [{ name: 'stone', count: 128, type: 1 }],
+        allowTemporaryRemoval: true,
+        onFly: ({ bot, position }) => {
+            flights.push({ x: position.x, y: position.y, z: position.z });
+            bot.entity.position = { x: position.x, y: position.y, z: position.z };
+        },
+    });
+    f.bot.game.gameMode = 'creative';
+    f.bot.inventory.items = () => [{ type: f.bot.registry.itemsByName.stone.id, count: 128 }];
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 159, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.ok(flights.length >= 3, 'the bot takes the stepped vertical-first route around the platform blocks');
+    assert.ok(flights[0].y > 147 && flights[1].y === flights[0].y && flights[2].y < flights[1].y,
+        'creative flight ascends before translating and descending toward the y=159 target');
+    assert.equal(f.world.get('0,159,0'), 'stone', 'the elevated schematic target is placed');
+});
+
 test('creative high-elevation anchor chains branch from a confirmed schematic support within the 128-block journal budget', async (t) => {
     const f = await productionBuildFixture(t, new Map([['0,64,0', 'stone']]), {
         dimensionHeight: 320,

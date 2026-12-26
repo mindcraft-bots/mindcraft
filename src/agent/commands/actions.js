@@ -415,57 +415,80 @@ function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatial
     if (!bounds?.min || !bounds?.maxExclusive || !Array.isArray(reviewedSpatialPolicy.footprint)) return false;
     const start = bot.entity?.position;
     if (!start || ![start.x, start.y, start.z, destination.x, destination.y, destination.z].every(Number.isFinite)) return false;
-    const distance = Math.hypot(destination.x - start.x, destination.y - start.y, destination.z - start.z);
     const halfWidth = Number.isFinite(bot.entity.width) && bot.entity.width > 0 ? bot.entity.width / 2 : 0.3;
     const bodyHeight = Number.isFinite(bot.entity.height) && bot.entity.height > 0 ? bot.entity.height : 1.8;
     // Keep samples no farther apart than either body dimension or the previous quarter-block
     // resolution, so translating the body cannot skip a collision/envelope intersection.
     const sampleStep = Math.min(0.25, halfWidth * 2, bodyHeight);
-    const samples = Math.ceil(distance / sampleStep);
-    if (!Number.isSafeInteger(samples) || samples > 8192) return false;
     const occupied = new Set(reviewedSpatialPolicy.footprint.filter((cell) => cell && !schematicAir.has(cell.name))
         .map((cell) => `${cell.position.x},${cell.position.y},${cell.position.z}`));
-    const sampleAt = (index) => {
-        const ratio = samples === 0 ? 0 : index / samples;
-        return { x: start.x + (destination.x - start.x) * ratio,
-            y: start.y + (destination.y - start.y) * ratio,
-            z: start.z + (destination.z - start.z) * ratio };
-    };
-    // Check a conservative AABB for the entire swept body between adjacent samples.
-    // Point-only samples can miss a brief diagonal corner graze even when the step is
-    // smaller than the body width, so include every voxel touched by each segment box.
-    for (let index = 0; index < Math.max(1, samples); index++) {
-        const from = sampleAt(index);
-        const to = sampleAt(index + 1);
-        const minBodyX = Math.min(from.x, to.x) - halfWidth;
-        const maxBodyX = Math.max(from.x, to.x) + halfWidth;
-        const minBodyY = Math.min(from.y, to.y);
-        const maxBodyY = Math.max(from.y, to.y) + bodyHeight;
-        const minBodyZ = Math.min(from.z, to.z) - halfWidth;
-        const maxBodyZ = Math.max(from.z, to.z) + halfWidth;
-        // Every swept segment must stay inside the reviewed envelope; entering the
-        // envelope from an unreviewed route is not permitted.
-        if (minBodyX < bounds.min.x || maxBodyX > bounds.maxExclusive.x ||
-            minBodyY < bounds.min.y || maxBodyY > bounds.maxExclusive.y ||
-            minBodyZ < bounds.min.z || maxBodyZ > bounds.maxExclusive.z) return false;
-        const minX = Math.floor(minBodyX);
-        const maxX = Math.ceil(maxBodyX) - 1;
-        const minZ = Math.floor(minBodyZ);
-        const maxZ = Math.ceil(maxBodyZ) - 1;
-        const minY = Math.floor(minBodyY);
-        const maxY = Math.ceil(maxBodyY) - 1;
-        for (let blockX = minX; blockX <= maxX; blockX++) {
-            for (let blockZ = minZ; blockZ <= maxZ; blockZ++) {
-                for (let blockY = minY; blockY <= maxY; blockY++) {
-                    const bodyCell = { x: blockX, y: blockY, z: blockZ };
-                    if (occupied.has(accessPositionKey(bodyCell))) return false;
-                    const bodyBlock = bot.blockAt(new Vec3Class(blockX, blockY, blockZ));
-                    if (!bodyBlock || !schematicAir.has(bodyBlock.name)) return false;
+    const segmentIsSafe = (from, to) => {
+        const distance = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+        const samples = Math.ceil(distance / sampleStep);
+        if (!Number.isSafeInteger(samples) || samples > 8192) return false;
+        const sampleAt = (index) => {
+            const ratio = samples === 0 ? 0 : index / samples;
+            return { x: from.x + (to.x - from.x) * ratio,
+                y: from.y + (to.y - from.y) * ratio,
+                z: from.z + (to.z - from.z) * ratio };
+        };
+        // Check a conservative AABB for the entire swept body between adjacent samples.
+        // Point-only samples can miss a brief diagonal corner graze even when the step is
+        // smaller than the body width, so include every voxel touched by each segment box.
+        for (let index = 0; index < Math.max(1, samples); index++) {
+            const segmentStart = sampleAt(index);
+            const segmentEnd = sampleAt(index + 1);
+            const minBodyX = Math.min(segmentStart.x, segmentEnd.x) - halfWidth;
+            const maxBodyX = Math.max(segmentStart.x, segmentEnd.x) + halfWidth;
+            const minBodyY = Math.min(segmentStart.y, segmentEnd.y);
+            const maxBodyY = Math.max(segmentStart.y, segmentEnd.y) + bodyHeight;
+            const minBodyZ = Math.min(segmentStart.z, segmentEnd.z) - halfWidth;
+            const maxBodyZ = Math.max(segmentStart.z, segmentEnd.z) + halfWidth;
+            // Every swept segment must stay inside the reviewed envelope; entering the
+            // envelope from an unreviewed route is not permitted.
+            if (minBodyX < bounds.min.x || maxBodyX > bounds.maxExclusive.x ||
+                minBodyY < bounds.min.y || maxBodyY > bounds.maxExclusive.y ||
+                minBodyZ < bounds.min.z || maxBodyZ > bounds.maxExclusive.z) return false;
+            const minX = Math.floor(minBodyX);
+            const maxX = Math.ceil(maxBodyX) - 1;
+            const minZ = Math.floor(minBodyZ);
+            const maxZ = Math.ceil(maxBodyZ) - 1;
+            const minY = Math.floor(minBodyY);
+            const maxY = Math.ceil(maxBodyY) - 1;
+            for (let blockX = minX; blockX <= maxX; blockX++) {
+                for (let blockZ = minZ; blockZ <= maxZ; blockZ++) {
+                    for (let blockY = minY; blockY <= maxY; blockY++) {
+                        const bodyCell = { x: blockX, y: blockY, z: blockZ };
+                        if (occupied.has(accessPositionKey(bodyCell))) return false;
+                        const bodyBlock = bot.blockAt(new Vec3Class(blockX, blockY, blockZ));
+                        if (!bodyBlock || !schematicAir.has(bodyBlock.name)) return false;
+                    }
                 }
             }
         }
-    }
-    return true;
+        return true;
+    };
+    const compactRoute = (waypoints) => waypoints.reduce((route, point) => {
+        const prior = route.at(-1);
+        if (!prior || prior.x !== point.x || prior.y !== point.y || prior.z !== point.z) route.push({ ...point });
+        return route;
+    }, []);
+    const routeIsSafe = (waypoints) => waypoints.slice(1).every((waypoint, index) =>
+        segmentIsSafe(waypoints[index], waypoint));
+    if (routeIsSafe([start, destination])) return compactRoute([start, destination]);
+
+    // When the direct diagonal grazes a platform or a schematic corner, climb clear first,
+    // traverse in axis-aligned legs, and descend only after reaching the standoff column.
+    const clearAltitude = Math.max(start.y, destination.y) + bodyHeight + 0.25;
+    const elevatedStart = { x: start.x, y: clearAltitude, z: start.z };
+    const xCorner = { x: destination.x, y: clearAltitude, z: start.z };
+    const zCorner = { x: start.x, y: clearAltitude, z: destination.z };
+    const elevatedDestination = { x: destination.x, y: clearAltitude, z: destination.z };
+    const xFirstRoute = [start, elevatedStart, xCorner, elevatedDestination, destination];
+    if (routeIsSafe(xFirstRoute)) return compactRoute(xFirstRoute);
+    const zFirstRoute = [start, elevatedStart, zCorner, elevatedDestination, destination];
+    if (routeIsSafe(zFirstRoute)) return compactRoute(zFirstRoute);
+    return null;
 }
 
 function schematicAccessMaterial(bot) {
@@ -688,15 +711,18 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
             }
             const standoffs = safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy);
             if (!standoffs.length) throw new Error('no collision-safe creative flight standoff is available');
-            const routeCandidates = standoffs.filter((spot) => safeCreativeFlightCorridor(bot,
-                { x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5 }, Vec3Class, reviewedSpatialPolicy));
+            const routeCandidates = [];
+            for (const spot of standoffs) {
+                const route = safeCreativeFlightCorridor(bot,
+                    { x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5 }, Vec3Class, reviewedSpatialPolicy);
+                if (route) routeCandidates.push(spot);
+                if (routeCandidates.length >= maxAttempts) break;
+            }
             if (!routeCandidates.length) throw new Error('no collision-safe creative flight route is available inside the reviewed access envelope');
             let moved = false;
-            for (const spot of routeCandidates.slice(0, maxAttempts)) {
+            const flyToWaypoint = async (waypoint) => {
                 assertSchematicAccessCurrent(bot, identity, validateLifecycle);
-                if (!safeCreativeFlightCorridor(bot, { x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5 },
-                    Vec3Class, reviewedSpatialPolicy)) continue;
-                const destination = new Vec3Class(spot.x + 0.5, spot.y, spot.z + 0.5);
+                const destination = new Vec3Class(waypoint.x, waypoint.y, waypoint.z);
                 let flight;
                 try { flight = Promise.resolve(bot.creative.flyTo(destination)); }
                 catch (error) { flight = Promise.reject(error); }
@@ -752,8 +778,24 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                 const feet = bot.entity.position;
                 const body = bot.blockAt(new Vec3Class(Math.floor(feet.x), Math.floor(feet.y), Math.floor(feet.z)));
                 const head = bot.blockAt(new Vec3Class(Math.floor(feet.x), Math.floor(feet.y + 1), Math.floor(feet.z)));
-                if (body && head && schematicAir.has(body.name) && schematicAir.has(head.name) &&
-                    schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH) { moved = true; break; }
+                return Boolean(body && head && schematicAir.has(body.name) && schematicAir.has(head.name));
+            };
+            for (const spot of routeCandidates) {
+                assertSchematicAccessCurrent(bot, identity, validateLifecycle);
+                const destination = { x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5 };
+                const route = safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatialPolicy);
+                if (!route) continue;
+                let routeEstablished = true;
+                for (const waypoint of route.slice(1)) {
+                    if (!await flyToWaypoint(waypoint)) {
+                        routeEstablished = false;
+                        break;
+                    }
+                }
+                if (routeEstablished && schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH) {
+                    moved = true;
+                    break;
+                }
             }
             if (moved) return true;
             throw new Error(`creative flight did not establish safe reach to ${position.x},${position.y},${position.z}`);

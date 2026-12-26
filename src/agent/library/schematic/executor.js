@@ -9,6 +9,7 @@ import { assertSchematicOperationRecoverySupported, validateSchematicOperationRe
     SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from './operation-memory.js';
 
 const activeOperations = new WeakMap();
+const REVIEWED_ACCESS_ENVELOPE_MARGIN = 16;
 const sameProperties = (left = {}, right = {}) => {
     const keys = Object.keys(left).sort();
     const other = Object.keys(right).sort();
@@ -104,7 +105,7 @@ function temporaryPriorIsAir(state) {
     return schematicAirNames.has(persistedStateName(state));
 }
 
-function reviewedSpatialPolicyFor(plan, pillar = null, journaledTemporaryBlocks = []) {
+function reviewedSpatialPolicyFor(plan, pillar = null, journaledTemporaryBlocks = [], bot = null) {
     if (!plan?.origin || !plan?.size || !Array.isArray(plan.cells)) return undefined;
     const { origin, size, cells } = plan;
     const lowerY = Number.isSafeInteger(plan.baseOrigin?.y) ? plan.baseOrigin.y : origin.y;
@@ -117,6 +118,37 @@ function reviewedSpatialPolicyFor(plan, pillar = null, journaledTemporaryBlocks 
         Number.isSafeInteger(pillar?.anchor?.y) ? pillar.anchor.y : origin.y - 1), z: safeMin(origin.z) };
     const maxExclusive = { x: safeMaxExclusive(origin.x, size.x), y: origin.y + size.y + 1,
         z: safeMaxExclusive(origin.z, size.z) };
+    const start = bot?.entity?.position;
+    if (start && [start.x, start.y, start.z].every(Number.isFinite)) {
+        const halfWidth = Number.isFinite(bot.entity.width) && bot.entity.width > 0 ? bot.entity.width / 2 : 0.3;
+        const bodyHeight = Number.isFinite(bot.entity.height) && bot.entity.height > 0 ? bot.entity.height : 1.8;
+        const distanceOutside = (value, lower, upper) => value < lower ? lower - value : value >= upper ? value - upper : 0;
+        const horizontalDistance = Math.max(distanceOutside(start.x - halfWidth, origin.x, origin.x + size.x),
+            distanceOutside(start.x + halfWidth, origin.x, origin.x + size.x),
+            distanceOutside(start.z - halfWidth, origin.z, origin.z + size.z),
+            distanceOutside(start.z + halfWidth, origin.z, origin.z + size.z));
+        const verticalDistance = Math.max(distanceOutside(start.y, origin.y, origin.y + size.y),
+            distanceOutside(start.y + bodyHeight, origin.y, origin.y + size.y));
+        const startMinX = Math.floor(start.x - halfWidth);
+        const startMaxX = Math.ceil(start.x + halfWidth);
+        const startMinY = Math.floor(start.y);
+        const startMaxY = Math.ceil(start.y + bodyHeight);
+        const startMinZ = Math.floor(start.z - halfWidth);
+        const startMaxZ = Math.ceil(start.z + halfWidth);
+        if (horizontalDistance <= REVIEWED_ACCESS_ENVELOPE_MARGIN &&
+            verticalDistance <= REVIEWED_ACCESS_ENVELOPE_MARGIN &&
+            [startMinX, startMaxX, startMinY, startMaxY, startMinZ, startMaxZ].every(Number.isSafeInteger)) {
+            min.x = Math.min(min.x, Math.max(origin.x - REVIEWED_ACCESS_ENVELOPE_MARGIN, startMinX));
+            min.y = Math.min(min.y, Math.max(origin.y - REVIEWED_ACCESS_ENVELOPE_MARGIN, startMinY));
+            min.z = Math.min(min.z, Math.max(origin.z - REVIEWED_ACCESS_ENVELOPE_MARGIN, startMinZ));
+            maxExclusive.x = Math.max(maxExclusive.x,
+                Math.min(origin.x + size.x + REVIEWED_ACCESS_ENVELOPE_MARGIN, startMaxX));
+            maxExclusive.y = Math.max(maxExclusive.y,
+                Math.min(origin.y + size.y + REVIEWED_ACCESS_ENVELOPE_MARGIN, startMaxY));
+            maxExclusive.z = Math.max(maxExclusive.z,
+                Math.min(origin.z + size.z + REVIEWED_ACCESS_ENVELOPE_MARGIN, startMaxZ));
+        }
+    }
     if (![...Object.values(min), ...Object.values(maxExclusive)].every(Number.isSafeInteger)) {
         throw executionError('SCHEMATIC_ACCESS_FAILED', 'Reviewed schematic access envelope exceeds safe world coordinates');
     }
@@ -277,7 +309,7 @@ export async function reconcileSchematicTemporaryBlocks({ bot, memory, memoryIde
         await removeTemporaryBlock(Object.freeze({ bot, position: Object.freeze({ ...entry.position }),
             expectedState: entry.expectedState, sourceIdentity: record, validateLifecycle: assertCurrent, recovery: true,
             validateBeforeDig,
-            reviewedSpatialPolicy: reviewedSpatialPolicyFor({ ...finalPlan, baseOrigin: record.baseOrigin }) }));
+            reviewedSpatialPolicy: reviewedSpatialPolicyFor({ ...finalPlan, baseOrigin: record.baseOrigin }, null, [], bot) }));
         assertCurrent();
         await settle({ bot, position: entry.position, temporary: true, recovery: true, phase: 'remove' });
         assertCurrent();
@@ -477,7 +509,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                         !/(?:water|lava)/i.test(support.name)) {
                         await ensureAccess(Object.freeze({ bot, position: retreatSupport, purpose: 'scaffold-retreat',
                             Vec3Class, timeoutMs: Math.min(options.accessTimeoutMs ?? 30_000, 30_000),
-                            reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar, temporaryBlocks),
+                            reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar, temporaryBlocks, bot),
                             validateLifecycle: checkCleanupIdentity }));
                         checkCleanupIdentity();
                     }
@@ -584,7 +616,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     await removeTemporaryBlock(Object.freeze({ bot, position: entry.position,
                         expectedState: entry.expectedState, sourceIdentity, validateLifecycle: checkCleanupIdentity,
                         validateBeforeDig,
-                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar, temporaryBlocks) }));
+                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar, temporaryBlocks, bot) }));
                     checkCleanupIdentity();
                     await settle({ bot, position: entry.position, temporary: true, phase: 'remove' });
                     checkCleanupIdentity();
@@ -648,7 +680,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         if (!bounds || position.y < bounds.minY || position.y >= bounds.maxYExclusive) {
             throw executionError('SCHEMATIC_ACCESS_FAILED', `Access scaffolding is outside verified dimension bounds at ${key}`);
         }
-        const spatial = reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar);
+        const spatial = reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar, [], bot);
         const withinEnvelope = (node) => node.x >= spatial.bounds.min.x && node.x < spatial.bounds.maxExclusive.x &&
             node.y >= spatial.bounds.min.y && node.y < spatial.bounds.maxExclusive.y &&
             node.z >= spatial.bounds.min.z && node.z < spatial.bounds.maxExclusive.z;
@@ -706,7 +738,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             properties: Object.freeze({}), position: entry.position });
         await placeCell(Object.freeze({ bot, cell, position: entry.position, Vec3Class, sourceIdentity,
             temporary: true, access: true, reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan,
-                candidate.site.pillar, temporaryBlocks), validateLifecycle: check, validateGroundSupport }));
+                candidate.site.pillar, temporaryBlocks, bot), validateLifecycle: check, validateGroundSupport }));
         check();
         await settle({ bot, cell, position: entry.position, temporary: true, access: true, phase: 'place' });
         check();
@@ -804,7 +836,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     properties: Object.freeze({}), position: entry.position });
                 await placeCell(Object.freeze({ bot, cell, position: entry.position, Vec3Class, sourceIdentity,
                     temporary: true, reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan,
-                        candidate.site.pillar, temporaryBlocks), validateLifecycle: check }));
+                        candidate.site.pillar, temporaryBlocks, bot), validateLifecycle: check }));
                 check();
                 await settle({ bot, cell, position: entry.position, temporary: true, phase: 'place' });
                 check();
@@ -928,7 +960,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 }
                 await digObstruction(Object.freeze({ bot, cell, position: cell.position, block: immediate.block, sourceIdentity,
                     candidate, policy: mode, validateLifecycle: check,
-                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar, temporaryBlocks) }));
+                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar, temporaryBlocks, bot) }));
                 check();
                 expected = readExact(bot, Vec3Class, cell.position);
                 if (!schematicAirNames.has(expected.name)) {
@@ -954,7 +986,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 const accessPromise = Promise.resolve().then(() => ensureAccess(Object.freeze({ bot, cell,
                     position: cell.position, Vec3Class, timeoutMs,
                     purpose: 'schematic-placement', policy: mode, candidate,
-                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar, temporaryBlocks),
+                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar, temporaryBlocks, bot),
                     temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
                     placeTemporaryBlock: placeAccessTemporaryBlock, validateLifecycle: check,
                     signal: accessController.signal })));
@@ -997,7 +1029,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 validateLifecycle: check,
                 ...(typeof ensureAccess === 'function' ? { placeTemporaryBlock: placeAccessTemporaryBlock,
                     temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
-                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar, temporaryBlocks) } : {}) }));
+                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar, temporaryBlocks, bot) } : {}) }));
             check();
             await settle({ bot, cell, position: cell.position });
             check();
