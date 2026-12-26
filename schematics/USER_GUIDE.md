@@ -66,8 +66,6 @@ Conversational schematic requests have channel-specific addressing. In a private
 
 Supported placement policies in this runtime are `delicate`, `clearing`, `raise`, `grading`, and separately consented `destructive`. The parser also accepts the documented benign filler phrases only in their anchored positions. List and preview use the explicit bang commands above, not the phrases `list schematics` or `preview materials`. Unknown or trailing words, malformed selectors, invalid values, and partial coordinate groups fail closed.
 
-Unknown or trailing words are rejected rather than stripped or guessed.
-
 Natural-language verbs are exactly `find`, `check`, `where can you build`, `build`, `build option`, `use spot`, `go with`, and the continuation phrases shown above. `find` accepts a bare selector, `a spot`, `a flat spot`, or a count from 1 through 5 with optional `spots`/`places`; optional `for` may introduce the selector. `find a flat spot` enables horizontal search. `search` and `nearby` also enable bounded horizontal search; neither is a preparation policy. `find ... spots` is a grammar family with a required selector, not a literal ellipsis command. In direct player whispers and web chat, these natural forms may omit `<bot>,`; public chat continues to require an explicit bot address.
 
 Direct player whispers and web chat accept these same natural commands without the bot prefix:
