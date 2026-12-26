@@ -130,7 +130,7 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
 }
 
 test('fresh production builds refuse flight outside the reviewed envelope without editing or auto-enabling cheat', async (t) => {
-    const f = await productionBuildFixture(t, new Map([['0,79,0', 'stone']]), { botPosition: { x: 0.5, y: 63, z: 0.5 },
+    const f = await productionBuildFixture(t, new Map([['0,79,0', 'stone']]), { botPosition: { x: 0.5, y: 110, z: 0.5 },
         onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; } });
     f.bot.game.gameMode = 'creative';
     const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
@@ -144,7 +144,7 @@ test('fresh production builds refuse flight outside the reviewed envelope withou
 
 test('reviewed obstruction digging refuses out-of-envelope flight before digging or placement', async (t) => {
     const f = await productionBuildFixture(t, new Map([['0,80,0', 'poppy'], ['0,79,0', 'stone']]), {
-        allowTemporaryRemoval: true, botPosition: { x: 0.5, y: 63, z: 0.5 },
+        allowTemporaryRemoval: true, botPosition: { x: 0.5, y: 110, z: 0.5 },
         onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
     });
     f.bot.game.gameMode = 'creative';
