@@ -1034,7 +1034,6 @@ function fixture({ originY = 64, groundY = 61, groundName = 'dirt', cells = ['st
     return { bot, schematic, world, reads, placed, digs, common };
 }
 
-;;
 
 test('grading applies elevation once, honors authorized mid-air without a full floor, and retains grading safeguards', async (t) => {
     const prepare = () => {
@@ -1094,21 +1093,13 @@ test('grading applies elevation once, honors authorized mid-air without a full f
     });
 });
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 }
 
 {
@@ -1376,7 +1367,6 @@ function context(f, maxWorldReads = 20) {
     return createSchematicScanContext(f.bot, { maxWorldReads, now: () => 0, yieldControl: async () => {} });
 }
 
-;;
 
 test('policy evaluation reuses shared snapshots and does not mutate the world', async () => {
     const f = fixture();

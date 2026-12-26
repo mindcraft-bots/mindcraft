@@ -1395,109 +1395,57 @@ function runPolicySearch(f, extra, evaluate) {
     return planSchematicSite(f.bot, f.schematic, { ...options(), policy: 'test', search: true, ...extra, evaluate });
 }
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
 function elevationPillarFixture({ inventory = [], shaft = new Map(), ground = true, flying = false, contactName = 'stone' } = {}) {
     const f = supportFixture({ x: 1, y: 3, z: 1 }, [{ x: 0, y: 2, z: 0 }], shaft);
@@ -1539,25 +1487,15 @@ function elevationPillarFixture({ inventory = [], shaft = new Map(), ground = tr
     return f;
 }
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
-;;
 
 test('finder forwards normalized elevation aliases once and reports base/effective placement read-only', async () => {
     const find = async (placement) => {
@@ -1743,7 +1681,6 @@ test('finder retains trusted mid-air, zero/128 elevation, and rejects unsafe ele
     });
 });
 
-;;
 }
 
 {
