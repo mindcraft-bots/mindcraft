@@ -917,6 +917,41 @@ test('creative build flies from a nearby ground platform to an elevated y=159 ta
     assert.equal(f.world.get('0,159,0'), 'stone', 'the elevated schematic target is placed');
 });
 
+test('creative elevated builds anchor from the ground and clean the temporary shaft without cheat', async (t) => {
+    const terrain = new Map([['0,146,0', 'stone'], ['0,145,0', 'stone']]);
+    const f = await productionBuildFixture(t, terrain, {
+        dimensionHeight: 320,
+        botPosition: { x: 2.5, y: 147, z: 0.5 },
+        inventoryItems: [{ name: 'stone', count: 128, type: 1 }],
+        allowTemporaryRemoval: true,
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
+    });
+    f.bot.game.gameMode = 'creative';
+    f.bot.inventory.items = () => [{ type: f.bot.registry.itemsByName.stone.id, count: 128 }];
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 147, z: 0, elevation: 12,
+    }));
+
+    assert.match(result, /completed/);
+    assert.equal(f.bot.modes?.isOn?.('cheat') ?? false, false, 'the build does not require cheat permissions');
+    const record = (await f.memory.read()).record;
+    assert.ok(record.temporaryBlocks.length >= 13 && record.temporaryBlocks.length <= 128,
+        'the operation journals the full ground-to-build access chain within the shared budget');
+    assert.deepEqual(record.temporaryBlocks[0].position, { x: 0, y: 147, z: 0 },
+        'the first journaled anchor stands directly on the y=146 terrain surface');
+    assert.equal(record.temporaryBlocks.at(-1).position.y, 159,
+        'the final support anchor reaches the elevated schematic cell');
+    assert.ok(record.temporaryBlocks.every(({ status }, index, entries) => status === 'removed' &&
+        (index === 0 || Math.abs(entries[index - 1].position.x - entries[index].position.x) +
+            Math.abs(entries[index - 1].position.y - entries[index].position.y) +
+            Math.abs(entries[index - 1].position.z - entries[index].position.z) === 1)),
+    'the connected ground anchor shaft is cleaned from top to bottom after placement');
+    assert.equal(f.world.get('0,159,0'), 'stone', 'the elevated schematic cell is placed');
+    assert.equal(f.world.get('0,146,0'), 'stone', 'the ground surface that seeds the anchor remains intact');
+    assert.equal(f.world.get('0,145,0'), 'stone', 'the ground support remains intact');
+});
+
 test('creative high-elevation anchor chains branch from a confirmed schematic support within the 128-block journal budget', async (t) => {
     const f = await productionBuildFixture(t, new Map([['0,64,0', 'stone']]), {
         dimensionHeight: 320,

@@ -4,7 +4,7 @@ import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchemati
     revalidateDelicateSchematicSite, verifiedSchematicDimensionBounds, resolveSchematicCapabilities } from './site-validation.js';
 import { revalidateRaiseCompletedSite, revalidateRaiseEdit, revalidateRaiseSchematicSite } from './raise-planner.js';
 import { evaluateSchematicSite } from './site-evaluators.js';
-import { resolveSchematicPlacementOptions } from './placement-options.js';
+import { MAX_SCHEMATIC_ELEVATION, resolveSchematicPlacementOptions } from './placement-options.js';
 import { assertSchematicOperationRecoverySupported, validateSchematicOperationRecord,
     SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from './operation-memory.js';
 
@@ -109,12 +109,17 @@ function reviewedSpatialPolicyFor(plan, pillar = null, journaledTemporaryBlocks 
     if (!plan?.origin || !plan?.size || !Array.isArray(plan.cells)) return undefined;
     const { origin, size, cells } = plan;
     const lowerY = Number.isSafeInteger(plan.baseOrigin?.y) ? plan.baseOrigin.y : origin.y;
+    const requestedElevation = Number.isSafeInteger(plan.baseOrigin?.y) ? origin.y - lowerY :
+        Number.isSafeInteger(plan.elevation) ? plan.elevation : 0;
+    const elevation = Math.min(MAX_SCHEMATIC_ELEVATION, Math.max(0, requestedElevation));
+    const shaftBaseY = elevation > 0 ? origin.y - elevation - 1 : origin.y - 1;
+    const safeShaftBaseY = Number.isSafeInteger(shaftBaseY) ? shaftBaseY : Number.MIN_SAFE_INTEGER;
     const safeMin = (coordinate) => Math.max(Number.MIN_SAFE_INTEGER, coordinate - 2);
     const safeMaxExclusive = (coordinate, length) => {
         const expanded = coordinate + length + 2;
         return Number.isSafeInteger(expanded) ? Math.min(Number.MAX_SAFE_INTEGER, expanded) : Number.MAX_SAFE_INTEGER;
     };
-    const min = { x: safeMin(origin.x), y: Math.min(origin.y - 1, lowerY - 1,
+    const min = { x: safeMin(origin.x), y: Math.min(origin.y - 1, lowerY - 1, safeShaftBaseY,
         Number.isSafeInteger(pillar?.anchor?.y) ? pillar.anchor.y : origin.y - 1), z: safeMin(origin.z) };
     const maxExclusive = { x: safeMaxExclusive(origin.x, size.x), y: origin.y + size.y + 1,
         z: safeMaxExclusive(origin.z, size.z) };
