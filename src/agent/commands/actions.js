@@ -20,7 +20,7 @@ import { transformSchematic } from '../library/schematic/transforms.js';
 import { cancelSchematicExecution, executeSchematic } from '../library/schematic/executor.js';
 import { resolveSchematicPlacementOptions } from '../library/schematic/placement-options.js';
 import { evaluateSchematicSite } from '../library/schematic/site-evaluators.js';
-import { resolveSchematicCapabilities } from '../library/schematic/site-validation.js';
+import { isClearableSiteObstruction, resolveSchematicCapabilities } from '../library/schematic/site-validation.js';
 import { continueRememberedSchematic } from '../library/schematic/continuation.js';
 import { createSchematicOperationMemory, SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from '../library/schematic/operation-memory.js';
 import { Vec3 } from 'vec3';
@@ -61,6 +61,7 @@ async function forEachItem(agent, items, fn) {
 
 const schematicBuilds = new WeakMap();
 const schematicAir = new Set(['air', 'cave_air', 'void_air']);
+const NON_SOLID_ACCESS_SUPPORT_NAME = /^(?:torch|wall_torch|redstone_torch|redstone_wall_torch|soul_torch|soul_wall_torch|snow|snow_layer|(?:white|orange|magenta|light_blue|yellow|lime|pink|gray|light_gray|cyan|purple|blue|brown|green|red|black)_carpet)$/;
 const SCHEMATIC_EDIT_REACH = 4.5;
 const defaultOperationMemory = createSchematicOperationMemory({ rootDir: process.cwd() });
 const schematicIdentityTokens = new WeakMap();
@@ -519,10 +520,16 @@ function solidAccessSupport(bot, position, Vec3Class) {
     const block = bot.blockAt(new Vec3Class(position.x, position.y, position.z));
     const definition = bot.registry?.blocksByName?.[block?.name];
     const protectedName = /(?:chest|barrel|furnace|dispenser|dropper|hopper|shulker|spawner|command_block|beacon|lectern|brewing_stand|ender_chest)/i;
+    const properties = typeof block?.getProperties === 'function' ? block.getProperties() : block?.properties ?? {};
+    const clearable = isClearableSiteObstruction({ name: block?.name, attached: '[null,null,null,null]',
+        diggable: block?.diggable, boundingBox: block?.boundingBox, properties });
     return block?.boundingBox === 'block' && !schematicAir.has(block.name) && !/(?:water|lava)/i.test(block.name) &&
         block.entity == null && block.blockEntity == null && block.blockEntityType == null && block.nbt == null &&
-        definition && definition.interactive !== true && (definition.blockEntity === null || definition.blockEntity === undefined) &&
-        (definition.blockEntityType === null || definition.blockEntityType === undefined) && !protectedName.test(block.name)
+        definition && definition.gravity !== true && definition.falling !== true && definition.replaceable !== true &&
+        (definition.boundingBox === undefined || definition.boundingBox === 'block') && definition.interactive !== true &&
+        (definition.blockEntity === null || definition.blockEntity === undefined) &&
+        (definition.blockEntityType === null || definition.blockEntityType === undefined) && !protectedName.test(block.name) &&
+        !NON_SOLID_ACCESS_SUPPORT_NAME.test(block.name) && !clearable
         ? block : null;
 }
 
@@ -530,7 +537,12 @@ function accessPositionKey(position) { return `${position.x},${position.y},${pos
 
 // Stable schematic, temporary, or natural terrain supports may seed bounded access.
 function isTerrainAccessMaterial(block) {
-    return /^(?:stone|granite|diorite|andesite|deepslate|tuff|calcite|dirt|coarse_dirt|rooted_dirt|grass_block|podzol|mycelium|sand|red_sand|gravel|clay|mud|netherrack|end_stone|blackstone|basalt|terracotta)(?:_|$)/i.test(block?.name ?? '');
+    return Boolean(block?.boundingBox === 'block' && !schematicAir.has(block.name) &&
+        !/(?:water|lava)/i.test(block.name) && block.entity == null && block.blockEntity == null &&
+        block.blockEntityType == null && block.nbt == null && !NON_SOLID_ACCESS_SUPPORT_NAME.test(block.name) &&
+        !isClearableSiteObstruction({ name: block.name, attached: '[null,null,null,null]', diggable: block.diggable,
+            boundingBox: block.boundingBox, properties: typeof block.getProperties === 'function'
+                ? block.getProperties() : block.properties ?? {} }));
 }
 
 function hasGroundConnectedAccessSupport(bot, position, Vec3Class, reviewedSpatialPolicy, confirmed = new Set()) {
@@ -565,26 +577,75 @@ function hasGroundConnectedAdjacentSupport(bot, position, Vec3Class, reviewedSpa
 
 function findGroundConnectedAnchorChain(bot, target, Vec3Class, reviewedSpatialPolicy, maxLength, confirmed = new Set()) {
     const directions = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
+    const dimension = bot.registry?.dimensionsByName?.[bot.game?.dimension];
+    const maxYExclusive = dimension?.minY + dimension?.height;
+    if (!dimension || dimension.name !== bot.game?.dimension || !Number.isSafeInteger(dimension.minY) ||
+        !Number.isSafeInteger(dimension.height) || dimension.height <= 0 || !Number.isSafeInteger(maxYExclusive) ||
+        bot.game?.minY !== dimension.minY || bot.game?.height !== dimension.height) return null;
+    const withinDimension = (position) => position.y >= dimension.minY && position.y < maxYExclusive;
+    const botPosition = bot.entity?.position;
+    const distanceToBot = (position) => botPosition && [botPosition.x, botPosition.y, botPosition.z].every(Number.isFinite)
+        ? Math.hypot(position.x + 0.5 - botPosition.x, position.y + 0.5 - botPosition.y,
+            position.z + 0.5 - botPosition.z) : 0;
+    const distanceToTarget = (position) => Math.abs(position.x - target.x) + Math.abs(position.y - target.y) +
+        Math.abs(position.z - target.z);
+    const compareNodes = (left, right) => left.position.y - right.position.y ||
+        distanceToBot(left.position) - distanceToBot(right.position) ||
+        distanceToTarget(left.position) - distanceToTarget(right.position) ||
+        left.position.x - right.position.x || left.position.z - right.position.z;
+    const queue = [];
+    const enqueue = (node) => {
+        let index = queue.length;
+        queue.push(node);
+        while (index > 0) {
+            const parent = Math.floor((index - 1) / 2);
+            if (compareNodes(queue[parent], node) <= 0) break;
+            queue[index] = queue[parent];
+            index = parent;
+        }
+        queue[index] = node;
+    };
+    const dequeue = () => {
+        const first = queue[0];
+        const last = queue.pop();
+        if (queue.length) {
+            let index = 0;
+            while (true) {
+                let child = index * 2 + 1;
+                if (child >= queue.length) break;
+                if (child + 1 < queue.length && compareNodes(queue[child + 1], queue[child]) < 0) child++;
+                if (compareNodes(last, queue[child]) <= 0) break;
+                queue[index] = queue[child];
+                index = child;
+            }
+            queue[index] = last;
+        }
+        return first;
+    };
     const starts = directions.map(([x, y, z]) => ({ x: target.x + x, y: target.y + y, z: target.z + z }))
-        .filter((position) => safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy))
-        .sort((left, right) => left.y - right.y || left.x - right.x || left.z - right.z);
+        .filter((position) => withinDimension(position) && safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy))
+        .sort((left, right) => left.y - right.y || distanceToBot(left) - distanceToBot(right) ||
+            distanceToTarget(left) - distanceToTarget(right) ||
+            left.x - right.x || left.z - right.z);
     const visited = new Set();
-    const queue = starts.map((position) => ({ position, path: [position] }));
-    for (let index = 0; index < queue.length && visited.size < 4096; index++) {
-        const current = queue[index];
+    for (const position of starts) enqueue({ position, path: [position] });
+    while (queue.length && visited.size < 4096) {
+        const current = dequeue();
         const key = accessPositionKey(current.position);
         if (visited.has(key)) continue;
         visited.add(key);
         if (current.path.length > maxLength) continue;
         const supports = directions.map(([x, y, z]) => ({ x: current.position.x + x, y: current.position.y + y,
-            z: current.position.z + z })).sort((left, right) => left.y - right.y || left.x - right.x || left.z - right.z);
+            z: current.position.z + z })).filter(withinDimension).sort((left, right) => left.y - right.y ||
+            distanceToBot(left) - distanceToBot(right) || distanceToTarget(left) - distanceToTarget(right) ||
+            left.x - right.x || left.z - right.z);
         if (supports.some((position) => hasGroundConnectedAccessSupport(bot, position, Vec3Class,
             reviewedSpatialPolicy, confirmed))) return [...current.path].reverse();
         for (const [x, y, z] of directions) {
             const next = { x: current.position.x + x, y: current.position.y + y, z: current.position.z + z };
             const nextKey = accessPositionKey(next);
-            if (!visited.has(nextKey) && safeAccessAirCell(bot, next, Vec3Class, reviewedSpatialPolicy)) {
-                queue.push({ position: next, path: [...current.path, next] });
+            if (withinDimension(next) && !visited.has(nextKey) && safeAccessAirCell(bot, next, Vec3Class, reviewedSpatialPolicy)) {
+                enqueue({ position: next, path: [...current.path, next] });
             }
         }
     }

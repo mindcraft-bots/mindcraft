@@ -740,7 +740,7 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     await fs.mkdir(asset, { recursive: true });
     await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge(schematicState));
 
-    const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava'];
+    const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava', 'oxidized_copper_grate'];
     const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
         name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
         diggable: name !== 'air' && name !== 'water',
@@ -938,10 +938,11 @@ test('creative elevated builds anchor from the ground and clean the temporary sh
     const record = (await f.memory.read()).record;
     assert.ok(record.temporaryBlocks.length >= 13 && record.temporaryBlocks.length <= 128,
         'the operation journals the full ground-to-build access chain within the shared budget');
-    assert.deepEqual(record.temporaryBlocks[0].position, { x: 0, y: 147, z: 0 },
-        'the first journaled anchor stands directly on the y=146 terrain surface');
-    assert.equal(record.temporaryBlocks.at(-1).position.y, 159,
-        'the final support anchor reaches the elevated schematic cell');
+    const first = record.temporaryBlocks[0].position;
+    assert.equal(Math.abs(first.x) + Math.abs(first.y - 146) + Math.abs(first.z), 1,
+        'the first journaled anchor attaches directly to the y=146 terrain surface');
+    assert.ok(record.temporaryBlocks.at(-1).position.y >= 158 && record.temporaryBlocks.at(-1).position.y <= 159,
+        'the final support anchor reaches an adjacent cell at the elevated schematic height');
     assert.ok(record.temporaryBlocks.every(({ status }, index, entries) => status === 'removed' &&
         (index === 0 || Math.abs(entries[index - 1].position.x - entries[index].position.x) +
             Math.abs(entries[index - 1].position.y - entries[index].position.y) +
@@ -974,10 +975,10 @@ test('creative builds at a direct elevated origin with elevation zero find and c
     assert.ok(record.temporaryBlocks.length >= 13 && record.temporaryBlocks.length <= 128,
         'the operation journals a bounded access chain from the ground to the direct elevated origin');
     const first = record.temporaryBlocks[0].position;
-    assert.equal(first.y, 147, 'the first temporary anchor is placed immediately above the y=146 ground');
-    assert.equal(f.world.get(`${first.x},146,${first.z}`), 'stone', 'the first anchor is seeded by solid ground');
-    assert.equal(record.temporaryBlocks.at(-1).position.y, 159,
-        'the final support anchor reaches the direct elevated schematic cell');
+    assert.equal(Math.abs(first.x - 39) + Math.abs(first.y - 146) + Math.abs(first.z - 18), 1,
+        'the first temporary anchor attaches directly to the y=146 ground');
+    assert.ok(record.temporaryBlocks.at(-1).position.y >= 158 && record.temporaryBlocks.at(-1).position.y <= 159,
+        'the final support anchor reaches an adjacent cell at the direct elevated schematic height');
     assert.ok(record.temporaryBlocks.every(({ status }, index, entries) => status === 'removed' &&
         (index === 0 || Math.abs(entries[index - 1].position.x - entries[index].position.x) +
             Math.abs(entries[index - 1].position.y - entries[index].position.y) +
@@ -986,6 +987,51 @@ test('creative builds at a direct elevated origin with elevation zero find and c
     assert.equal(f.world.get('39,159,18'), 'stone', 'the direct elevated schematic cell is placed');
     assert.equal(f.world.get('39,146,18'), 'stone', 'the anchor ground remains intact');
     assert.equal(f.world.get('39,145,18'), 'stone', 'the anchor support remains intact');
+});
+
+test('creative elevated builds anchor onto an oxidized copper grate platform within the search budget', async (t) => {
+    const platform = new Map();
+    for (let x = -2; x <= 2; x++) {
+        for (let z = -2; z <= 2; z++) {
+            platform.set(`${x},146,${z}`, 'oxidized_copper_grate');
+            platform.set(`${x},145,${z}`, 'stone');
+        }
+    }
+    const f = await productionBuildFixture(t, platform, {
+        dimensionHeight: 320,
+        botPosition: { x: 2.5, y: 147, z: 0.5 },
+        inventoryItems: [{ name: 'stone', count: 128, type: 1 }],
+        allowTemporaryRemoval: true,
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
+    });
+    f.bot.game.gameMode = 'creative';
+    f.bot.inventory.items = () => [{ type: f.bot.registry.itemsByName.stone.id, count: 128 }];
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 159, z: 0, elevation: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.equal(f.bot.modes?.isOn?.('cheat') ?? false, false, 'the anchor chain does not require cheat permissions');
+    const record = (await f.memory.read()).record;
+    assert.ok(record.temporaryBlocks.length >= 13 && record.temporaryBlocks.length <= 128,
+        'the bounded journal contains a ground-to-target anchor chain');
+    assert.equal(record.temporaryBlocks[0].position.y, 147, 'the chain descends to the platform at y=146');
+    assert.equal(record.temporaryBlocks.at(-1).position.y, 159, 'the chain reaches the elevated target');
+    assert.ok(record.temporaryBlocks.every(({ status }, index, entries) => status === 'removed' &&
+        (index === 0 || Math.abs(entries[index - 1].position.x - entries[index].position.x) +
+            Math.abs(entries[index - 1].position.y - entries[index].position.y) +
+            Math.abs(entries[index - 1].position.z - entries[index].position.z) === 1)),
+    'every connected temporary anchor is removed after placement');
+    assert.ok(record.temporaryBlocks.length <= 16,
+        'descending search finds the nearby platform without building a broad horizontal anchor route');
+    assert.equal(f.world.get('0,159,0'), 'stone', 'the elevated schematic block is placed');
+    for (let x = -2; x <= 2; x++) {
+        for (let z = -2; z <= 2; z++) {
+            assert.equal(f.world.get(`${x},146,${z}`), 'oxidized_copper_grate', 'the platform remains intact');
+            assert.equal(f.world.get(`${x},145,${z}`), 'stone', 'the platform foundation remains intact');
+        }
+    }
 });
 
 test('creative high-elevation anchor chains branch from a confirmed schematic support within the 128-block journal budget', async (t) => {
@@ -1042,17 +1088,24 @@ test('creative build at y=159 journals and cleans a long anchor chain from verif
     assert.match(result, /completed/);
     const record = (await f.memory.read()).record;
     assert.equal(record.schemaVersion, 2);
-    assert.equal(record.temporaryBlocks.length, 96,
-        'the v2 journal records the x-1 anchor at y=64 and its connected chain through y=159');
+    assert.ok(record.temporaryBlocks.length >= 95 && record.temporaryBlocks.length <= 128,
+        'the v2 journal records a bounded anchor chain from verified terrain to the elevated target');
     assert.ok(record.temporaryBlocks.length <= 128);
-    assert.ok(record.temporaryBlocks.every(({ position, status }, index) => position.x === -1 && position.z === 0 &&
-        position.y === 64 + index && status === 'removed'),
-    'all journaled anchor cells are connected, begin at origin.x - 1, and are removed after completion');
+    assert.ok(record.temporaryBlocks.every(({ position, status }, index, entries) => status === 'removed' &&
+        (index === 0 || Math.abs(entries[index - 1].position.x - position.x) +
+            Math.abs(entries[index - 1].position.y - position.y) +
+            Math.abs(entries[index - 1].position.z - position.z) === 1)),
+    'all journaled anchor cells form a connected chain and are removed after completion');
+    assert.equal(Math.min(...record.temporaryBlocks.map(({ position }) => position.y)), 64,
+        'the chain descends to the verified terrain surface');
+    assert.ok(Math.max(...record.temporaryBlocks.map(({ position }) => position.y)) >= 158,
+        'the chain reaches a cell adjacent to the elevated target');
     assert.equal(f.world.get('0,159,0'), 'stone', 'the final schematic cell remains placed');
     assert.equal(f.world.get('0,64,0'), 'stone', 'the terrain surface that seeds the anchor remains unchanged');
     assert.equal(f.world.get('0,63,0'), 'stone', 'the support surface does not need to extend to minY');
-    assert.equal(f.counts().placements, 97, '95+ temporary anchors and the final schematic cell are placed');
-    assert.equal(f.counts().digs, 96, 'every temporary anchor is cleaned after the build');
+    assert.equal(f.counts().placements, record.temporaryBlocks.length + 1,
+        'every temporary anchor and the final schematic cell are placed');
+    assert.equal(f.counts().digs, record.temporaryBlocks.length, 'every temporary anchor is cleaned after the build');
 });
 
 test('creative flight timeout and cancellation stop and drain movement before access returns', async (t) => {
