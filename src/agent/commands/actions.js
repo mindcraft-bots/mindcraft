@@ -22,7 +22,7 @@ import { resolveSchematicPlacementOptions } from '../library/schematic/placement
 import { evaluateSchematicSite } from '../library/schematic/site-evaluators.js';
 import { resolveSchematicCapabilities } from '../library/schematic/site-validation.js';
 import { continueRememberedSchematic } from '../library/schematic/continuation.js';
-import { createSchematicOperationMemory } from '../library/schematic/operation-memory.js';
+import { createSchematicOperationMemory, SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from '../library/schematic/operation-memory.js';
 import { Vec3 } from 'vec3';
 import pf from 'mineflayer-pathfinder';
 
@@ -376,21 +376,33 @@ function reviewedAccessNodeAllowed(node, reviewedSpatialPolicy, occupied = null)
 }
 
 function safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy) {
-    // Creative flight has no ground-support requirement: validate only the two body cells,
-    // reviewed footprint/envelope, and the swept flight corridor before moving.
-    const choices = [
-        { x: position.x - 1, y: position.y, z: position.z }, { x: position.x + 1, y: position.y, z: position.z },
-        { x: position.x, y: position.y, z: position.z - 1 }, { x: position.x, y: position.y, z: position.z + 1 },
-        { x: position.x, y: position.y + 1, z: position.z }, { x: position.x, y: position.y - 1, z: position.z },
-    ];
-    return choices.filter((feet) => {
-        const head = { x: feet.x, y: feet.y + 1, z: feet.z };
-        if (feet.x === position.x && feet.y === position.y && feet.z === position.z) return false;
-        if (reviewedSpatialPolicy && !reviewedAccessNodeAllowed(feet, reviewedSpatialPolicy)) return false;
-        const feetBlock = bot.blockAt(new Vec3Class(feet.x, feet.y, feet.z));
-        const headBlock = bot.blockAt(new Vec3Class(head.x, head.y, head.z));
-        return feetBlock && headBlock && schematicAir.has(feetBlock.name) && schematicAir.has(headBlock.name);
-    }).sort((left, right) => {
+    // Creative flight has no ground-support requirement: any clear body-sized node in reach is eligible.
+    const bounds = reviewedSpatialPolicy?.bounds;
+    if (!bounds?.min || !bounds?.maxExclusive || !Array.isArray(reviewedSpatialPolicy.footprint)) return [];
+    const minX = Math.max(bounds.min.x, position.x - 5);
+    const maxX = Math.min(bounds.maxExclusive.x, position.x + 6);
+    const minY = Math.max(bounds.min.y, position.y - 5);
+    const maxY = Math.min(bounds.maxExclusive.y - 1, position.y + 6);
+    const minZ = Math.max(bounds.min.z, position.z - 5);
+    const maxZ = Math.min(bounds.maxExclusive.z, position.z + 6);
+    const eyeOffset = schematicEyePosition(bot).y - bot.entity.position.y;
+    const choices = [];
+    let examined = 0;
+    for (let x = minX; x < maxX && examined < 4096; x++) {
+        for (let y = minY; y < maxY && examined < 4096; y++) {
+            for (let z = minZ; z < maxZ && examined < 4096; z++) {
+                examined++;
+                const feet = { x, y, z };
+                if (feet.x === position.x && feet.y === position.y && feet.z === position.z ||
+                    Math.hypot(feet.x - position.x, feet.y + eyeOffset - (position.y + 0.5), feet.z - position.z) > SCHEMATIC_EDIT_REACH ||
+                    !reviewedAccessNodeAllowed(feet, reviewedSpatialPolicy)) continue;
+                const feetBlock = bot.blockAt(new Vec3Class(feet.x, feet.y, feet.z));
+                const headBlock = bot.blockAt(new Vec3Class(feet.x, feet.y + 1, feet.z));
+                if (feetBlock && headBlock && schematicAir.has(feetBlock.name) && schematicAir.has(headBlock.name)) choices.push(feet);
+            }
+        }
+    }
+    return choices.sort((left, right) => {
         const p = bot.entity.position;
         return Math.hypot(left.x + 0.5 - p.x, left.y - p.y, left.z + 0.5 - p.z) -
             Math.hypot(right.x + 0.5 - p.x, right.y - p.y, right.z + 0.5 - p.z) ||
@@ -493,41 +505,42 @@ function solidAccessSupport(bot, position, Vec3Class) {
 
 function accessPositionKey(position) { return `${position.x},${position.y},${position.z}`; }
 
-// A build-envelope boundary or the bot's footing is not evidence of ground.
-// Limit observations and search radius; unloaded, unsafe, or unverified terrain fails closed.
-function hasGroundConnectedAccessSupport(bot, position, Vec3Class) {
-    const dimension = bot.registry?.dimensionsByName?.[bot.game?.dimension];
-    const minY = dimension?.minY;
-    const height = dimension?.height;
-    if (dimension?.name !== bot.game?.dimension || !Number.isSafeInteger(minY) ||
-        !Number.isSafeInteger(height) || height <= 0 || !Number.isSafeInteger(minY + height) ||
-        bot.game?.minY !== minY || bot.game?.height !== height) return false;
-    const maxY = Math.min(minY + height - 1, position.y + 16);
-    const stack = [position];
-    const visited = new Set();
-    while (stack.length && visited.size < 4096) {
-        const current = stack.pop();
-        const key = accessPositionKey(current);
-        if (visited.has(key) || current.y < minY || current.y > maxY ||
-            Math.abs(current.x - position.x) > 16 || Math.abs(current.z - position.z) > 16) continue;
-        visited.add(key);
-        if (!solidAccessSupport(bot, current, Vec3Class)) continue;
-        if (current.y === minY) return true;
-        // Down is visited first so ordinary terrain columns do not fan out across the world.
-        stack.push({ ...current, y: current.y + 1 }, { ...current, z: current.z + 1 },
-            { ...current, z: current.z - 1 }, { ...current, x: current.x + 1 },
-            { ...current, x: current.x - 1 }, { ...current, y: current.y - 1 });
-    }
-    return false;
+// Stable schematic, temporary, or natural terrain supports may seed bounded access.
+function isTerrainAccessMaterial(block) {
+    return /^(?:stone|granite|diorite|andesite|deepslate|tuff|calcite|dirt|coarse_dirt|rooted_dirt|grass_block|podzol|mycelium|sand|red_sand|gravel|clay|mud|netherrack|end_stone|blackstone|basalt|terracotta)(?:_|$)/i.test(block?.name ?? '');
 }
 
-function hasGroundConnectedAdjacentSupport(bot, position, Vec3Class) {
+function hasGroundConnectedAccessSupport(bot, position, Vec3Class, reviewedSpatialPolicy, confirmed = new Set()) {
+    const current = solidAccessSupport(bot, position, Vec3Class);
+    if (!current) return false;
+    const key = accessPositionKey(position);
+    if (confirmed.has(key)) return true;
+    const journaled = reviewedSpatialPolicy?.journaledTemporaryBlocks?.some((entry) =>
+        accessPositionKey(entry.position) === key && String(entry.expectedState).replace(/^minecraft:/, '') === current.name);
+    if (journaled) return true;
+    const schematicCell = reviewedSpatialPolicy?.footprint?.find((cell) => cell && !schematicAir.has(cell.name) &&
+        accessPositionKey(cell.position) === key && samePlacementState(cell, current));
+    if (schematicCell) return true;
+
+    const dimension = bot.registry?.dimensionsByName?.[bot.game?.dimension];
+    if (!dimension || dimension.name !== bot.game?.dimension || !Number.isSafeInteger(dimension.minY) ||
+        !Number.isSafeInteger(dimension.height) || dimension.height <= 0 ||
+        bot.game?.minY !== dimension.minY || bot.game?.height !== dimension.height) return false;
+    if (!isTerrainAccessMaterial(current)) return false;
+    return [[0, -1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]]
+        .some(([x, y, z]) => {
+            const neighbor = solidAccessSupport(bot, { x: position.x + x, y: position.y + y, z: position.z + z }, Vec3Class);
+            return isTerrainAccessMaterial(neighbor);
+        });
+}
+
+function hasGroundConnectedAdjacentSupport(bot, position, Vec3Class, reviewedSpatialPolicy, confirmed = new Set()) {
     return [[0, -1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1], [0, 1, 0]]
         .some(([x, y, z]) => hasGroundConnectedAccessSupport(bot,
-            { x: position.x + x, y: position.y + y, z: position.z + z }, Vec3Class));
+            { x: position.x + x, y: position.y + y, z: position.z + z }, Vec3Class, reviewedSpatialPolicy, confirmed));
 }
 
-function findGroundConnectedAnchorChain(bot, target, Vec3Class, reviewedSpatialPolicy, maxLength) {
+function findGroundConnectedAnchorChain(bot, target, Vec3Class, reviewedSpatialPolicy, maxLength, confirmed = new Set()) {
     const directions = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
     const starts = directions.map(([x, y, z]) => ({ x: target.x + x, y: target.y + y, z: target.z + z }))
         .filter((position) => safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy))
@@ -542,7 +555,8 @@ function findGroundConnectedAnchorChain(bot, target, Vec3Class, reviewedSpatialP
         if (current.path.length > maxLength) continue;
         const supports = directions.map(([x, y, z]) => ({ x: current.position.x + x, y: current.position.y + y,
             z: current.position.z + z })).sort((left, right) => left.y - right.y || left.x - right.x || left.z - right.z);
-        if (supports.some((position) => hasGroundConnectedAccessSupport(bot, position, Vec3Class))) return [...current.path].reverse();
+        if (supports.some((position) => hasGroundConnectedAccessSupport(bot, position, Vec3Class,
+            reviewedSpatialPolicy, confirmed))) return [...current.path].reverse();
         for (const [x, y, z] of directions) {
             const next = { x: current.position.x + x, y: current.position.y + y, z: current.position.z + z };
             const nextKey = accessPositionKey(next);
@@ -554,19 +568,21 @@ function findGroundConnectedAnchorChain(bot, target, Vec3Class, reviewedSpatialP
     return null;
 }
 
-function findGroundScaffoldBase(bot, target, Vec3Class, reviewedSpatialPolicy) {
+function findGroundScaffoldBase(bot, target, Vec3Class, reviewedSpatialPolicy, confirmed = new Set()) {
     const bounds = reviewedSpatialPolicy?.bounds;
     if (!bounds) return null;
     const choices = [];
-    const minX = Math.max(bounds.min.x, target.x - 16);
-    const maxX = Math.min(bounds.maxExclusive.x, target.x + 17);
-    const minZ = Math.max(bounds.min.z, target.z - 16);
-    const maxZ = Math.min(bounds.maxExclusive.z, target.z + 17);
-    const minY = Math.max(bounds.min.y + 1, target.y - 16);
+    const feet = bot.entity.position;
+    const minX = Math.max(bounds.min.x, Math.floor(feet.x) - 5);
+    const maxX = Math.min(bounds.maxExclusive.x, Math.floor(feet.x) + 6);
+    const minZ = Math.max(bounds.min.z, Math.floor(feet.z) - 5);
+    const maxZ = Math.min(bounds.maxExclusive.z, Math.floor(feet.z) + 6);
+    const minY = Math.max(bounds.min.y + 1, Math.floor(feet.y) - 5);
+    const maxY = Math.min(target.y, bounds.maxExclusive.y - 2, Math.floor(feet.y) + 5);
     let examined = 0;
     for (let x = minX; x < maxX; x++) {
         for (let z = minZ; z < maxZ; z++) {
-            for (let y = minY; y <= Math.min(target.y, bounds.maxExclusive.y - 1); y++) {
+            for (let y = minY; y <= maxY; y++) {
                 if (examined++ >= 4096) break;
                 const position = { x, y, z };
                 const support = solidAccessSupport(bot, { x, y: y - 1, z }, Vec3Class);
@@ -580,14 +596,13 @@ function findGroundScaffoldBase(bot, target, Vec3Class, reviewedSpatialPolicy) {
         }
         if (examined >= 4096) break;
     }
-    const feet = bot.entity.position;
     const orderedChoices = choices.sort((left, right) => Math.hypot(left.position.x + 0.5 - feet.x, left.position.y - feet.y,
         left.position.z + 0.5 - feet.z) - Math.hypot(right.position.x + 0.5 - feet.x, right.position.y - feet.y,
         right.position.z + 0.5 - feet.z) || left.position.y - right.position.y || left.position.x - right.position.x ||
         left.position.z - right.position.z);
     for (const choice of orderedChoices.slice(0, 32)) {
         if (hasGroundConnectedAccessSupport(bot, { x: choice.position.x, y: choice.position.y - 1,
-            z: choice.position.z }, Vec3Class)) return choice;
+            z: choice.position.z }, Vec3Class, reviewedSpatialPolicy, confirmed)) return choice;
     }
     return null;
 }
@@ -822,7 +837,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                     throw new Error(`scaffold position changed or left the reviewed envelope at ${accessPositionKey(step)}`);
                 }
                 const validateGroundSupport = () => {
-                    if (!hasGroundConnectedAdjacentSupport(bot, step, Vec3Class)) {
+                    if (!hasGroundConnectedAdjacentSupport(bot, step, Vec3Class, reviewedSpatialPolicy, confirmed)) {
                         throw new Error(`ground-connected scaffold support changed or is unavailable at ${accessPositionKey(step)}`);
                     }
                 };
@@ -838,7 +853,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
             };
             if (anchorOnly) {
                 const chain = findGroundConnectedAnchorChain(bot, position, Vec3Class, reviewedSpatialPolicy,
-                    Math.min(temporaryBlockLimit, 16));
+                    Math.min(temporaryBlockLimit, SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS), confirmed);
                 if (!chain) {
                     throw new Error('no safe ground-connected anchor chain is available; provide a ground-connected anchor or explicitly select authorized cheat behavior');
                 }
@@ -846,7 +861,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                 return;
             }
 
-            const base = findGroundScaffoldBase(bot, position, Vec3Class, reviewedSpatialPolicy);
+            const base = findGroundScaffoldBase(bot, position, Vec3Class, reviewedSpatialPolicy, confirmed);
             if (!base) {
                 throw new Error(`no safe ground-connected scaffold base is reachable for ${position.x},${position.y},${position.z}`);
             }
@@ -854,7 +869,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
             await stepOnto(support);
             let placedCount = 1;
             while (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
-                const remaining = Math.min(temporaryBlockLimit, 16) - placedCount;
+                const remaining = Math.min(temporaryBlockLimit, SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS) - placedCount;
                 if (remaining <= 0) {
                     throw new Error(`ground-connected scaffolding exhausted its bounded temporary-block budget at ${position.x},${position.y},${position.z}`);
                 }
@@ -865,7 +880,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                     throw new Error(`no safe reviewed horizontal or vertical scaffold path reaches ${position.x},${position.y},${position.z} within the bounded temporary-block budget`);
                 }
                 if (placedCount + transition.placements.length > temporaryBlockLimit ||
-                    placedCount + transition.placements.length > 16) {
+                    placedCount + transition.placements.length > SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS) {
                     throw new Error(`ground-connected scaffolding exhausted its bounded temporary-block budget at ${position.x},${position.y},${position.z}`);
                 }
                 for (const step of transition.placements) {

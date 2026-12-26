@@ -22,10 +22,26 @@ const SCHEMATIC_USER_COMMANDS = new Set([...SCHEMATIC_ACTION_COMMANDS, '!listSch
 
 function parseFormattedWhisper(message, botName) {
     const text = String(message ?? '').replace(/§[0-9a-fk-orx]/gi, '').trim();
-    const match = /^\[([^\]\r\n]+?)\s*->\s*([^\]\r\n]+?)\]\s*(.*)$/s.exec(text);
-    if (!match || !match[1].trim() || match[2].trim().toLowerCase() !== String(botName).toLowerCase()) return null;
+    const match = /^\[([^\]\r\n]+?)\s*(?:->|→)\s*([^\]\r\n]+?)\]\s*(.*)$/s.exec(text);
+    const recipient = match?.[2]?.trim().toLowerCase();
+    const botRecipients = new Set([String(botName).trim().toLowerCase(), 'you', 'me']);
+    if (!match || !match[1].trim() || !botRecipients.has(recipient)) return null;
     const content = match[3].trim();
     return content ? { source: match[1].trim(), message: content } : null;
+}
+
+function chatComponentText(component) {
+    if (typeof component === 'string') return component;
+    if (!component || typeof component !== 'object') return '';
+    if (typeof component.toString === 'function' && component.toString !== Object.prototype.toString) {
+        const text = component.toString();
+        if (text && text !== '[object Object]') return text;
+    }
+    if (typeof component.text === 'string') {
+        return component.text + (Array.isArray(component.extra) ? component.extra.map(chatComponentText).join('') : '');
+    }
+    if (Array.isArray(component)) return component.map(chatComponentText).join('');
+    return '';
 }
 
 // Run synchronous work immediately while retaining promise rejection and return semantics.
@@ -206,11 +222,18 @@ export class Agent {
         // Mineflayer's patterns run; the shared chat-message identity prevents duplicate handling
         // if a built-in pattern also emits `whisper` or misclassifies the line as public chat.
         const addWhisperFallback = this.bot.prependListener?.bind(this.bot) ?? this.bot.on.bind(this.bot);
-        addWhisperFallback('messagestr', (message, position, chatMessage) => {
-            if (position !== 'chat') return;
-            const parsed = parseFormattedWhisper(message, this.name);
+        addWhisperFallback('messagestr', (message, position, jsonMsg) => {
+            if (position !== 'chat' && position !== 'system') return;
+            let parsed = null;
+            if (jsonMsg?.translate === 'commands.message.display.incoming' && Array.isArray(jsonMsg.with) &&
+                jsonMsg.with.length === 2) {
+                const source = chatComponentText(jsonMsg.with[0]).trim();
+                const content = chatComponentText(jsonMsg.with[1]).trim();
+                if (source && content) parsed = { source, message: content };
+            }
+            parsed ??= parseFormattedWhisper(message, this.name);
             if (!parsed) return;
-            return respondToWhisper(parsed.source, parsed.message, chatMessage);
+            return respondToWhisper(parsed.source, parsed.message, jsonMsg);
         });
 
         this.bot.on('chat', (username, message, translate, chatMessage) => {

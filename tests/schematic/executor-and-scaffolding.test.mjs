@@ -881,6 +881,73 @@ test('creative flight accepts a high-altitude standoff with empty air beneath th
         'the final mid-air pose remains within server edit reach of the high-altitude target');
 });
 
+test('creative high-elevation anchor chains branch from a confirmed schematic support within the 128-block journal budget', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,64,0', 'stone']]), {
+        dimensionHeight: 320,
+        botPosition: { x: 0.5, y: 65, z: 0.5 },
+        inventoryItems: [{ name: 'stone', count: 128, type: 1 }],
+    });
+    const registry = minecraftData('1.21.6');
+    f.bot.registry = { ...registry, dimensionsByName: { overworld: { name: 'overworld', minY: -64, height: 384 } } };
+    f.bot.game = { dimension: 'overworld', gameMode: 'creative', minY: -64, height: 384 };
+    f.bot.inventory.items = () => [{ type: registry.itemsByName.stone.id, count: 128 }];
+    const target = { x: 0, y: 159, z: 0 };
+    const policy = { bounds: { min: { x: -2, y: 63, z: -2 }, maxExclusive: { x: 3, y: 161, z: 3 } },
+        footprint: [{ name: 'stone', stateId: registry.blocksByName.stone.defaultState, properties: {},
+            position: { x: 0, y: 64, z: 0 } },
+        { name: 'stone', stateId: registry.blocksByName.stone.defaultState, properties: {}, position: target }] };
+    const chain = [];
+    const access = createSchematicReachAccessAdapter({ bot: f.bot });
+    assert.equal(await access({ position: target, purpose: 'placement-reference', reviewedSpatialPolicy: policy,
+        temporaryBlockLimit: 128, placeTemporaryBlock: ({ position, validateGroundSupport }) => {
+            validateGroundSupport();
+            chain.push({ ...position });
+            f.world.set(`${position.x},${position.y},${position.z}`, 'stone');
+            return Promise.resolve();
+        } }), true);
+    assert.ok(chain.length > 16 && chain.length <= 128,
+        'the anchor chain uses more than the previous cap without exceeding the operation budget');
+    assert.equal(chain[0].x, target.x - 1, 'the lowest temporary anchor branches from the confirmed schematic support');
+    assert.equal(chain[0].y, 64, 'the first anchor attaches at the confirmed y=64 schematic block');
+    assert.ok(chain.every(({ x, y, z }, index) => x === target.x - 1 && z === target.z && y === 64 + index),
+        'each journal callback receives a connected anchor cell ascending toward the y=159 target');
+    assert.equal(chain.at(-1).y, target.y, 'the final anchor is adjacent to, not overlapping, the schematic target');
+});
+
+test('creative build at y=159 journals and cleans a long anchor chain from verified terrain above minY', async (t) => {
+    const terrain = new Map([['0,64,0', 'stone'], ['0,63,0', 'stone'], ['0,65,0', 'poppy']]);
+    const f = await productionBuildFixture(t, terrain, {
+        dimensionHeight: 320,
+        botPosition: { x: 2.5, y: 65, z: 0.5 },
+        inventoryItems: [{ name: 'stone', count: 128, type: 1 }],
+        allowTemporaryRemoval: true,
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
+    });
+    const registry = minecraftData('1.21.6');
+    f.bot.registry = { ...registry, version: { ...registry.version, dataVersion: 1234 },
+        dimensionsByName: { overworld: { name: 'overworld', minY: -64, height: 384 } } };
+    f.bot.game = { dimension: 'overworld', gameMode: 'creative', minY: -64, height: 384 };
+    f.bot.inventory.items = () => [{ type: registry.itemsByName.stone.id, count: 128 }];
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0, elevation: 95,
+    }));
+    assert.match(result, /completed/);
+    const record = (await f.memory.read()).record;
+    assert.equal(record.schemaVersion, 2);
+    assert.equal(record.temporaryBlocks.length, 96,
+        'the v2 journal records the x-1 anchor at y=64 and its connected chain through y=159');
+    assert.ok(record.temporaryBlocks.length <= 128);
+    assert.ok(record.temporaryBlocks.every(({ position, status }, index) => position.x === -1 && position.z === 0 &&
+        position.y === 64 + index && status === 'removed'),
+    'all journaled anchor cells are connected, begin at origin.x - 1, and are removed after completion');
+    assert.equal(f.world.get('0,159,0'), 'stone', 'the final schematic cell remains placed');
+    assert.equal(f.world.get('0,64,0'), 'stone', 'the terrain surface that seeds the anchor remains unchanged');
+    assert.equal(f.world.get('0,63,0'), 'stone', 'the support surface does not need to extend to minY');
+    assert.equal(f.counts().placements, 97, '95+ temporary anchors and the final schematic cell are placed');
+    assert.equal(f.counts().digs, 96, 'every temporary anchor is cleaned after the build');
+});
+
 test('creative flight timeout and cancellation stop and drain movement before access returns', async (t) => {
     for (const interruption of ['timeout', 'cancellation']) {
         await t.test(interruption, async (subtest) => {
@@ -963,22 +1030,27 @@ test('creative flight checks fractional standing height for ceiling collisions',
     assert.equal(f.events.includes('fly'), false, 'fractional body overlap with the ceiling must refuse before flight');
 });
 
-test('production creative access rejects diagonal swept-volume grazing before flight or edits', async (t) => {
+test('production creative access skips a diagonal swept-volume graze for another clear standoff', async (t) => {
     const world = new Map([
         ['2,64,4', 'stone'],
-        // Leave only the reported (7.5,64,8.5) standoff available.
+        // Obstruct the original (7.5,64,8.5) route while leaving other bounded air standoffs available.
         ['5,64,8', 'stone'], ['6,64,7', 'stone'], ['6,64,9', 'stone'], ['6,65,8', 'stone'],
     ]);
+    let flownPosition = null;
     const f = await productionBuildFixture(t, world, { botPosition: { x: 0.513, y: 64, z: 0.517 },
-        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; } });
+        onFly: ({ bot, position }) => {
+            flownPosition = { x: position.x, y: position.y, z: position.z };
+            bot.entity.position = { ...flownPosition };
+        } });
     f.bot.entity.isFlying = true;
 
-    await assert.rejects(createSchematicReachAccessAdapter({ bot: f.bot })({
+    assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot })({
         position: { x: 6, y: 64, z: 8 }, reviewedSpatialPolicy: reviewedFlightPolicy([], {
             min: { x: 0, y: 64, z: 0 }, maxExclusive: { x: 9, y: 67, z: 10 },
         }),
-    }), /no collision-safe creative flight route/);
-    assert.equal(f.events.includes('fly'), false, 'a diagonal grazing collision must refuse before flight');
+    }), true);
+    assert.notDeepEqual(flownPosition, { x: 7.5, y: 64, z: 8.5 }, 'the unsafe original standoff is skipped');
+    assert.equal(f.events.includes('fly'), true, 'an alternate collision-safe standoff remains usable');
     assert.deepEqual(f.counts(), { placements: 0, digs: 0 }, 'a refused route must not dig or place');
 });
 
@@ -1206,12 +1278,12 @@ test('ground connection is rechecked immediately before a journaled anchor edit'
     const world = groundedColumn(-1, 0);
     const f = await productionBuildFixture(t, world, {
         inventoryItems: [{ name: 'stone', count: 2, type: 1 }],
-        onEquip: () => world.set('-1,30,0', 'air'),
+        onEquip: () => world.set('-1,63,0', 'air'),
     });
     f.bot.game.gameMode = 'creative';
     const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
         pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
     }));
-    assert.match(result, /ground-connected scaffold support changed or is unavailable/);
+    assert.match(result, /changed support|ground-connected scaffold support changed or is unavailable/);
     assert.deepEqual(f.counts(), { placements: 0, digs: 0 });
 });

@@ -193,8 +193,9 @@ test('survival obstruction access uses the reviewed envelope before digging and 
                 assert.equal(activeMovements.canDig, false);
                 assert.equal(activeMovements.allow1by1towers, false);
                 assert.deepEqual(activeMovements.scafoldingBlocks, []);
-                assert.deepEqual(activeMovements.getNeighbors({ x: 1, y: 80, z: 1 }), [{ x: 1, y: 80, z: 0 }],
-                    'only feet and head within the envelope and outside the occupied footprint are traversable');
+                assert.deepEqual(activeMovements.getNeighbors({ x: 1, y: 80, z: 1 }),
+                    [{ x: 1, y: 80, z: 0 }, { x: 2, y: 80, z: 0 }],
+                    'feet and head remain outside the occupied footprint while using the expanded reviewed margin');
                 f.bot.entity.position = { x: 1.5, y: 80, z: 0.5 };
                 if (changed) world.set('0,80,0', 'chest');
             },
@@ -1117,13 +1118,16 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
 
         const whisperMessage = '!buildSchematic pack1 hall';
         const chatPacket = {};
-        const previousIngressCount = ingressCalls.length;
-        bot.emit('messagestr', `[Builder -> Andy] ${whisperMessage}`, 'chat', chatPacket);
-        for (let attempt = 0; attempt < 50 && ingressCalls.length === previousIngressCount; attempt++) {
-            await new Promise((resolve) => setImmediate(resolve));
-        }
-        assert.equal(ingressCalls.length, previousIngressCount + 1, 'the formatted whisper reaches message ingress once');
-        await ingressCalls.at(-1).result;
+        const emitWhisperFallback = async (message, position, jsonMsg = {}) => {
+            const priorCount = ingressCalls.length;
+            bot.emit('messagestr', message, position, jsonMsg);
+            for (let attempt = 0; attempt < 50 && ingressCalls.length === priorCount; attempt++) {
+                await new Promise((resolve) => setImmediate(resolve));
+            }
+            assert.equal(ingressCalls.length, priorCount + 1, 'the formatted whisper reaches message ingress once');
+            await ingressCalls.at(-1).result;
+        };
+        await emitWhisperFallback(`[Builder -> Andy] ${whisperMessage}`, 'chat', chatPacket);
         assert.ok(history.some(([source, message]) => source === 'Builder' && message === whisperMessage),
             'the formatted direct whisper reaches the schematic request handler');
         assert.ok(emissions.some(([event, source, message]) => event === 'bot-output' && source === 'Builder' && message === whisperMessage),
@@ -1132,6 +1136,22 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
             'the schematic response is whispered to its requester');
         assert.ok(emissions.some(([event, source, message]) => event === 'bot-output' && source === 'Andy' && message === 'handled !buildSchematic'),
             'the whisper reply is echoed to web chat');
+
+        await emitWhisperFallback(`[PlayerOne -> you] ${whisperMessage}`, 'system');
+        await emitWhisperFallback(`[PlayerTwo → Andy] ${whisperMessage}`, 'system');
+        const incomingJson = { translate: 'commands.message.display.incoming',
+            with: [{ text: 'PlayerThree' }, { text: whisperMessage }] };
+        await emitWhisperFallback('Localized private-message text', 'system', incomingJson);
+        assert.ok(history.some(([source, message]) => source === 'PlayerOne' && message === whisperMessage),
+            'system-position [Player -> you] messages are handled as whispers');
+        assert.ok(history.some(([source, message]) => source === 'PlayerTwo' && message === whisperMessage),
+            'Unicode-arrow [Player -> bot-name] messages are handled as whispers');
+        assert.ok(history.some(([source, message]) => source === 'PlayerThree' && message === whisperMessage),
+            'translated incoming-message packets are parsed independent of localized display text');
+        assert.ok(whispers.some(([source, message]) => source === 'PlayerThree' && message === 'handled !buildSchematic'),
+            'translated whisper requests receive a private command response');
+        assert.ok(emissions.some(([event, source, message]) => event === 'bot-output' && source === 'Andy' && message === 'handled !buildSchematic'),
+            'system and translated whisper replies are mirrored to web chat');
 
         whispers.length = 0;
         await Agent.prototype.runUserCommand.call(agent, 'Builder', {
