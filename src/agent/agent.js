@@ -20,14 +20,19 @@ import { log, validateNameFormat, handleDisconnection } from './connection_handl
 const SCHEMATIC_ACTION_COMMANDS = new Set(['!buildSchematic', '!continueSchematic', '!findSchematicSite']);
 const SCHEMATIC_USER_COMMANDS = new Set([...SCHEMATIC_ACTION_COMMANDS, '!listSchematics', '!previewSchematicMaterials']);
 
-function parseFormattedWhisper(message, botName) {
-    const text = String(message ?? '').replace(/§[0-9a-fk-orx]/gi, '').trim();
-    const match = /^\[([^\]\r\n]+?)\s*(?:->|→)\s*([^\]\r\n]+?)\]\s*(.*)$/s.exec(text);
-    const recipient = match?.[2]?.trim().toLowerCase();
+function parseFormattedWhisper(message, botName, position) {
+    const text = String(message ?? '').replace(/\u00a7[0-9a-fk-orx]/gi, '').trim();
+    const match = /^\[([^\]\r\n]+?)\s*(?:->|\u2192)\s*([^\]\r\n]+?)\]\s*(.*)$/s.exec(text);
+    const source = match?.[1]?.trim();
+    const recipientText = match?.[2]?.trim();
+    const recipient = recipientText?.toLowerCase();
     const botRecipients = new Set([String(botName).trim().toLowerCase(), 'you', 'me']);
-    if (!match || !match[1].trim() || !botRecipients.has(recipient)) return null;
+    if (!source || !/^\S+$/.test(source) || !recipientText || !/^\S+$/.test(recipientText)) return null;
+    if (position === 'system') {
+        if (source.toLowerCase() === String(botName).trim().toLowerCase()) return null;
+    } else if (position !== 'chat' || !botRecipients.has(recipient)) return null;
     const content = match[3].trim();
-    return content ? { source: match[1].trim(), message: content } : null;
+    return content ? { source, message: content } : null;
 }
 
 function chatComponentText(component) {
@@ -231,7 +236,7 @@ export class Agent {
                 const content = chatComponentText(jsonMsg.with[1]).trim();
                 if (source && content) parsed = { source, message: content };
             }
-            parsed ??= parseFormattedWhisper(message, this.name);
+            parsed ??= parseFormattedWhisper(message, this.name, position);
             if (!parsed) return;
             return respondToWhisper(parsed.source, parsed.message, jsonMsg);
         });

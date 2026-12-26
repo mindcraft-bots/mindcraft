@@ -1139,6 +1139,10 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
 
         await emitWhisperFallback(`[PlayerOne -> you] ${whisperMessage}`, 'system');
         await emitWhisperFallback(`[PlayerTwo → Andy] ${whisperMessage}`, 'system');
+        const whisperCountBeforeLocalized = whispers.length;
+        await emitWhisperFallback('[Builder -> self] !buildSchematic pack1 hall', 'system');
+        assert.equal(whispers.length, whisperCountBeforeLocalized + 1,
+            'the localized system whisper triggers a private response');
         const incomingJson = { translate: 'commands.message.display.incoming',
             with: [{ text: 'PlayerThree' }, { text: whisperMessage }] };
         await emitWhisperFallback('Localized private-message text', 'system', incomingJson);
@@ -1146,6 +1150,8 @@ test('adapted schematic consumers reject reader results with inexact legacy stat
             'system-position [Player -> you] messages are handled as whispers');
         assert.ok(history.some(([source, message]) => source === 'PlayerTwo' && message === whisperMessage),
             'Unicode-arrow [Player -> bot-name] messages are handled as whispers');
+        assert.ok(history.some(([source, message]) => source === 'Builder' && message === whisperMessage),
+            'EssentialsX system whispers accept a localized single-token self-recipient');
         assert.ok(history.some(([source, message]) => source === 'PlayerThree' && message === whisperMessage),
             'translated incoming-message packets are parsed independent of localized display text');
         assert.ok(whispers.some(([source, message]) => source === 'PlayerThree' && message === 'handled !buildSchematic'),
