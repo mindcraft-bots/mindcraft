@@ -1,240 +1,209 @@
-<h1 align="center">🧠mindcraft⛏️</h1>
-<h1 align="center">
-  <a href="https://trendshift.io/repositories/14816" target="_blank"><img src="https://trendshift.io/api/badge/repositories/14816" alt="mindcraft-bots%2Fmindcraft | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
-</h1>
+# Mindcraft —— 我的世界 AI 陪玩
 
-<p align="center">Crafting minds for Minecraft with LLMs and <a href="https://prismarinejs.github.io/mineflayer/#/">Mineflayer!</a></p>
+基于 **Mineflayer + 大语言模型** 的 Minecraft AI 陪玩机器人：理解玩家的自然语言，自主控制一个游戏角色去采集、建造、合成、交易、战斗……并在此过程中**持续学习新的行为**。
 
-<p align="center">
-  <a href="https://github.com/mindcraft-bots/mindcraft/blob/main/FAQ.md">FAQ</a> | 
-  <a href="https://discord.gg/mp73p35dzC">Discord Support</a> | 
-  <a href="https://www.youtube.com/watch?v=gRotoL8P8D8">Video Tutorial</a> | 
-  <a href="https://kolbynottingham.com/mindcraft/">Blog Post</a> | 
-  <a href="https://mindcraft-minecollab.github.io/index.html">Paper Website</a> | 
-  <a href="#minecollab">MineCollab</a>
-</p>
+本项目在语义理解与行为控制之间，探索一条关键路径：**如何用「有限的基础动作」表达「近乎无限的行为」，并让这些行为在反复执行中逐渐「内化」为新的基础动作**——同时不推高云端 Token 成本。
 
-> [!Caution]
-Do not connect this bot to public servers with coding enabled. This project allows an LLM to write/execute code on your computer. The code is sandboxed, but still vulnerable to injection attacks. Code writing is disabled by default, you can enable it by setting `allow_insecure_coding` to `true` in `settings.js`. Ye be warned.
+---
 
-# Getting Started
-## Requirements
+## 一、要解决的核心问题
 
-- [Minecraft Java Edition](https://www.minecraft.net/en-us/store/minecraft-java-bedrock-edition-pc) (up to v1.21.11, recommend v1.21.6)
-- [Node.js Installed](https://nodejs.org/) (Node v18 or v20 LTS recommended. Node v24+ may cause issues with native dependencies)
-- At least one API key from a supported API provider. See [supported APIs](#model-customization). OpenAI is the default.
+### 1.1 能力库与思考上下文是一对根本矛盾
 
-> [!Important]
-> If installing node on windows, ensure you check `Automatically install the necessary tools`
->
-> If you encounter `npm install` errors on macOS, see the [FAQ](FAQ.md#common-issues) for troubleshooting native module build issues
+传统做法把 AI 的「能力储存空间」和「思考空间」绑在一起：
 
-## Install and Run
+> 每学会一个新技能，就在系统提示词里追加一条动作定义。
 
-1. Make sure you have the requirements above.
+结果是：**技能越多，每次思考要重新阅读的动作定义越多**，Token 成本线性膨胀；而云端上下文有固定上限，成本不能无限增长。
 
-2. Download the [latest release](https://github.com/mindcraft-bots/mindcraft/releases/latest) and unzip it, or clone the repository.
+### 1.2 游戏行为是近乎无限的，命令表穷尽不了
 
-3. Rename `keys.example.json` to `keys.json` and fill in your API keys (you only need one). The desired model is set in `andy.json` or other profiles. For other models refer to the table below.
+「挖矿」「砍树」「剪羊毛」「开箱子」「盖房子」…… 行为空间是开放且组合爆炸的。用一张固定的命令表去穷尽，既做不到，也会让 AI 每次都在"全量菜单"里翻找，效率极低、还容易越权。
 
-4. In terminal/command prompt, run `npm install` from the installed directory
+### 1.3 因此，目标可以表述为三句话
 
-5. Start a minecraft world and open it to LAN on localhost port `55916`
+1. **组合**：让 AI 能根据环境，用基础动作自由组合出复杂行为；
+2. **学习**：让 AI 能从反复执行中，把复杂行为**内化**为新的基础动作（动作树持续生长）；
+3. **锁成本**：能力库可以无限增长，但**每次云端请求的 Token 有硬上限**。
 
-6. Run `node main.js` from the installed directory
+一句话总结：**把"组合与学习"从大模型手里拿回来，交给本地确定性系统；云端只做"解释与建议"。**
 
-If you encounter issues, check the [FAQ](https://github.com/mindcraft-bots/mindcraft/blob/main/FAQ.md) or find support on [discord](https://discord.gg/mp73p35dzC). We are currently not very responsive to github issues. To run tasks please refer to [Minecollab Instructions](minecollab.md#installation)
+---
 
+## 二、总体架构（三层）
 
-# Configuration
-## Model Customization
-
-You can configure project details in `settings.js`. [See file.](settings.js)
-
-You can configure the agent's name, model, and prompts in their profile like `andy.json`. The model can be specified with the `model` field, with values like `model: "gemini-2.5-pro"`. You will need the correct API key for the API provider you choose. See all supported APIs below.
-
-<details>
-<summary><strong>⭐ VIEW SUPPORTED APIs ⭐</strong></summary>
-
-| API Name | Config Variable| Docs |
-|------|------|------|
-| `openai` | `OPENAI_API_KEY` | [docs](https://platform.openai.com/docs/models) |
-| `google` | `GEMINI_API_KEY` | [docs](https://ai.google.dev/gemini-api/docs/models/gemini) |
-| `anthropic` | `ANTHROPIC_API_KEY` | [docs](https://docs.anthropic.com/claude/docs/models-overview) |
-| `claude-code` (your Claude plan, through a signed in [Claude Code](https://claude.com/claude-code) CLI) | n/a | `claude-code/sonnet`, `opus`, `haiku` |
-| `xai` | `XAI_API_KEY` | [docs](https://docs.x.ai/docs) |
-| `deepseek` | `DEEPSEEK_API_KEY` | [docs](https://api-docs.deepseek.com/) |
-| `ollama` (local) | n/a | [docs](https://ollama.com/library) |
-| `qwen` | `QWEN_API_KEY` | [Intl.](https://www.alibabacloud.com/help/en/model-studio/developer-reference/use-qwen-by-calling-api)/[cn](https://help.aliyun.com/zh/model-studio/getting-started/models) |
-| `mistral` | `MISTRAL_API_KEY` | [docs](https://docs.mistral.ai/getting-started/models/models_overview/) |
-| `replicate` | `REPLICATE_API_KEY` | [docs](https://replicate.com/collections/language-models) |
-| `groq` (not grok) | `GROQCLOUD_API_KEY` | [docs](https://console.groq.com/docs/models) |
-| `huggingface` | `HUGGINGFACE_API_KEY` | [docs](https://huggingface.co/models) |
-| `novita` | `NOVITA_API_KEY` | [docs](https://novita.ai/model-api/product/llm-api?utm_source=github_mindcraft&utm_medium=github_readme&utm_campaign=link) |
-| `openrouter` | `OPENROUTER_API_KEY` | [docs](https://openrouter.ai/models) |
-| `hyperbolic` | `HYPERBOLIC_API_KEY` | [docs](https://docs.hyperbolic.xyz/docs/getting-started) |
-| `vllm` | n/a | n/a |
-| `cerebras` | `CEREBRAS_API_KEY` | [docs](https://inference-docs.cerebras.ai/introduction) |
-| `mercury` | `MERCURY_API_KEY` | [docs](https://www.inceptionlabs.ai/) |
-
-</details>
-
-For more comprehensive model configuration and syntax, see [Model Specifications](#model-specifications).
-
-For local models we support [ollama](https://ollama.com/) and we provide our own finetuned models for you to use. 
-To install our models, install ollama and run the following terminal command:
-```bash
-ollama pull sweaterdog/andy-4:micro-q8_0 && ollama pull embeddinggemma
+```
+玩家自然语言
+   │
+   ▼
+① 语义路由（已实现）
+   意图分类（小模型） → 本地 Embedding 匹配 → 参数提取 → 单命令执行
+   命中则 0 云端 Token；未命中才往下走
+   │
+   ▼  未命中的「复合 / 陌生」请求
+② HAL 分层动作语言（设计 / 待开发完善）
+   动作语义化 → 自由组合 / 未知拆解 → 受控执行 → 动作内化 → 动作树
+   │
+   ▼
+③ Mineflayer 命令执行层
+   每个机器人只运行一个写任务，逐步派发、逐步校验
 ```
 
-## Online Servers
-To connect to online servers your bot will need an official Microsoft/Minecraft account. You can use your own personal one, but will need another account if you want to connect too and play with it. To connect, change these lines in `settings.js`:
-```javascript
-"host": "111.222.333.444",
-"port": 55920,
-"auth": "microsoft",
+- **① 是"快路径"**：清晰、熟悉的单命令请求，直接本地命中执行，不进完整对话大模型。
+- **② 是"慢路径"**：清晰请求组合成多步计划，或陌生请求拆解成已知原子动作，并负责把重复结构内化为新动作。
+- **③ 是"地基"**：所有游戏操作最终都经过本地执行器，保留权限检查、超时、中断与结果校验。
 
-// rest is same...
+三层各自独立、可单独回退：语义路由关了就回落对话循环；HAL 关了就走纯对话；学习开关独立于执行开关。
+
+---
+
+## 三、语义路由（已实现）
+
+**解决的问题**：系统提示词不再注入动作定义，把"清晰、熟悉的直连请求"本地化，省掉大量云端 Token。
+
+**原理**（四步，见 [`docs/语义路由技术文档.md`](docs/语义路由技术文档.md)）：
+
 ```
-> [!Important]
-> The bot's name in the profile.json must exactly match the Minecraft profile name! Otherwise the bot will spam talk to itself.
-
-To use different accounts, Mindcraft will connect with the account that the Minecraft launcher is currently using. You can switch accounts in the launcher, then run `node main.js`, then switch to your main account after the bot has connected.
-
-## MineCollab
-
-MineCollab, the benchmark of collaborative tasks from the [paper](https://mindcraft-minecollab.github.io/index.html), is no longer part of Mindcraft. Its tasks, evaluation scripts and the `--task_path` and `--task_id` options were removed after release v0.1.4, together with the bot-to-bot conversation commands they were built on.
-
-To run MineCollab, use [release v0.1.4](https://github.com/mindcraft-bots/mindcraft/tree/v0.1.4), which is the last one that contains it, and follow the [instructions in that release](https://github.com/mindcraft-bots/mindcraft/blob/v0.1.4/minecollab.md).
-
-## Docker Container
-
-If you intend to `allow_insecure_coding`, it is a good idea to run the app in a docker container to reduce risks of running unknown code. This is strongly recommended before connecting to remote servers, although still does not guarantee complete safety.
-
-```bash
-docker build -t mindcraft . && docker run --rm --add-host=host.docker.internal:host-gateway -p 8080:8080 -e SETTINGS_JSON='{"profiles":["./profiles/gemini.json"],"host":"host.docker.internal"}' --volume ./keys.json:/app/keys.json --name mindcraft mindcraft
-```
-or simply
-```bash
-docker-compose up --build
+① 意图分类   小模型识别 EXECUTE / QUESTION / CHAT / … 十类意图（语义相似 ≠ 执行意图）
+② 语义匹配   本地 Embedding（0 token）在技能库里找最相似命令，打分 + 领先度判定
+③ 参数提取   只带命中命令的参数定义给小模型，抽取数量/颜色/范围等
+④ 校验执行   buildCommand 类型校验 → 执行（走原命令层的超时/中断/恢复）
 ```
 
-When running in docker, if you want the bot to join your local minecraft server, you have to use a special host address `host.docker.internal` to call your localhost from inside your docker container. Put this into your [settings.js](settings.js):
+**核心原则**：**宁可回落对话循环，也不误操作**。相似度不够高、或与次高分打平，都不路由。
 
-```javascript
-"host": "host.docker.internal", // instead of "localhost", to join your local minecraft from inside the docker container
-```
+**意义**：这是"能力库与思考上下文解耦"的第一刀——技能被索引化、向量化，思考时不再全量重读。
 
-To connect to an unsupported minecraft version, you can try to use [viaproxy](services/viaproxy/README.md)
+---
 
-# Bot Profiles
+## 四、HAL 分层动作语言（核心设计，待开发完善）
 
-Bot profiles are json files (such as `andy.json`) that define:
+> 本节是 HAL 的**设计原理**。它要回答"为什么需要它、它解决什么、创新在哪"，当前处于算法与架构的持续打磨阶段。
 
-1. Bot backend LLMs to use for talking, coding, and embedding.
-2. Prompts used to influence the bot's behavior.
-3. Examples help the bot perform tasks.
+### 4.1 一句话定位
 
-## Model Specifications
+HAL 是**语义路由与 Mineflayer 执行层之间的一层"动作语言"**：给每个动作赋予明确的**语义契约**，让 AI 能**判断哪些动作可以组合、哪些组合值得学习**——这是从"死记硬背的技能表"走向"可组合、可验证、可复用的动作语言"的关键一跃。
 
-LLM models can be specified simply as `"model": "gpt-5.4"`, or more specifically with `"{api}/{model}"`, like `"openrouter/google/gemini-2.5-pro"`. See all supported APIs [here](#model-customization).
+### 4.2 七个核心模块
 
-The `model` field can be a string or an object. A model object must specify an `api`, and optionally a `model`, `url`, and additional `params`. You can also use different models/providers for chatting, coding, vision, embedding, and voice synthesis. See the example below.
+| 模块 | 一句话原理 | 解决什么问题 |
+|------|-----------|-------------|
+| **动作语义化**（Action Token） | 把每个游戏操作映射为统一语义符号，且该符号同时连接**语言、游戏状态、命令**三样东西 | 动作从"名字"升级为"可推理的符号" |
+| **动作自由组合**（GOAP 目标导向规划） | 按「前置条件 + 预期效果」反向搜索，动态组合动作 | 根据环境组合出复杂行为 |
+| **未知动作拆解**（LLM 目标/子目标生成） | 本地解不了时，让模型把陌生请求拆成已知原子动作序列 | 理解从未学过的行为 |
+| **参数绑定**（Semantic Frame） | 统一处理数量、物品、目标、位置等语义槽位 | 把自然语言参数绑定到正确对象 |
+| **通用动作内化**（Semantic Action Chunking） | 从重复执行的轨迹里，抽取可复用结构并泛化为新动作 | 从重复行为中自动发现可复用结构 |
+| **新动作学习**（动态技能库 / 动作树） | 自动生成、验证、保存新技能，层级引用形成动作树 | 行为逐渐内化为新基础动作 |
+| **上下文控制**（固定预算 + 按需检索） | 只按需给最相关的短能力卡，硬上限锁成本 | 工具数量增长不导致 Token 膨胀 |
 
-```json
-"model": {
-  "api": "openai",
-  "model": "gpt-5.4",
-  "url": "https://api.openai.com/v1/",
-  "params": {
-    "max_tokens": 1000,
-    "temperature": 1
-  }
-},
-"code_model": {
-  "api": "openai",
-  "model": "gpt-5.4-mini",
-  "url": "https://api.openai.com/v1/"
-},
-"vision_model": {
-  "api": "openai",
-  "model": "gpt-5.4",
-  "url": "https://api.openai.com/v1/"
-},
-"embedding": {
-  "api": "openai",
-  "url": "https://api.openai.com/v1/",
-  "model": "text-embedding-3-small"
-},
-"speak_model": "openai/tts-1/echo"
-```
+### 4.3 核心原理一：动作 Token = 三栖符号（语义契约）
 
-`model` is used for chat, `code_model` is used for newAction coding, `vision_model` is used for image interpretation, `embedding` is used to embed text for example selection, and `speak_model` is used for voice synthesis. `model` will be used by default for all other models if not specified. Not all APIs support embeddings, vision, or voice synthesis.
+这是 HAL 的地基。**一个原子动作不只是"名字"，而是一份带版本的语义契约**：
 
-All apis have default models and urls, so those fields are optional. The `params` field is optional and can be used to specify additional parameters for the model. It accepts any key-value pairs supported by the api. Is not supported for embedding models.
-
-## Embedding Models
-
-Embedding models are used to embed and efficiently select relevant examples for conversation and coding.
-
-Supported Embedding APIs: `openai`, `google`, `replicate`, `huggingface`, `novita`
-
-If you try to use an unsupported model, then it will default to a simple word-overlap method. Expect reduced performance. We recommend using supported embedding APIs.
-
-## Voice Synthesis Models
-
-Voice synthesis models are used to narrate bot responses and specified with `speak_model`. This field is parsed differently than other models and only supports strings formatted as `"{api}/{model}/{voice}"`, like `"openai/tts-1/echo"`. We only support `openai` and `google` for voice synthesis.
-
-## Specifying Profiles via Command Line
-
-By default, the program will use the profiles specified in `settings.js`. You can specify one or more agent profiles using the `--profiles` argument: `node main.js --profiles ./profiles/andy.json ./profiles/jill.json`
-
-
-# Contributing
-
-We welcome contributions to the project! We are generally less responsive to github issues, and more responsive to pull requests. Join the [discord](https://discord.gg/mp73p35dzC) for more active support and direction.
-
-While AI generated code is allowed, please vet it carefully. Submitting tons of sloppy code and documentation actively harms development.
-
-## Patches
-
-Some of the node modules that we depend on have bugs in them. To add a patch, change your local node module file and run `npx patch-package [package-name]`
-
-## Testing
-
-None of the testing needs a model or an API key. There are two test suites, which say whether something is broken, and the challenges, which measure how well the bots get around, collect and fight.
-
-- `npm test` runs the unit tests in `tests/unit`. They cover logic that does not need a Minecraft world, like command parsing and how generated code is prepared for execution.
-- `npm run test:agent` runs the in-world tests in `tests/agent`, in two parts. The skill tests have a bot named `skill_tester` call skills like `placeBlock` and `collectBlock` directly, then check the blocks and its inventory. The agent tests start a real agent process through `main.js`, with the scripted `mock` model in place of a language model, and talk to it through the MindServer. That covers what the others can't: commands, the conversation loop, and writing and running code.
-- `npm run test:all` runs both suites.
-- The challenges in `tests/challenges` score the agent code with no model: courses built for one difficulty each (pathfinding, combat, and more), and a world suite that puts 40 bots in a real survival world and counts what they collect and how often they die. They need a dedicated server with RCON, not a LAN world. `npm run challenge` runs the pathfinder courses once a server is set up. See [tests/challenges/README.md](tests/challenges/README.md).
-
-The in-world tests need a world open to LAN with cheats enabled, on the host and port in `settings.js`. They work on a platform that the test bot builds high in the air and removes afterwards, so the terrain is left alone. By default the platform is at y=200 above where the test bot joins, and the bot says in chat where that is. Use `--at x,z` or `--y` to move it, `--filter text` to run some of the tests, and `--only skills` or `--only agent` to run one part.
-
-To add a test, add an entry to `tests/agent/skills.tests.js` or `tests/agent/agent.tests.js`. Each test gets an empty site and helpers that use coordinates relative to its corner. An agent test can also give rules for what the mock model answers, see `src/models/mock.js`.
-
-To message a running agent from the terminal, use `node tests/talk.js <agent> "<message>"`. A message that contains a command, like `!stats`, runs that command directly without the model, which is handy for trying out commands.
-
-Bots use commands by ending a response with a code block labeled `command` that holds JSON, like `{"name": "collectBlocks", "params": {"type": "oak_log", "num": 10}}`. Only these blocks run, so a bot can mention a command in its message without using it. Players type commands the short way, `!collectBlocks("oak_log", 10)`, with the arguments in the order the params are listed in `src/agent/commands`.
-
-## Development Team
-Thanks to all who contributed to the project, especially the official development team: [@MaxRobinsonTheGreat](https://github.com/MaxRobinsonTheGreat), [@kolbytn](https://github.com/kolbytn), [@icwhite](https://github.com/icwhite), [@Sweaterdog](https://github.com/Sweaterdog), [@Ninot1Quyi](https://github.com/Ninot1Quyi), [@riqvip](https://github.com/riqvip), [@uukelele](https://github.com/uukelele), [@mrelmida](https://github.com/mrelmida)
-
-
-## Citation:
-This work is published in the paper [Collaborating Action by Action: A Multi-agent LLM Framework for Embodied Reasoning](https://arxiv.org/abs/2504.17950). Please use this citation if you use this project in your research:
-```
-@article{mindcraft2025,
-  title = {Collaborating Action by Action: A Multi-agent LLM Framework for Embodied Reasoning},
-  author = {White*, Isadora and Nottingham*, Kolby and Maniar, Ayush and Robinson, Max and Lillemark, Hansen and Maheshwari, Mehul and Qin, Lianhui and Ammanabrolu, Prithviraj},
-  journal = {arXiv preprint arXiv:2504.17950},
-  year = {2025},
-  url = {https://arxiv.org/abs/2504.17950},
+```js
+{
+  key: "block.harvest@1",              // 稳定的、带版本的语义键
+  phrases: ["采集方块", "挖石头", "砍木头"],  // ① 连接「语言」
+  requires: ["可达", "可挖掘", "有合适工具"],  // ② 连接「状态」（前置条件）
+  provides: [{ have: "掉落物" }],              // ② 连接「状态」（预期效果）
+  bind: { name: "collectBlocks", ... },       // ③ 连接「命令」
+  verify: "inventoryDelta"                     // 成功验证方式
 }
 ```
 
-## Contributors
+**为什么这是关键创新**：只有当每个动作都拥有**明确的前置条件、预期效果和成功验证方式**，AI 才真正能判断——
+- 哪些动作**可以组合**（前置条件能被上一个动作的效果满足）；
+- 哪些组合**值得学习**（效果可验证、可复现、可泛化）。
 
-Thanks to everyone who has submitted issues on and off Github, made suggestions, and generally helped make this a better project.
+没有这层契约，"组合"和"学习"都无从谈起——这正是以往"把命令表直接丢给模型"所缺失的。
 
-![Contributors](https://contrib.rocks/image?repo=mindcraft-bots/mindcraft)
+### 4.4 核心原理二：内化的对象是"可复用程序结构"，不是模型权重
+
+当一次多步任务成功执行后，系统不微调模型，而是：
+
+1. **记录**：目标、限制、执行前后事实、实际命令、验证结果（剔除隐私与无关步骤）；
+2. **因果抽取**：从验证终态逆向追溯，只保留"产生目标效果的最短可解释片段"——聊天这类无因果步骤不进技能；
+3. **泛化**：对齐多次轨迹，把变化的常量（数量 7、4）转成类型变量（`缺口 = 目标量 - 现有量`），**工具适用性、禁止条件、权限不可被泛化掉**；
+4. **验证**：静态检查 + 不同初始状态回放 + 反例（缺燃料、目标消失、禁止取箱）；
+5. **启用 / 撤回**：达门槛才启用，越权立即隔离，连续失败降级待查。
+
+**意义**：学习结果是**本地技能表里的一条可复用程序**，不改变模型、不扩写云端命令表、不新增词元。换说法只加语言映射，改变方法才产生新技能版本。
+
+### 4.5 核心原理三：效果闭包的子序列挖掘
+
+从动作序列里"发现重复结构"时，有一个关键判据——**效果闭包**：
+
+> 一个连续片段，只有当它的**每个内部前置都被前序动作满足，且产生了终结效果**时，才值得内化为新动作。
+
+例如，`FIND → MOVE` 自洽（"寻找"的效果"已定位"满足"移动"的前置），`EQUIP → BREAK → PICKUP` 自洽（"装备"→"挖掘"→"拾取"串成"获得资源"）；但 `EQUIP → BREAK`（只产生"掉落"、无终结效果）或 `BREAK → PICKUP`（缺"工具"前置）这种**半截序列不会被学进去**。这避免了把残缺结构误当成可复用技能。
+
+### 4.6 动态动作树：行为逐渐内化为新基础动作
+
+```
+T100：建立简易居所
+├── T80：收集建筑材料
+│   └── T38：采集方块
+│       ├── T36：寻找并靠近  ( = FIND + MOVE )
+│       │   ├── T01：寻找
+│       │   └── T02：移动
+│       └── T37：执行采集  ( = EQUIP + BREAK + PICKUP )
+│           ├── T04：装备
+│           ├── T05：挖掘
+│           └── T09：拾取
+```
+
+三个阶段说明这棵树如何"长出来"：
+
+1. **第一阶段（只会原子动作）**：挖矿 / 砍树 = `FIND MOVE EQUIP BREAK PICKUP`；剪羊毛 = `FIND MOVE EQUIP USE PICKUP`；开箱 = `FIND MOVE OPEN TAKE`。
+2. **第二阶段（发现重复结构）**：`FIND → MOVE` 反复出现 → 内化为 `T36 = FIND + MOVE`（语义：寻找并靠近）。所有行为被压缩为 `T36 ...`。
+3. **第三阶段（继续内化）**：`EQUIP → BREAK → PICKUP` 在采集资源时反复出现 → `T37`；进而 `T36 + T37` → `T38`（采集方块）。如此递归，形成层级动作树。
+
+**这是"用有限表达无限"的实现路径**：底层原子动作固定，上层动作块在真实使用中不断长出来，**内化的动作又成为下次组合与再内化的新基础**。
+
+### 4.7 核心原理四：固定预算锁住云端成本
+
+能力库可以无限增长，但**每次云端请求的输入/输出有硬上限**（协议、限制、事实、能力卡、失败摘要各自限量）。三条路径分级降成本：
+
+- **路径 A**：意图明确且本地可解 → 规划阶段**零云端 Token**；
+- **路径 B**：陌生表达 → 只让模型解释目标（不给工具），本地逐个检索验证；
+- **路径 C**：方法未知 → 只给最相关的短能力卡（≤ 4 张），让模型补一个子目标或选一张卡。
+
+---
+
+## 五、创新点小结
+
+1. **动作 Token 三栖契约**——语言 / 状态 / 命令三者合一，并显式携带前置条件、预期效果、验证方式，使"组合"与"学习"成为可判定问题；
+2. **内化"程序结构"而非"模型权重"**——技能进本地库、版本化、可撤回，云端词表零变化；
+3. **效果闭包 + 因果抽取的 chunking**——只内化效果自洽的片段，且沿数据/效果依赖取片段、不按相邻频率盲目压缩；
+4. **动态生长的层级动作树**——行为在反复使用中逐渐内化为新基础动作，层级无限叠加；
+5. **固定 Token 预算**——能力增长与云端成本彻底解耦。
+
+---
+
+## 六、当前状态与接入顺序
+
+| 阶段 | 内容 | 状态 |
+|------|------|------|
+| 语义路由 | 意图分类 + 本地 Embedding + 参数提取 + 执行 | ✅ 已实现（见 `docs/语义路由技术文档.md`） |
+| 动作语义契约 | 每个动作的 Token / 前置 / 效果 / 验证 | 🚧 设计中，算法与架构打磨中 |
+| 本地规划器 | GOAP 按效果反向搜索、成本选路线 | 🚧 设计中 |
+| 动作内化 | 轨迹 → 因果抽取 → 泛化 → 动作块 → 动作树 | 🚧 设计中 |
+| 云端预算 | 固定 Token 预算 + 能力卡按需检索 | 🚧 设计中 |
+
+> HAL 的整体算法与架构仍在重新考虑与演进中，上表仅标记方向，不代表已收敛的实现。
+
+---
+
+## 七、运行
+
+```bash
+npm install
+npm start
+```
+
+- 配置文件：`settings.js`（开关、阈值、端口）、`andy.json`（模型与 Embedding）。
+- 语义路由相关开关见 `settings.js` 的 `semantic_routing_*`；HAL 相关开关见 `hal_*`。
+- Embedding 默认走本地 Ollama（`dengcao/Dmeta-embedding-zh:F16`），不可用时语义路由降级为词重叠匹配。
+
+---
+
