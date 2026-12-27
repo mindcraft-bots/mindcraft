@@ -1013,9 +1013,11 @@ function equipContinuationAccessMaterial(fixture) {
     fixture.bot.registry.blocksByName.cobblestone = cobblestone;
     fixture.bot.registry.blocksByStateId[20] = cobblestone;
     const item = { id: 40, name: 'cobblestone' };
+    const stoneItem = { id: fixture.bot.registry.blocksByName.stone.stateId, name: 'stone' };
     fixture.bot.registry.items = [];
+    fixture.bot.registry.items[stoneItem.id] = stoneItem;
     fixture.bot.registry.items[40] = item;
-    fixture.bot.registry.itemsByName = { cobblestone: item };
+    fixture.bot.registry.itemsByName = { cobblestone: item, stone: stoneItem };
     fixture.block = (name) => {
         const definition = fixture.bot.registry.blocksByName[name];
         return { ...definition, diggable: true, boundingBox: name === 'air' ? 'empty' : 'block',

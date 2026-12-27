@@ -16,6 +16,7 @@ import { resolveSchematicsDirectory } from '../library/schematic/config.js';
 import { validateMcEditStructure, validateSpongeStructure } from '../library/schematic/formats.js';
 import { createActiveRegistryAdapter, previewSchematicMaterials, previewSchematicShoppingList,
     requireExactJavaRelease, resolveCanonicalBlockStates } from '../library/schematic/registry.js';
+import { resolveSchematicPlacementItemName } from '../library/schematic/placement-item.js';
 import { transformSchematic } from '../library/schematic/transforms.js';
 import { cancelSchematicExecution, executeSchematic } from '../library/schematic/executor.js';
 import { resolveSchematicPlacementOptions } from '../library/schematic/placement-options.js';
@@ -501,11 +502,11 @@ function schematicAccessMaterial(bot) {
     const eligible = Object.values(bot.registry?.blocksByName ?? {}).filter((block) => block &&
         block.boundingBox === 'block' && block.gravity !== true && block.falling !== true &&
         block.blockEntity == null && block.blockEntityType == null && block.interactive !== true &&
-        !/(?:water|lava)/i.test(block.name) && (available.has(block.name) ||
-            (creativeInventory && bot.registry?.itemsByName?.[block.name])));
+        !/(?:water|lava)/i.test(block.name) && (available.has(resolveSchematicPlacementItemName(block.name, bot.registry)) ||
+            (creativeInventory && resolveSchematicPlacementItemName(block.name, bot.registry))));
     eligible.sort((left, right) => (left.name === 'cobblestone' ? -1 : right.name === 'cobblestone' ? 1 :
         left.name === 'stone' ? -1 : right.name === 'stone' ? 1 : left.name.localeCompare(right.name)));
-    const carried = eligible.find((block) => available.has(block.name));
+    const carried = eligible.find((block) => available.has(resolveSchematicPlacementItemName(block.name, bot.registry)));
     if (carried) return carried.name;
     if (creativeInventory) {
         const creativeBlock = ['dirt', 'cobblestone'].find((name) => eligible.some((block) => block.name === name));
@@ -1097,16 +1098,18 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         return;
     }
     const creativeMode = bot.game?.gameMode === 'creative' || bot.player?.gamemode === 1;
-    let item = bot.inventory?.findInventoryItem?.(cell.name);
+    const itemName = resolveSchematicPlacementItemName(cell.name, bot.registry);
+    if (!itemName) throw new Error(`required placement item unavailable in active registry: ${cell.name}`);
+    let item = bot.inventory?.findInventoryItem?.(itemName);
     if (!item && typeof ensureCreativeScaffoldItem === 'function') {
-        item = await ensureCreativeScaffoldItem(cell.name);
+        item = await ensureCreativeScaffoldItem(itemName);
     }
     if (!item && creativeMode && typeof bot.creative?.setInventorySlot === 'function') {
-        await bot.creative.setInventorySlot(36, makeItem(cell.name, 1));
-        item = bot.inventory?.findInventoryItem?.(cell.name) ?? bot.inventory?.slots?.[36] ??
-            Object.assign(makeItem(cell.name, 1), { slot: 36 });
+        await bot.creative.setInventorySlot(36, makeItem(itemName, 1));
+        item = bot.inventory?.findInventoryItem?.(itemName) ?? bot.inventory?.slots?.[36] ??
+            Object.assign(makeItem(itemName, 1), { slot: 36 });
     }
-    if (!item) throw new Error(`required inventory item unavailable: ${cell.name}`);
+    if (!item) throw new Error(`required inventory item unavailable: ${itemName}`);
     if (typeof bot.equip !== 'function' || typeof bot.placeBlock !== 'function') {
         throw new Error('connected bot does not expose safe single-cell placement APIs');
     }
@@ -1363,8 +1366,9 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         const bot = agent.bot;
         if (bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function') {
             const material = schematicAccessMaterial(bot);
-            if (material && !bot.inventory?.findInventoryItem?.(material)) {
-                await ensureCreativeHotbarItem(bot, material, temporaryCreativeSlot);
+            const itemName = material && resolveSchematicPlacementItemName(material, bot.registry);
+            if (itemName && !bot.inventory?.findInventoryItem?.(itemName)) {
+                await ensureCreativeHotbarItem(bot, itemName, temporaryCreativeSlot);
             }
         }
         const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });

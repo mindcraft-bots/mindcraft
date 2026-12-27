@@ -7,6 +7,7 @@ import { evaluateSchematicSite } from './site-evaluators.js';
 import { MAX_SCHEMATIC_ELEVATION, resolveSchematicPlacementOptions } from './placement-options.js';
 import { assertSchematicOperationRecoverySupported, validateSchematicOperationRecord,
     SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from './operation-memory.js';
+import { resolveSchematicPlacementItemName } from './placement-item.js';
 
 const activeOperations = new WeakMap();
 const REVIEWED_ACCESS_ENVELOPE_MARGIN = 16;
@@ -368,10 +369,16 @@ function freshInventoryCounts(bot) {
     return counts;
 }
 
-function schematicMaterialCounts(plan) {
+function schematicMaterialCounts(plan, registry) {
     const counts = new Map();
     for (const cell of plan.cells) {
-        if (!schematicAirNames.has(cell.name)) counts.set(cell.name, (counts.get(cell.name) ?? 0) + 1);
+        if (schematicAirNames.has(cell.name)) continue;
+        const itemName = resolveSchematicPlacementItemName(cell.name, registry);
+        if (!itemName) {
+            throw executionError('SCHEMATIC_INVENTORY_CHANGED',
+                `Schematic block ${cell.name} has no verified placement item in the active server registry`);
+        }
+        counts.set(itemName, (counts.get(itemName) ?? 0) + 1);
     }
     return counts;
 }
@@ -393,7 +400,7 @@ function validatePillarInventory(bot, candidate) {
     const pillar = candidate.site.pillar;
     if (!pillar) return;
     const inventory = freshInventoryCounts(bot);
-    const schematicNeeds = schematicMaterialCounts(candidate.site.plan);
+    const schematicNeeds = schematicMaterialCounts(candidate.site.plan, bot.registry);
     if (!inventory) throw executionError('SCHEMATIC_INVENTORY_CHANGED', 'Current inventory could not be verified for the elevated survival pillar');
     if (bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function') {
         for (const [itemName, count] of schematicNeeds) {
@@ -405,13 +412,14 @@ function validatePillarInventory(bot, candidate) {
     }
     for (const { itemName, count } of pillar.allocations) {
         const definition = bot.registry?.blocksByName?.[itemName];
-        const available = inventory.get(itemName) ?? 0;
-        const required = count + (schematicNeeds.get(itemName) ?? 0);
+        const placementItemName = resolveSchematicPlacementItemName(itemName, bot.registry);
+        const available = placementItemName ? inventory.get(placementItemName) ?? 0 : 0;
+        const required = count + (placementItemName ? schematicNeeds.get(placementItemName) ?? 0 : 0);
         if (!definition || definition.name !== itemName || definition.boundingBox !== 'block' ||
             definition.gravity === true || definition.falling === true || definition.blockEntity != null ||
-            definition.blockEntityType != null || definition.interactive === true || available < required) {
+            definition.blockEntityType != null || definition.interactive === true || !placementItemName || available < required) {
             throw executionError('SCHEMATIC_INVENTORY_CHANGED',
-                `Pillar inventory changed: ${itemName} requires ${required} eligible blocks including schematic reservations; ${available} are available`);
+                `Pillar inventory changed: ${itemName} requires ${required} eligible placement items including schematic reservations; ${available} are available`);
         }
     }
 }
@@ -728,10 +736,11 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         }
         const materialName = persistedStateName(expectedState);
         const material = bot.registry?.blocksByName?.[materialName];
+        const materialItemName = resolveSchematicPlacementItemName(materialName, bot.registry);
         const inventory = freshInventoryCounts(bot);
         if (!material || material.name !== materialName || material.boundingBox !== 'block' || material.gravity === true ||
             material.falling === true || material.blockEntity != null || material.blockEntityType != null ||
-            material.interactive === true || /(?:water|lava)/i.test(materialName) || !inventory) {
+            material.interactive === true || /(?:water|lava)/i.test(materialName) || !materialItemName || !inventory) {
             throw executionError('SCHEMATIC_INVENTORY_CHANGED', `Access material ${materialName} is not verified as an eligible disposable inventory block`);
         }
         const finalNeeds = new Map();
@@ -739,28 +748,38 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             if (schematicAirNames.has(cell.name)) continue;
             const current = executionSnapshots?.[cell.index];
             if (!current || !schematicCellSatisfied(current, cell)) {
-                finalNeeds.set(cell.name, (finalNeeds.get(cell.name) ?? 0) + 1);
+                const itemName = resolveSchematicPlacementItemName(cell.name, bot.registry);
+                if (!itemName) {
+                    throw executionError('SCHEMATIC_INVENTORY_CHANGED',
+                        `Schematic block ${cell.name} has no verified placement item in the active server registry`);
+                }
+                finalNeeds.set(itemName, (finalNeeds.get(itemName) ?? 0) + 1);
             }
         }
         if (bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function') {
-            for (const [name, count] of finalNeeds) {
-                if (count > 0 && !inventory.has(name)) {
+            for (const [itemName, count] of finalNeeds) {
+                if (count > 0 && !inventory.has(itemName)) {
                     throw executionError('SCHEMATIC_INVENTORY_CHANGED',
-                        `Schematic material ${name} is not present in the active server item registry`);
+                        `Schematic material ${itemName} is not present in the active server item registry`);
                 }
             }
         }
         const pendingTemporaryNeeds = new Map();
         for (const entry of temporaryBlocks) {
             if (entry.status === 'planned' || entry.status === 'placement_pending') {
-                const name = persistedStateName(entry.expectedState);
-                pendingTemporaryNeeds.set(name, (pendingTemporaryNeeds.get(name) ?? 0) + 1);
+                const blockName = persistedStateName(entry.expectedState);
+                const itemName = resolveSchematicPlacementItemName(blockName, bot.registry);
+                if (!itemName) {
+                    throw executionError('SCHEMATIC_INVENTORY_CHANGED',
+                        `Temporary block ${blockName} has no verified placement item in the active server registry`);
+                }
+                pendingTemporaryNeeds.set(itemName, (pendingTemporaryNeeds.get(itemName) ?? 0) + 1);
             }
         }
-        const required = (finalNeeds.get(materialName) ?? 0) + (pendingTemporaryNeeds.get(materialName) ?? 0) + 1;
-        if ((inventory.get(materialName) ?? 0) < required) {
+        const required = (finalNeeds.get(materialItemName) ?? 0) + (pendingTemporaryNeeds.get(materialItemName) ?? 0) + 1;
+        if ((inventory.get(materialItemName) ?? 0) < required) {
             throw executionError('SCHEMATIC_INVENTORY_CHANGED',
-                `Combined pillar, scaffold, anchor, and schematic reservations require ${required} ${materialName}; ${inventory.get(materialName) ?? 0} are available`);
+                `Combined pillar, scaffold, anchor, and schematic reservations require ${required} ${materialItemName}; ${inventory.get(materialItemName) ?? 0} are available`);
         }
         const entry = { position: { x: position.x, y: position.y, z: position.z },
             priorState: expectedPrior, expectedState: expectedState.startsWith('minecraft:') ? expectedState : `minecraft:${expectedState}`,

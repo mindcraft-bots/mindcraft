@@ -11,9 +11,33 @@ import pathfinderPlugin from 'mineflayer-pathfinder';
 import { buildCommand, executeCommand } from '../../src/agent/commands/index.js';
 import { createSchematicReachAccessAdapter } from '../../src/agent/commands/actions.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
+import { resolveSchematicPlacementItemName } from '../../src/agent/library/schematic/placement-item.js';
 import { cancelSchematicExecution, executeSchematic } from '../../src/agent/library/schematic/executor.js';
 import { evaluateSchematicSite } from '../../src/agent/library/schematic/site-evaluators.js';
 import { useVersion } from '../../src/utils/mcdata.js';
+
+test('schematic block placement items resolve through active registry-backed mappings', () => {
+    const mappings = [
+        ['cocoa', 'cocoa_beans'],
+        ['wall_torch', 'torch'],
+        ['oak_wall_sign', 'oak_sign'],
+        ['redstone_wire', 'redstone'],
+        ['potted_poppy', 'flower_pot'],
+    ];
+    const registry = { itemsByName: Object.fromEntries(mappings.map(([, itemName]) => [itemName, {}])) };
+    for (const [blockName, itemName] of mappings) {
+        assert.equal(resolveSchematicPlacementItemName(blockName, registry), itemName);
+    }
+    assert.equal(resolveSchematicPlacementItemName('stone', undefined), 'stone',
+        'minimal legacy harnesses without an item registry retain raw-name resolution');
+    assert.equal(resolveSchematicPlacementItemName('stone', { itemsByName: {} }), 'stone',
+        'an empty item registry retains raw-name resolution');
+    assert.equal(resolveSchematicPlacementItemName('unknown_wall_torch', registry), null,
+        'a syntactic mapping without a registry item fails closed');
+    assert.equal(resolveSchematicPlacementItemName('oak_wall_sign', { itemsByName: {
+        oak_wall_sign: {}, oak_sign: {},
+    } }), 'oak_wall_sign', 'a registered raw block item takes precedence over normalization');
+});
 
 
 
@@ -167,7 +191,10 @@ function elevatedExecutionFixture({ inventory = 2, flying = false } = {}) {
     Object.assign(fixture.bot.registry.blocksByName, { cobblestone });
     fixture.bot.registry.blocksByStateId[20] = cobblestone;
     fixture.bot.registry.items = items;
-    fixture.bot.registry.itemsByName = { cobblestone: items[40] };
+    items[fixture.bot.registry.blocksByName.stone.stateId] = {
+        id: fixture.bot.registry.blocksByName.stone.stateId, name: 'stone',
+    };
+    fixture.bot.registry.itemsByName = { cobblestone: items[40], stone: items[fixture.bot.registry.blocksByName.stone.stateId] };
     fixture.bot.registry.dimensionsByName = { overworld: { name: 'overworld', minY: -64, height: 384 } };
     fixture.bot.game.minY = -64;
     fixture.bot.game.height = 384;

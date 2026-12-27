@@ -616,8 +616,10 @@ test('named build command hands resolved placement metadata to the executor exac
     const world = new Map([['0,63,0', runtimeBlock(definitions.stone)]]);
     const bot = new EventEmitter();
     let placements = 0;
+    const stoneItem = { id: definitions.stone.stateId, name: 'stone' };
     Object.assign(bot, { version: '1.21.6', registry: { version: { dataVersion: 1234 }, blocksByName: definitions,
-        blocksByStateId: Object.fromEntries(Object.values(definitions).map((block) => [block.stateId, block])) },
+        blocksByStateId: Object.fromEntries(Object.values(definitions).map((block) => [block.stateId, block])),
+        items: { [stoneItem.id]: stoneItem }, itemsByName: { stone: stoneItem } },
     world: {}, game: { dimension: 'overworld', gameMode: 'survival' }, _client: Object.assign(new EventEmitter(), { host: 'test.local', port: 25565 }),
     entity: { position: { x: 0.5, y: 64, z: 0.5 } },
     interrupt_code: false, health: 20, inventory: { findInventoryItem: (name) => ({ name }) },
