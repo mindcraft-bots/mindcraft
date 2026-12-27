@@ -108,6 +108,7 @@ function temporaryPriorIsAir(state) {
 function reviewedSpatialPolicyFor(plan, pillar = null, journaledTemporaryBlocks = [], bot = null, capabilityOptions = {}) {
     if (!plan?.origin || !plan?.size || !Array.isArray(plan.cells)) return undefined;
     const { origin, size, cells } = plan;
+    const baseOrigin = plan.baseOrigin ?? origin;
     const start = bot?.entity?.position;
     const startY = Number.isFinite(start?.y) ? start.y : null;
     const lowerY = Number.isSafeInteger(plan.baseOrigin?.y) ? plan.baseOrigin.y : origin.y;
@@ -166,7 +167,9 @@ function reviewedSpatialPolicyFor(plan, pillar = null, journaledTemporaryBlocks 
     const confirmedTemporaryBlocks = Object.freeze(journaledTemporaryBlocks.filter((entry) => entry.status === 'confirmed_placed')
         .map((entry) => Object.freeze({ position: Object.freeze({ ...entry.position }), expectedState: entry.expectedState })));
     return Object.freeze({ origin, bounds: Object.freeze({ min: Object.freeze(min), maxExclusive: Object.freeze(maxExclusive) }),
-        footprint: cells, journaledTemporaryBlocks: confirmedTemporaryBlocks });
+        footprint: cells, journaledTemporaryBlocks: confirmedTemporaryBlocks,
+        reservedAccessCells: Object.freeze([{ x: baseOrigin.x, y: baseOrigin.y - 1, z: baseOrigin.z },
+            ...(pillar?.anchor ? [pillar.anchor] : [])].map((position) => Object.freeze({ ...position }))) });
 }
 
 function freezeTemporaryRecord(record, entries, phase = 'cleanup') {

@@ -543,7 +543,15 @@ async function clearCreativeHotbarItem(bot, temporarySlot) {
 }
 
 function safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy) {
-    if (!reviewedAccessNodeAllowed(position, reviewedSpatialPolicy)) return false;
+    const bounds = reviewedSpatialPolicy?.bounds;
+    if (!bounds?.min || !bounds?.maxExclusive || !Array.isArray(reviewedSpatialPolicy.footprint)) return false;
+    const withinBounds = position.x >= bounds.min.x && position.x < bounds.maxExclusive.x &&
+        position.y >= bounds.min.y && position.y < bounds.maxExclusive.y &&
+        position.z >= bounds.min.z && position.z < bounds.maxExclusive.z;
+    const occupiedCells = new Set(reviewedSpatialPolicy.footprint.filter((cell) => cell && !schematicAir.has(cell.name))
+        .map((cell) => accessPositionKey(cell.position)));
+    const reservedAccessCells = new Set((reviewedSpatialPolicy.reservedAccessCells ?? []).map(accessPositionKey));
+    if (!withinBounds || occupiedCells.has(accessPositionKey(position)) || reservedAccessCells.has(accessPositionKey(position))) return false;
     const feet = bot.entity?.position;
     if (feet && Math.floor(feet.x) === position.x && Math.floor(feet.z) === position.z &&
         (Math.floor(feet.y) === position.y || Math.floor(feet.y + 1) === position.y)) return false;
@@ -1122,6 +1130,10 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         })).find(({ block }) => block?.boundingBox === 'block' && !schematicAir.has(block.name));
         if (!support) {
             throw new Error(`no solid ground-connected placement anchor became available at ${position.x},${position.y},${position.z}; provide a ground-connected anchor or explicitly select authorized cheat behavior`);
+        }
+        if (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
+            await ensureAccess?.({ bot, cell, position, validateLifecycle, purpose: 'schematic-placement', reviewedSpatialPolicy });
+            validateLifecycle();
         }
     }
     const reference = support;

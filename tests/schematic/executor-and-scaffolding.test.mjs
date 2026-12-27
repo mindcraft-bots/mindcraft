@@ -937,7 +937,7 @@ test('creative elevated builds anchor from the ground and clean the temporary sh
     assert.match(result, /completed/);
     assert.equal(f.bot.modes?.isOn?.('cheat') ?? false, false, 'the build does not require cheat permissions');
     const record = (await f.memory.read()).record;
-    assert.ok(record.temporaryBlocks.length >= 13 && record.temporaryBlocks.length <= 128,
+    assert.ok(record.temporaryBlocks.length >= 12 && record.temporaryBlocks.length <= 128,
         'the operation journals the full ground-to-build access chain within the shared budget');
     const first = record.temporaryBlocks[0].position;
     assert.equal(Math.abs(first.x) + Math.abs(first.y - 146) + Math.abs(first.z), 1,
@@ -952,6 +952,33 @@ test('creative elevated builds anchor from the ground and clean the temporary sh
     assert.equal(f.world.get('0,159,0'), 'stone', 'the elevated schematic cell is placed');
     assert.equal(f.world.get('0,146,0'), 'stone', 'the ground surface that seeds the anchor remains intact');
     assert.equal(f.world.get('0,145,0'), 'stone', 'the ground support remains intact');
+});
+
+test('creative elevated anchor chain reaches the cell directly below an occupied schematic block', async (t) => {
+    const terrain = new Map([['0,145,0', 'stone'], ['0,144,0', 'stone']]);
+    const f = await productionBuildFixture(t, terrain, {
+        dimensionHeight: 320,
+        botPosition: { x: 2.5, y: 147, z: 0.5 },
+        inventoryItems: [{ name: 'stone', count: 128, type: 1 }],
+        allowTemporaryRemoval: true,
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
+    });
+    f.bot.game.gameMode = 'creative';
+    f.bot.inventory.items = () => [{ type: f.bot.registry.itemsByName.stone.id, count: 128 }];
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 146, z: 0, elevation: 12,
+    }));
+
+    assert.match(result, /completed/);
+    const record = (await f.memory.read()).record;
+    assert.equal(record.temporaryBlocks.length, 12, 'the chain fills y=146 through y=157 below the schematic block');
+    assert.deepEqual(record.temporaryBlocks.map(({ position }) => position).sort((left, right) => left.y - right.y),
+        Array.from({ length: 12 }, (_, index) => ({ x: 0, y: 146 + index, z: 0 })));
+    assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'), 'every temporary anchor is cleaned');
+    assert.equal(f.world.get('0,158,0'), 'stone', 'the elevated schematic block is placed at y=158');
+    assert.equal(f.world.get('0,145,0'), 'stone', 'the ground that supports the anchor chain remains intact');
+    assert.equal(f.world.get('0,144,0'), 'stone', 'the anchor ground support remains intact');
 });
 
 test('creative elevated builds synthesize and clear a temporary scaffold item with empty inventory', async (t) => {
@@ -994,7 +1021,7 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
     assert.ok(creativeSlotUpdates.some(({ name }) => name === null), 'the temporary creative slot is cleared after anchor cleanup');
     assert.ok(f.bot.inventory.slots.slice(36, 45).every((item) => item === null), 'no temporary scaffold item remains in the hotbar');
     const record = (await f.memory.read()).record;
-    assert.ok(record.temporaryBlocks.length >= 13 && record.temporaryBlocks.length <= 128,
+    assert.ok(record.temporaryBlocks.length >= 12 && record.temporaryBlocks.length <= 128,
         'the operation journals the ground-connected temporary anchor chain');
     assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'), 'all temporary anchors are cleaned');
     assert.equal(f.world.get('0,159,0'), 'stone', 'the elevated schematic block is placed');
@@ -1083,7 +1110,9 @@ test('creative elevated builds anchor onto an oxidized copper grate platform wit
 });
 
 test('creative high-elevation anchor chains branch from a confirmed schematic support within the 128-block journal budget', async (t) => {
-    const f = await productionBuildFixture(t, new Map([['0,64,0', 'stone']]), {
+    const world = new Map([['0,64,0', 'stone']]);
+    for (let y = 65; y <= 156; y++) world.set(`0,${y},0`, 'water');
+    const f = await productionBuildFixture(t, world, {
         dimensionHeight: 320,
         botPosition: { x: 0.5, y: 65, z: 0.5 },
         inventoryItems: [{ name: 'stone', count: 128, type: 1 }],
@@ -1093,7 +1122,7 @@ test('creative high-elevation anchor chains branch from a confirmed schematic su
     f.bot.game = { dimension: 'overworld', gameMode: 'creative', minY: -64, height: 384 };
     f.bot.inventory.items = () => [{ type: registry.itemsByName.stone.id, count: 128 }];
     const target = { x: 0, y: 159, z: 0 };
-    const policy = { bounds: { min: { x: -2, y: 63, z: -2 }, maxExclusive: { x: 3, y: 161, z: 3 } },
+    const policy = { bounds: { min: { x: -1, y: 63, z: 0 }, maxExclusive: { x: 1, y: 161, z: 1 } },
         footprint: [{ name: 'stone', stateId: registry.blocksByName.stone.defaultState, properties: {},
             position: { x: 0, y: 64, z: 0 } },
         { name: 'stone', stateId: registry.blocksByName.stone.defaultState, properties: {}, position: target }] };
@@ -1110,9 +1139,14 @@ test('creative high-elevation anchor chains branch from a confirmed schematic su
         'the anchor chain uses more than the previous cap without exceeding the operation budget');
     assert.equal(chain[0].x, target.x - 1, 'the lowest temporary anchor branches from the confirmed schematic support');
     assert.equal(chain[0].y, 64, 'the first anchor attaches at the confirmed y=64 schematic block');
-    assert.ok(chain.every(({ x, y, z }, index) => x === target.x - 1 && z === target.z && y === 64 + index),
-        'each journal callback receives a connected anchor cell ascending toward the y=159 target');
-    assert.equal(chain.at(-1).y, target.y, 'the final anchor is adjacent to, not overlapping, the schematic target');
+    assert.ok(chain.slice(0, -2).every(({ x, y, z }, index) =>
+        x === target.x - 1 && z === target.z && y === 64 + index),
+    'the chain rises from the confirmed lower schematic support');
+    assert.deepEqual(chain.at(-2), { x: target.x, y: target.y - 2, z: target.z },
+        'the chain steps horizontally onto the column directly below the target');
+    assert.deepEqual(chain.at(-1), { x: target.x, y: target.y - 1, z: target.z },
+        'the top anchor occupies the cell directly below the y=159 target');
+    assert.equal(chain.at(-1).y, target.y - 1, 'the final anchor is placed directly below, not overlapping, the schematic target');
 });
 
 test('creative build at y=159 journals and cleans a long anchor chain from verified terrain above minY', async (t) => {
