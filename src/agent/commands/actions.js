@@ -493,7 +493,7 @@ function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatial
     return null;
 }
 
-function schematicAccessMaterial(bot) {
+function resolveTemporaryScaffoldItem(bot) {
     const stacks = bot.inventory?.items?.();
     const available = new Set((Array.isArray(stacks) ? stacks : []).filter((stack) => Number.isSafeInteger(stack?.count) && stack.count > 0)
         .map((stack) => bot.registry?.items?.[stack.type]?.name)
@@ -504,14 +504,14 @@ function schematicAccessMaterial(bot) {
         block.blockEntity == null && block.blockEntityType == null && block.interactive !== true &&
         !/(?:water|lava)/i.test(block.name) && (available.has(resolveSchematicPlacementItemName(block.name, bot.registry)) ||
             (creativeInventory && resolveSchematicPlacementItemName(block.name, bot.registry))));
+    if (creativeInventory) {
+        const creativeBlock = ['dirt', 'cobblestone'].find((name) => eligible.some((block) => block.name === name));
+        return creativeBlock ?? null;
+    }
     eligible.sort((left, right) => (left.name === 'cobblestone' ? -1 : right.name === 'cobblestone' ? 1 :
         left.name === 'stone' ? -1 : right.name === 'stone' ? 1 : left.name.localeCompare(right.name)));
     const carried = eligible.find((block) => available.has(resolveSchematicPlacementItemName(block.name, bot.registry)));
     if (carried) return carried.name;
-    if (creativeInventory) {
-        const creativeBlock = ['dirt', 'cobblestone'].find((name) => eligible.some((block) => block.name === name));
-        if (creativeBlock) return creativeBlock;
-    }
     return eligible[0]?.name ?? null;
 }
 
@@ -633,9 +633,10 @@ function findGroundConnectedAnchorChain(bot, target, Vec3Class, reviewedSpatialP
             position.z + 0.5 - botPosition.z) : 0;
     const distanceToTarget = (position) => Math.abs(position.x - target.x) + Math.abs(position.y - target.y) +
         Math.abs(position.z - target.z);
-    const compareNodes = (left, right) => left.position.y - right.position.y ||
-        distanceToBot(left.position) - distanceToBot(right.position) ||
+    const compareNodes = (left, right) => left.path.length - right.path.length ||
         distanceToTarget(left.position) - distanceToTarget(right.position) ||
+        distanceToBot(left.position) - distanceToBot(right.position) ||
+        left.position.y - right.position.y ||
         left.position.x - right.position.x || left.position.z - right.position.z;
     const queue = [];
     const enqueue = (node) => {
@@ -668,12 +669,13 @@ function findGroundConnectedAnchorChain(bot, target, Vec3Class, reviewedSpatialP
     };
     const starts = directions.map(([x, y, z]) => ({ x: target.x + x, y: target.y + y, z: target.z + z }))
         .filter((position) => withinDimension(position) && safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy))
-        .sort((left, right) => left.y - right.y || distanceToBot(left) - distanceToBot(right) ||
-            distanceToTarget(left) - distanceToTarget(right) ||
+        .sort((left, right) => distanceToTarget(left) - distanceToTarget(right) ||
+            distanceToBot(left) - distanceToBot(right) ||
+            left.y - right.y ||
             left.x - right.x || left.z - right.z);
     const visited = new Set();
     for (const position of starts) enqueue({ position, path: [position] });
-    while (queue.length && visited.size < 4096) {
+    while (queue.length && visited.size < 32_768) {
         const current = dequeue();
         const key = accessPositionKey(current.position);
         if (visited.has(key)) continue;
@@ -971,7 +973,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                     ? 'no safe ground-connected anchor chain is available within the journaled temporary-block budget; provide a ground-connected anchor or explicitly select authorized cheat behavior'
                     : `safe access to ${position.x},${position.y},${position.z} failed and no journaled scaffold capacity is available`);
             }
-            const material = schematicAccessMaterial(bot);
+            const material = resolveTemporaryScaffoldItem(bot);
             if (!material) {
                 throw new Error(anchorOnly
                     ? 'no eligible disposable inventory is available for a ground-connected anchor; provide a ground-connected anchor or explicitly select authorized cheat behavior'
@@ -1161,6 +1163,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
     validateGroundSupport?.();
     await bot.placeBlock(currentSupport, reference.face);
     if (onTemporaryPlaced) onTemporaryPlaced({ position, expectedState: `minecraft:${cell.name}` });
+    if (!temporary) return Object.freeze({ serverDeterminesState: true });
 }
 
 async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec3Class,
@@ -1365,7 +1368,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         schematicBuilds.set(agent, build);
         const bot = agent.bot;
         if (bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function') {
-            const material = schematicAccessMaterial(bot);
+            const material = resolveTemporaryScaffoldItem(bot);
             const itemName = material && resolveSchematicPlacementItemName(material, bot.registry);
             if (itemName && !bot.inventory?.findInventoryItem?.(itemName)) {
                 await ensureCreativeHotbarItem(bot, itemName, temporaryCreativeSlot);

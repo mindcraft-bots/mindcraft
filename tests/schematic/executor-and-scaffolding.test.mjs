@@ -1059,19 +1059,24 @@ test('creative multi-block stair builds reserve registry materials without carri
     for (const initialStairs of [0, 1]) {
         await t.test(`${initialStairs} carried stair items`, async (subtest) => {
             const terrain = new Map([['0,63,0', 'stone'], ['0,62,0', 'stone']]);
+            const equippedItems = [];
             const f = await productionBuildFixture(subtest, terrain, {
                 dimensionHeight: 320,
                 botPosition: { x: 2.5, y: 64, z: 0.5 },
                 schematicState: 'jungle_stairs',
                 schematicWidth: 25,
                 allowTemporaryRemoval: true,
+                onEquip: ({ bot }) => equippedItems.push(bot.equippedName),
                 onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
             });
             f.bot.game.gameMode = 'creative';
             useVersion(f.bot.version);
             const stairsItem = minecraftData(f.bot.version).itemsByName.jungle_stairs;
+            const dirtItem = minecraftData(f.bot.version).itemsByName.dirt;
             f.bot.registry.itemsByName.jungle_stairs = stairsItem;
             f.bot.registry.items[stairsItem.id] = stairsItem;
+            f.bot.registry.itemsByName.dirt = dirtItem;
+            f.bot.registry.items[dirtItem.id] = dirtItem;
             f.bot.inventory.slots = Array(45).fill(null);
             if (initialStairs) f.bot.inventory.slots[36] = { type: stairsItem.id, id: stairsItem.id,
                 name: 'jungle_stairs', count: initialStairs, slot: 36 };
@@ -1101,8 +1106,12 @@ test('creative multi-block stair builds reserve registry materials without carri
                 'the ground-to-build chain exceeds one ordinary synthesized stack');
             assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'),
                 'all access blocks are cleaned after the multi-block build');
-            assert.ok(creativeSlotWrites.some(({ name }) => name === 'stone') || initialStairs === 1,
-                'the build equips synthesized scaffold material when its inventory starts empty');
+            assert.ok(creativeSlotWrites.some(({ name }) => name === 'dirt'),
+                'creative access synthesizes dirt even when a non-full schematic block is carried');
+            assert.ok(equippedItems.includes('dirt'), 'temporary scaffold placement equips the full dirt block');
+            assert.equal(equippedItems.filter((name) => name === 'dirt').length, record.temporaryBlocks.length,
+                'every journaled scaffold placement uses dirt rather than the carried stair item');
+            assert.ok(equippedItems.includes('jungle_stairs'), 'schematic placement still equips the authored stair item');
         });
     }
 });
@@ -1151,6 +1160,8 @@ test('creative elevated builds anchor onto an oxidized copper grate platform wit
             platform.set(`${x},145,${z}`, 'stone');
         }
     }
+    platform.set('0,124,0', 'stone');
+    platform.set('0,123,0', 'stone');
     const f = await productionBuildFixture(t, platform, {
         dimensionHeight: 320,
         botPosition: { x: 2.5, y: 147, z: 0.5 },
@@ -1159,6 +1170,9 @@ test('creative elevated builds anchor onto an oxidized copper grate platform wit
         onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
     });
     f.bot.game.gameMode = 'creative';
+    const dirtItem = minecraftData(f.bot.version).itemsByName.dirt;
+    f.bot.registry.itemsByName.dirt = dirtItem;
+    f.bot.registry.items[dirtItem.id] = dirtItem;
     f.bot.inventory.items = () => [{ type: f.bot.registry.itemsByName.stone.id, count: 128 }];
 
     const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
@@ -1186,6 +1200,34 @@ test('creative elevated builds anchor onto an oxidized copper grate platform wit
             assert.equal(f.world.get(`${x},145,${z}`), 'stone', 'the platform foundation remains intact');
         }
     }
+    assert.equal(f.world.get('0,124,0'), 'stone', 'the deeper terrain remains untouched by the shorter anchor route');
+    assert.equal(f.world.get('0,123,0'), 'stone', 'the deeper terrain support remains intact');
+});
+
+test('non-cheat jungle-stair placement accepts the server-defaulted facing and half state', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), {
+        schematicState: 'jungle_stairs',
+    });
+    useVersion(f.bot.version);
+    const stairsItem = minecraftData(f.bot.version).itemsByName.jungle_stairs;
+    f.bot.registry.itemsByName.jungle_stairs = stairsItem;
+    f.bot.registry.items[stairsItem.id] = stairsItem;
+    f.bot.inventory.findInventoryItem = (name) => name === 'jungle_stairs' ? { name } : null;
+    const readBlock = f.bot.blockAt.bind(f.bot);
+    f.bot.blockAt = (position) => {
+        const block = readBlock(position);
+        if (block.name !== 'jungle_stairs') return block;
+        return { ...block, properties: { facing: 'north', half: 'bottom' },
+            getProperties: () => ({ facing: 'north', half: 'bottom' }) };
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.equal(f.world.get('0,64,0'), 'jungle_stairs', 'the correctly named block is confirmed with server-defaulted state');
+    assert.equal(f.bot.modes?.isOn?.('cheat') ?? false, false, 'the placement remains on the non-cheat API path');
 });
 
 test('creative high-elevation anchor chains branch from a confirmed schematic support within the 128-block journal budget', async (t) => {

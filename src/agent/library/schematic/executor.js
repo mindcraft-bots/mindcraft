@@ -962,6 +962,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         }
 
         const completed = new Set();
+        const serverDefaultedCells = new Set();
         const orderedCells = placementOrder
             ? placementOrder.map((index) => plan.cells[index])
             : plan.cells;
@@ -1086,7 +1087,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             if (mode === 'raise' ? !schematicAirNames.has(beforePlace.name) : !sameSnapshot(beforePlace, expected)) {
                 throw executionError('SCHEMATIC_SITE_CHANGED', `Schematic target changed immediately before placement at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
-            await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class, sourceIdentity,
+            const placementResult = await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class, sourceIdentity,
                 validateLifecycle: check,
                 ...(typeof ensureAccess === 'function' ? { placeTemporaryBlock: placeAccessTemporaryBlock,
                     temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
@@ -1096,19 +1097,32 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             await settle({ bot, cell, position: cell.position });
             check();
             const placed = readExact(bot, Vec3Class, cell.position);
-            if (!schematicCellMatches(placed, cell)) {
+            const expectedPlacementItem = resolveSchematicPlacementItemName(cell.name, bot.registry);
+            const actualPlacementItem = resolveSchematicPlacementItemName(placed.name, bot.registry);
+            const samePlacementFamily = placed.name === cell.name ||
+                Boolean(expectedPlacementItem && actualPlacementItem && expectedPlacementItem === actualPlacementItem);
+            const acceptedServerState = placementResult?.serverDeterminesState === true && samePlacementFamily;
+            if (!schematicCellMatches(placed, cell) && !acceptedServerState) {
                 throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Placement was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
+            if (acceptedServerState && !schematicCellMatches(placed, cell)) serverDefaultedCells.add(cell.index);
             snapshots[cell.index] = placed;
             executionSnapshots[cell.index] = placed;
             completed.add(cell.index);
         }
 
-        const finalValidation = mode === 'raise' ? revalidateRaiseCompletedSite(bot, candidate, lifecycleOptions) :
+        const finalPlan = serverDefaultedCells.size ? Object.freeze({ ...plan, cells: Object.freeze(plan.cells.map((cell) => {
+            if (!serverDefaultedCells.has(cell.index)) return cell;
+            const observed = snapshots[cell.index];
+            return Object.freeze({ ...cell, name: observed.name, stateId: observed.stateId, properties: observed.properties });
+        })) }) : plan;
+        const finalCandidate = { ...candidate,
+            site: { ...candidate.site, plan: finalPlan, snapshots: Object.freeze(snapshots) } };
+        const finalValidation = mode === 'raise' ? revalidateRaiseCompletedSite(bot, finalCandidate, lifecycleOptions) :
             await (mode === 'clearing' ? revalidateClearingSchematicSite : revalidateDelicateSchematicSite)(bot,
-                { ...candidate, site: { ...candidate.site, snapshots: Object.freeze(snapshots) } }, lifecycleOptions);
+                finalCandidate, lifecycleOptions);
         check();
-        if (finalValidation.snapshots.some((snapshot, index) => !schematicCellSatisfied(snapshot, plan.cells[index]))) {
+        if (finalValidation.snapshots.some((snapshot, index) => !schematicCellSatisfied(snapshot, finalPlan.cells[index]))) {
             throw executionError('SCHEMATIC_SITE_CHANGED', 'Final build-volume validation found an unexpected state');
         }
         await cleanupOnce();
