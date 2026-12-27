@@ -347,15 +347,23 @@ export async function reconcileSchematicTemporaryBlocks({ bot, memory, memoryIde
 }
 
 function freshInventoryCounts(bot) {
+    const creativeInventory = bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function';
     let stacks;
     try { stacks = bot.inventory?.items?.(); } catch { stacks = null; }
-    if (!Array.isArray(stacks)) return null;
+    if (!Array.isArray(stacks) && !creativeInventory) return null;
     const counts = new Map();
-    for (const stack of stacks) {
+    if (creativeInventory) {
+        for (const [name, item] of Object.entries(bot.registry?.itemsByName ?? {})) {
+            if (item?.name === name && Number.isSafeInteger(item.id) && item.id >= 0 &&
+                bot.registry?.items?.[item.id] === item) counts.set(name, Number.POSITIVE_INFINITY);
+        }
+    }
+    for (const stack of Array.isArray(stacks) ? stacks : []) {
         const item = Number.isSafeInteger(stack?.type) ? bot.registry?.items?.[stack.type] : null;
         if (!item || item.id !== stack.type || bot.registry?.itemsByName?.[item.name] !== item ||
             !Number.isSafeInteger(stack.count) || stack.count < 0) continue;
-        counts.set(item.name, (counts.get(item.name) ?? 0) + stack.count);
+        const available = counts.get(item.name);
+        if (available !== Number.POSITIVE_INFINITY) counts.set(item.name, (available ?? 0) + stack.count);
     }
     return counts;
 }
@@ -387,6 +395,14 @@ function validatePillarInventory(bot, candidate) {
     const inventory = freshInventoryCounts(bot);
     const schematicNeeds = schematicMaterialCounts(candidate.site.plan);
     if (!inventory) throw executionError('SCHEMATIC_INVENTORY_CHANGED', 'Current inventory could not be verified for the elevated survival pillar');
+    if (bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function') {
+        for (const [itemName, count] of schematicNeeds) {
+            if (count > 0 && !inventory.has(itemName)) {
+                throw executionError('SCHEMATIC_INVENTORY_CHANGED',
+                    `Schematic material ${itemName} is not present in the active server item registry`);
+            }
+        }
+    }
     for (const { itemName, count } of pillar.allocations) {
         const definition = bot.registry?.blocksByName?.[itemName];
         const available = inventory.get(itemName) ?? 0;
@@ -724,6 +740,14 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             const current = executionSnapshots?.[cell.index];
             if (!current || !schematicCellSatisfied(current, cell)) {
                 finalNeeds.set(cell.name, (finalNeeds.get(cell.name) ?? 0) + 1);
+            }
+        }
+        if (bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function') {
+            for (const [name, count] of finalNeeds) {
+                if (count > 0 && !inventory.has(name)) {
+                    throw executionError('SCHEMATIC_INVENTORY_CHANGED',
+                        `Schematic material ${name} is not present in the active server item registry`);
+                }
             }
         }
         const pendingTemporaryNeeds = new Map();

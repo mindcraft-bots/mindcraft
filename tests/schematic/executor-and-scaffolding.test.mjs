@@ -708,11 +708,11 @@ const tag = (type, name, payload) => concat(byte(type), string(name), payload);
 const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
 const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buffer.from(values)));
 
-function minimalSponge(state = 'stone') {
+function minimalSponge(state = 'stone', width = 1) {
     return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
-        tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
+        tag(2, 'Width', short(width)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
         tag(3, 'PaletteMax', int(1)), compound('Palette', [tag(3, `minecraft:${state}`, int(0))]),
-        byteArray('BlockData', [0])]);
+        byteArray('BlockData', Array(width).fill(0))]);
 }
 
 function groundedColumn(x, z, top = 63) {
@@ -726,7 +726,7 @@ function reviewedFlightPolicy(footprint = [], bounds = { min: { x: -8, y: 0, z: 
 
 async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 128,
     botPosition = { x: 0.5, y: 64, z: 0.5 }, entityHeight = 1.8,
-    defaultBlock = 'air', schematicState = 'stone', onEquip = () => {}, inventoryItems = [],
+    defaultBlock = 'air', schematicState = 'stone', schematicWidth = 1, onEquip = () => {}, inventoryItems = [],
     allowTemporaryRemoval = false, onFly = null } = {}) {
     const previousDirectory = process.env.SCHEMATICS_DIR;
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-production-search-'));
@@ -738,9 +738,9 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     });
     const asset = path.join(root, 'pack', 'house');
     await fs.mkdir(asset, { recursive: true });
-    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge(schematicState));
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge(schematicState, schematicWidth));
 
-    const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava', 'oxidized_copper_grate'];
+    const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava', 'oxidized_copper_grate', 'jungle_stairs'];
     const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
         name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
         diggable: name !== 'air' && name !== 'water',
@@ -1026,6 +1026,58 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
     assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'), 'all temporary anchors are cleaned');
     assert.equal(f.world.get('0,159,0'), 'stone', 'the elevated schematic block is placed');
     assert.equal(f.world.get('0,146,0'), 'stone', 'the ground anchor remains intact');
+});
+
+test('creative multi-block stair builds reserve registry materials without carried inventory', async (t) => {
+    for (const initialStairs of [0, 1]) {
+        await t.test(`${initialStairs} carried stair items`, async (subtest) => {
+            const terrain = new Map([['0,63,0', 'stone'], ['0,62,0', 'stone']]);
+            const f = await productionBuildFixture(subtest, terrain, {
+                dimensionHeight: 320,
+                botPosition: { x: 2.5, y: 64, z: 0.5 },
+                schematicState: 'jungle_stairs',
+                schematicWidth: 25,
+                allowTemporaryRemoval: true,
+                onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
+            });
+            f.bot.game.gameMode = 'creative';
+            useVersion(f.bot.version);
+            const stairsItem = minecraftData(f.bot.version).itemsByName.jungle_stairs;
+            f.bot.registry.itemsByName.jungle_stairs = stairsItem;
+            f.bot.registry.items[stairsItem.id] = stairsItem;
+            f.bot.inventory.slots = Array(45).fill(null);
+            if (initialStairs) f.bot.inventory.slots[36] = { type: stairsItem.id, id: stairsItem.id,
+                name: 'jungle_stairs', count: initialStairs, slot: 36 };
+            f.bot.inventory.items = () => f.bot.inventory.slots.slice(36, 45).filter(Boolean)
+                .map((item) => ({ ...item, type: item.type ?? item.id, count: item.count ?? 1 }));
+            f.bot.inventory.findInventoryItem = (name) => f.bot.inventory.slots.find((item) => item?.name === name) ?? null;
+            const creativeSlotWrites = [];
+            f.bot.creative.setInventorySlot = (slot, item) => {
+                creativeSlotWrites.push({ slot, name: item?.name ?? null });
+                f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
+                return Promise.resolve();
+            };
+            f.bot.creative.clearSlot = (slot) => { f.bot.inventory.slots[slot] = null; return Promise.resolve(); };
+
+            const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+                pack: 'pack', name: 'house', x: 0, y: 64, z: 0, elevation: 95,
+            }));
+
+            assert.match(result, /completed/);
+            assert.ok(typeof f.bot.creative.setInventorySlot === 'function', 'creative item synthesis is available');
+            assert.equal(f.counts().placements >= 25, true, 'all 25 schematic cells are placed');
+            for (let x = 0; x < 25; x++) {
+                assert.equal(f.world.get(`${x},159,0`), 'jungle_stairs', `jungle stair ${x + 1} is placed`);
+            }
+            const record = (await f.memory.read()).record;
+            assert.ok(record.temporaryBlocks.length > 64,
+                'the ground-to-build chain exceeds one ordinary synthesized stack');
+            assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'),
+                'all access blocks are cleaned after the multi-block build');
+            assert.ok(creativeSlotWrites.some(({ name }) => name === 'stone') || initialStairs === 1,
+                'the build equips synthesized scaffold material when its inventory starts empty');
+        });
+    }
 });
 
 test('creative builds at a direct elevated origin with elevation zero find and clean a ground anchor shaft', async (t) => {
