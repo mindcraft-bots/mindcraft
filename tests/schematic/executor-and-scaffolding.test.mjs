@@ -1995,6 +1995,19 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
         setClearConsent(callback) { agent.requestSchematicClearConsent = callback; } };
 }
 
+test('remembered build option 1 initializes recovery completion state before reconciliation', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]));
+    const discovery = await executeCommand(f.agent, buildCommand('!findSchematicSite', {
+        pack: 'pack', name: 'house', radius: 0, x: 0, y: 64, z: 0,
+    }));
+    assert.match(discovery, /Option 1: 0, 64, 0/);
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { option: 1 }));
+    assert.match(result, /completed .* at 0,64,0/);
+    assert.equal(f.world.get('0,64,0'), 'stone');
+    assert.deepEqual(f.counts(), { placements: 1, digs: 0 });
+});
+
 test('reach adapter admits 4.5 eye-to-center reach, moves beyond it, and fails closed on missing APIs or cancellation', async (t) => {
     const f = await productionBuildFixture(t, new Map(), { botPosition: { x: 0.5, y: 64, z: 0.5 }, onFly: ({ bot, position }) => {
         bot.entity.position = { x: position.x, y: position.y, z: position.z };
