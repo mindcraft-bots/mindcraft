@@ -1,6 +1,7 @@
 import OpenAIApi from 'openai';
 import { getKey, hasKey } from '../utils/keys.js';
 import { strictFormat } from '../utils/text.js';
+import { normalizeUsage } from '../utils/usage.js';
 
 export class GPT {
     static prefix = 'openai';
@@ -52,6 +53,7 @@ export class GPT {
                     throw new Error('Context length exceeded'); 
                 console.log('Received.');
                 res = completion.choices[0].message.content;
+                this.usage = normalizeUsage(completion.usage);
             } 
             // otherwise, use responses
             else {
@@ -68,6 +70,7 @@ export class GPT {
                 });
                 console.log('Received.');
                 res = response.output_text;
+                this.usage = normalizeUsage(response.usage);
                 let stop_seq_index = res.indexOf(stop_seq);
                 res = stop_seq_index !== -1 ? res.slice(0, stop_seq_index) : res;
             }

@@ -1,6 +1,5 @@
 {
-    "name": "andy",
-
-    "model": "gpt-5.4-mini"
-
+    "name": "Dafeiyu",
+    "model": "deepseek",
+    "embedding": { "api": "ollama", "model": "dengcao/Dmeta-embedding-zh:F16" }
 }

@@ -70,7 +70,7 @@ export class History {
         }
     }
 
-    async add(name, content) {
+    async add(name, content, extra = {}) {
         let role = 'assistant';
         if (name === 'system') {
             role = 'system';
@@ -79,7 +79,9 @@ export class History {
             role = 'user';
             content = `${name}: ${content}`;
         }
-        this.turns.push({role, content, time: Date.now()});
+        const turn = {role, content, time: Date.now()};
+        if (extra && typeof extra === 'object') Object.assign(turn, extra);
+        this.turns.push(turn);
 
         // one compaction at a time: not every caller waits for add, and two at once summarized from the same old
         // memory, so the later one to finish threw the other's away

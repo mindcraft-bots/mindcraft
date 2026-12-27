@@ -9,18 +9,18 @@ const pad = (str) => {
     return '\n' + str + '\n';
 }
 
-// queries are commands that just return strings and don't affect anything in the world
+// 查询类命令只返回字符串，不会对世界产生任何影响
 export const queryList = [
     {
         name: "!stats",
-        description: "Get your bot's location, health, hunger, and time of day.", 
+        description: "获取机器人的位置、生命值、饥饿值和一天中的时间。",
         perform: function (agent) {
             let bot = agent.bot;
             let res = 'STATS';
             let pos = bot.entity.position;
-            // display position to 2 decimal places
+            // 将位置显示到小数点后 2 位
             res += `\n- Position: x: ${pos.x.toFixed(2)}, y: ${pos.y.toFixed(2)}, z: ${pos.z.toFixed(2)}`;
-            // Gameplay
+            // 游戏玩法
             res += `\n- Gamemode: ${bot.game.gameMode}`;
             res += `\n- Health: ${Math.round(bot.health)} / 20`;
             res += `\n- Hunger: ${Math.round(bot.food)} / 20`;
@@ -34,17 +34,17 @@ export const queryList = [
             // let block = bot.blockAt(pos);
             // res += `\n- Artficial light: ${block.skyLight}`;
             // res += `\n- Sky light: ${block.light}`;
-            // light properties are bugged, they are not accurate
+            // 光照属性有 bug，数值不准确
 
 
-            // the clock, where tick 0 of the day is 6:00 am, and the part of the day after it
+            // 时钟，其中一天的 tick 0 是早上 6:00，之后是当天剩余的时间
             const ticks = bot.time.timeOfDay;
             const minutes = Math.floor(((ticks + 6000) % 24000) * 0.06);
             const hour = Math.floor(minutes / 60);
             const clock = `${hour % 12 || 12}:${String(minutes % 60).padStart(2, '0')} ${hour < 12 ? 'am' : 'pm'}`;
             res += `\n- Time: ${clock} (${ticks < 6000 ? 'Morning' : ticks < 12000 ? 'Afternoon' : 'Night'})`;
 
-            // get the bot's current action
+            // 获取机器人当前的动作
             let action = agent.actions.currentActionLabel;
             if (agent.isIdle())
                 action = 'Idle';
@@ -64,7 +64,7 @@ export const queryList = [
     },
     {
         name: "!inventory",
-        description: "Get your bot's inventory.",
+        description: "获取机器人的背包。",
         perform: function (agent) {
             let bot = agent.bot;
             let inventory = world.getInventoryCounts(bot);
@@ -96,7 +96,7 @@ export const queryList = [
             if (!helmet && !chestplate && !leggings && !boots)
                 res += 'Nothing';
 
-            // these are in the counts above too: this says which of them are in the hands
+            // 这些也包含在上面的数量里：此处说明其中哪些在手上
             let off_hand = bot.inventory.slots[bot.getEquipmentDestSlot('off-hand')];
             if (bot.heldItem || off_hand) {
                 res += '\nHOLDING: ';
@@ -111,7 +111,7 @@ export const queryList = [
     },
     {
         name: "!nearbyBlocks",
-        description: "Get the blocks near the bot.",
+        description: "获取机器人附近的方块。",
         perform: function (agent) {
             let bot = agent.bot;
             let res = 'NEARBY_BLOCKS';
@@ -140,11 +140,11 @@ export const queryList = [
     },
     {
         name: "!blockAt",
-        description: "Get the block at the given coordinates, including its state like facing or half.",
+        description: "获取指定坐标处的方块，包括其状态（如朝向、半边）。",
         params: {
-            'x': { type: 'int', description: 'x coordinate' },
-            'y': { type: 'int', description: 'y coordinate' },
-            'z': { type: 'int', description: 'z coordinate' }
+            'x': { type: 'int', description: 'x 坐标' },
+            'y': { type: 'int', description: 'y 坐标' },
+            'z': { type: 'int', description: 'z 坐标' }
         },
         perform: function (agent, x, y, z) {
             const block = agent.bot.blockAt(new Vec3(x, y, z));
@@ -155,10 +155,10 @@ export const queryList = [
     },
     {
         name: "!locate",
-        description: 'Find where a target is, without going there: a player, the nearest entity or block of a type, or one entity by its id.',
+        description: '不前往就能找到目标的位置：一名玩家、最近的某种实体或方块，或按 ID 指定的实体。',
         params: {
             'target': LOCATED,
-            'search_range': { type: 'float', description: 'How far to look for the nearest entity or block of a type.', domain: [10, 512, '[]'], optional: true, default: 64 }
+            'search_range': { type: 'float', description: '寻找最近的某种实体或方块的搜索范围。', domain: [10, 512, '[]'], optional: true, default: 64 }
         },
         perform: function (agent, target, range) {
             const bot = agent.bot;
@@ -173,10 +173,10 @@ export const queryList = [
     },
     {
         name: "!describeBlocks",
-        description: 'List where the nearest blocks of a type are, nearest first.',
+        description: '列出最近的某种方块的位置，由近到远。',
         params: {
-            'type': { type: 'BlockName', description: 'The block type to look for.' },
-            'num': { type: 'int', description: 'How many of the nearest to list, 10 at most.', domain: [1, 10, '[]'], optional: true, default: 5 }
+            'type': { type: 'BlockName', description: '要寻找的方块类型。' },
+            'num': { type: 'int', description: '列出最近的多少个，最多 10 个。', domain: [1, 10, '[]'], optional: true, default: 5 }
         },
         perform: function (agent, type, num) {
             const bot = agent.bot;
@@ -193,14 +193,14 @@ export const queryList = [
     },
     {
         name: "!scanBlocks",
-        description: "List the blocks inside a box between two corners. Boxes of up to 2048 blocks also get a top-down map of every layer. Blocks only, no entities.",
+        description: "列出两个对角之间立方体内的方块。最多 2048 个方块的盒子还会附带每一层的俯视地图。仅方块，不含实体。",
         params: {
-            'x1': { type: 'int', description: 'x coordinate of the first corner' },
-            'y1': { type: 'int', description: 'y coordinate of the first corner' },
-            'z1': { type: 'int', description: 'z coordinate of the first corner' },
-            'x2': { type: 'int', description: 'x coordinate of the opposite corner' },
-            'y2': { type: 'int', description: 'y coordinate of the opposite corner' },
-            'z2': { type: 'int', description: 'z coordinate of the opposite corner' }
+            'x1': { type: 'int', description: '第一个角的 x 坐标' },
+            'y1': { type: 'int', description: '第一个角的 y 坐标' },
+            'z1': { type: 'int', description: '第一个角的 z 坐标' },
+            'x2': { type: 'int', description: '对角（相反角）的 x 坐标' },
+            'y2': { type: 'int', description: '对角（相反角）的 y 坐标' },
+            'z2': { type: 'int', description: '对角（相反角）的 z 坐标' }
         },
         perform: function (agent, x1, y1, z1, x2, y2, z2) {
             return pad(world.scanBlocks(agent.bot, x1, y1, z1, x2, y2, z2));
@@ -208,7 +208,7 @@ export const queryList = [
     },
     {
         name: "!craftable",
-        description: "Get the craftable items with the bot's inventory.",
+        description: "获取机器人背包当前可合成的物品。",
         perform: function (agent) {
             let craftable = world.getCraftableItems(agent.bot);
             let res = 'CRAFTABLE_ITEMS';
@@ -223,24 +223,24 @@ export const queryList = [
     },
     {
         name: "!entities",
-        description: "Get the nearby players and entities, with the id of each entity.",
+        description: "获取附近的玩家和实体，以及每个实体的 ID。",
         params: {
-            'range': { type: 'int', description: 'How far to look for entities, in blocks.', domain: [1, 128], optional: true, default: 32 }
+            'range': { type: 'int', description: '寻找实体的范围，以方块计。', domain: [1, 128], optional: true, default: 32 }
         },
         perform: async function (agent, range = 32) {
             let bot = agent.bot;
             let res = 'NEARBY_ENTITIES';
             let players = world.getNearbyPlayerNames(bot);
             let bots = serverProxy.getInGameAgents().filter(b => b !== agent.name);
-            // a bot is nearby when it is seen, like a player. The rest are in the world somewhere, another dimension
-            // perhaps, and are listed apart: called nearby, they were looked for where they were not
+            // 机器人被看到时算作附近，和玩家一样。其余的位于世界某处，可能在另一个维度，
+            // 单独列出：所谓"附近"，是在它们并不在的地方寻找它们
             const seen = players;
             players = players.filter(p => !bots.includes(p));
 
             for (const player of players) {
                 res += `\n- Human player: ${player}`;
             }
-            // what each bot is doing, so that a message to it can be judged: it is asked of the MindServer
+            // 每个机器人在做什么，以便判断发给它的消息：这是向 MindServer 询问的
             const statuses = bots.length ? await serverProxy.getAgentStatuses() : [];
             const botLine = (name) => {
                 const state = statuses.find(s => s.name === name);
@@ -250,10 +250,10 @@ export const queryList = [
             for (const name of bots.filter(b => seen.includes(b))) res += botLine(name);
             const others = bots.filter(b => !seen.includes(b));
 
-            // every entity by type, nearest first, each with the id a command can take as a target and where it is
-            const MAX_LISTED = 6; // of one type: a herd is not listed whole
+            // 按类型列出每个实体，最近的在前，每个都带有命令可作为目标的 ID 和其位置
+            const MAX_LISTED = 6; // 同一类型的：不会把整群都列出
             const byType = new Map();
-            const dropped = []; // items on the ground are only counted: there can be a great many
+            const dropped = []; // 地面上的物品只计数：数量可能非常多
             for (const entity of world.getNearbyEntities(bot, range)) {
                 if (entity.name === 'item') dropped.push(entity);
                 if (entity.type === 'player' || entity.name === 'item' || entity === bot.entity)
@@ -287,31 +287,31 @@ export const queryList = [
     },
     {
         name: "!modes",
-        description: "Get all available modes and their docs and see which are on/off.",
+        description: "获取所有可用模式及其文档，并查看哪些已开启/关闭。",
         perform: function (agent) {
             return agent.bot.modes.getDocs();
         }
     },
     {
         name: '!getCraftingPlan',
-        description: "Provides a comprehensive crafting plan for a specified item. This includes a breakdown of required ingredients, the exact quantities needed, and an analysis of missing ingredients or extra items needed based on the bot's current inventory.",
+        description: "为指定物品提供完整的合成计划。包括所需原料的分解、确切数量，以及基于机器人当前背包对缺少的原料或需要额外获取的物品的分析。",
         params: {
             item_name: { 
                 type: 'string', 
-                description: 'The item that we are trying to craft' 
+                description: '我们想要合成的物品' 
             },
             num: { 
                 type: 'int',
-                description: 'The quantity of the item that we are trying to craft',
+                description: '我们想要合成的物品数量',
                 optional: true,
-                domain: [1, Infinity, '[)'], // Quantity must be at least 1,
+                domain: [1, Infinity, '[)'], // 数量必须至少为 1,
                 default: 1
             }
         },
         perform: function (agent, targetItem, quantity = 1) {
             let bot = agent.bot;
 
-            // Fetch the bot's inventory
+            // 获取机器人的背包
             const curr_inventory = world.getInventoryCounts(bot); 
             const target_item = targetItem;
             let existingCount = curr_inventory[target_item] || 0;
@@ -321,7 +321,7 @@ export const queryList = [
                 prefixMessage = `You already have ${existingCount} ${target_item} in your inventory. If you need to craft more,\n`;
             }
 
-            // Generate crafting plan
+            // 生成合成计划
             try {
                 let craftingPlan = mc.getDetailedCraftingPlan(target_item, quantity, curr_inventory);
                 craftingPlan = prefixMessage + craftingPlan;
@@ -330,8 +330,20 @@ export const queryList = [
                 console.error("Error generating crafting plan:", error);
                 return `An error occurred while generating the crafting plan: ${error.message}`;
             }
-            
-            
+
+
         },
+    },
+    {
+        name: "!routingTraces",
+        description: "获取语义路由日志：最近的路由决策，包含识别出的意图、匹配到的技能和执行结果。日志为空说明路由已启用但还没有请求经过它。",
+        params: {
+            'num': { type: 'int', description: '显示最近多少条决策，最多 20 条。', domain: [1, 20, '[]'], optional: true, default: 5 }
+        },
+        perform: function (agent, num) {
+            if (!agent.semantic_router)
+                return pad('Semantic routing is not enabled.');
+            return pad(agent.semantic_router.getRecentTraces(num));
+        }
     },
 ];

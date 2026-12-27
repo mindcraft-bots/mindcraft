@@ -7,7 +7,7 @@ export class Ollama {
         this.params = params;
         this.url = url || 'http://127.0.0.1:11434';
         this.chat_endpoint = '/api/chat';
-        this.embedding_endpoint = '/api/embeddings';
+        this.embedding_endpoint = '/api/embed';
     }
 
     async sendRequest(turns, systemMessage) {
@@ -72,7 +72,10 @@ export class Ollama {
         let model = this.model_name || 'embeddinggemma';
         let body = { model: model, input: text };
         let res = await this.send(this.embedding_endpoint, body);
-        return res['embedding'];
+        const embedding = res && res['embeddings'] && res['embeddings'][0];
+        if (!Array.isArray(embedding))
+            throw new Error(`Ollama 没有为模型 ${model} 返回向量。`);
+        return embedding;
     }
 
     async send(endpoint, body) {

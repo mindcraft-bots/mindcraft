@@ -228,7 +228,7 @@ test('players and forms can give a target as text', () => {
 
 test('the docs say how a target is written and what each one accepts', () => {
     const docs = getCommandDocs({});
-    assert.match(docs, /A param of type target/);
+    assert.match(docs, /A param of type target|类型为 target 的参数/); // docs may be localized
     assert.match(docs, /target: \(target: entity_type or entity_id or player\)/);
     assert.match(docs, /chest: \(target: block_loc, optional\)/);
     assert.deepEqual(getCommandSpec().find(c => c.name === 'attack').params[0].accepts, ['entity_type', 'entity_id', 'player']);

@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { strictFormat } from '../utils/text.js';
+import { normalizeUsage } from '../utils/usage.js';
 import { getKey } from '../utils/keys.js';
 
 
@@ -55,6 +56,7 @@ export class Gemini {
                 ...(this.params || {})
             }
         });
+        this.usage = normalizeUsage(result.usageMetadata);
         const response = await result.text;
 
         console.log('Received.');

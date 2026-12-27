@@ -47,6 +47,17 @@ const settings = {
     "code_timeout_mins": -1, // minutes code is allowed to run. -1 for no timeout
     "relevant_docs_count": 5, // number of relevant code function docs to select for prompting. -1 for all
 
+    // Semantic Routing（语义路由），见 src/agent/semantic_router.js。
+    // 玩家的直连请求先经过「意图分类（小模型）→ 本地Embedding技能匹配 → 参数提取（小模型）→ 执行」，
+    // 命中则不进入完整对话大模型；任何一步未命中都会回落到原有对话循环。
+    "semantic_routing": true, // 是否启用语义路由
+    "semantic_routing_threshold": 0.45, // 接受一次技能匹配的最低相似度（embedding余弦相似度；没配embedding模型时按词重叠打分，分数偏低，可调低）
+    "semantic_routing_min_confidence": 0.5, // 意图分类置信度低于此值时回落对话循环，避免误路由
+    "semantic_routing_rerank": true, // 近距打平（top1/top2 分数接近）时，让大模型在 top-k 里复核选一个，挽救 embedding 分不清的情况
+    "semantic_routing_rerank_threshold": 0.35, // top1 分数达到此下限才值得让大模型复核；低于它直接回落对话循环
+    "semantic_routing_strip_docs": true, // true 时系统提示词不再注入命令文档，由路由接管直连请求（激进模式，可显著省token）
+    "semantic_routing_log": true, // 日志追踪：每次路由决策追加 JSON 到 bots/<名字>/logs/semantic_router_traces.jsonl
+
     "max_messages": 30, // max number of messages to keep in context
     "max_memory_chars": 4000, // length the agent is asked to keep its memory summary under. it is cut off at 1.5 times this
     "num_examples": 2, // number of examples to give to the model

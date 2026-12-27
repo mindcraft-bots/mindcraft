@@ -3,19 +3,19 @@ import { actionsList } from './actions.js';
 import { queryList } from './queries.js';
 import { convertTarget, describeTargetType, TARGET_DOCS, TARGET_FIELDS } from './target.js';
 
-// Commands are kept by their name with a "!" in front, as players type them. The models write them without.
+// 命令以其名字加上前导 "!" 保存，就像玩家输入的那样。模型写命令时不带 "!"。
 //
-// A model uses a command by ending its response with a code block labeled "command", holding JSON:
+// 模型通过在其回复末尾放一个标为 "command" 的代码块（内含 JSON）来使用命令：
 //
 //     ```command
 //     {"name": "collectBlocks", "params": {"type": "oak_log", "num": 10}}
 //     ```
 //
-// Nothing else in a response runs, so a model can talk about commands freely. Players can still type the old
-// form in chat, !collectBlocks("oak_log", 10), with the arguments in the order the params are defined in.
+// 回复中的其他内容都不会执行，所以模型可以随意谈论命令。玩家仍可在聊天中输入旧形式
+// !collectBlocks("oak_log", 10)，参数按定义顺序给出。
 //
-// A command marked operatorOnly is for the people running the bot, like !restart. Players can type it and the
-// MindServer page can run it, but it is not in the docs given to the model and a model's block can not use it.
+// 标记为 operatorOnly 的命令是给运行机器人的人用的，例如 !restart。玩家可以输入它，
+// MindServer 页面也可以运行它，但它不会出现在给模型的文档里，模型也无法在代码块中使用它。
 
 const commandList = queryList.concat(actionsList);
 const commandMap = {};
@@ -55,9 +55,9 @@ export function isAction(name) {
 }
 
 /**
- * Converts a string into a boolean.
+ * 将字符串转换为布尔值。
  * @param {string} input
- * @returns {boolean | null} the boolean or `null` if it could not be parsed.
+ * @returns {boolean | null} 布尔值，如果无法解析则返回 `null`。
  * */
 function parseBoolean(input) {
     switch(String(input).toLowerCase()) {
@@ -77,10 +77,10 @@ function parseBoolean(input) {
 }
 
 /**
- * @param {number} value - the value to check
- * @param {number} lowerBound
- * @param {number} upperBound
- * @param {string} endpointType - The type of the endpoints represented as a two character string. `'[)'` `'()'`
+ * @param {number} value - 要检查的值
+ * @param {number} lowerBound - 下界
+ * @param {number} upperBound - 上界
+ * @param {string} endpointType - 以两个字符的字符串表示的端点类型。`'[)'` `'()'`
  */
 function checkInInterval(number, lowerBound, upperBound, endpointType) {
     switch (endpointType) {
@@ -112,11 +112,11 @@ const TYPE_NAMES = {
     'ItemCounts': 'object of item name to count',
 };
 
-const fixItemName = (name) => name.endsWith('plank') || name.endsWith('seed') ? name + 's' : name; // "oak_plank", "wheat_seed"
+const fixItemName = (name) => name.endsWith('plank') || name.endsWith('seed') ? name + 's' : name; // 例如 "oak_plank", "wheat_seed"
 
 /**
- * Checks an object of item names and counts, like {"oak_log": 5, "cobblestone": 32}. Text like
- * "oak_log 5, cobblestone 32" is taken too, which is what a form field gives.
+ * 检查一个物品名与数量的对象，例如 {"oak_log": 5, "cobblestone": 32}。也接受
+ * "oak_log 5, cobblestone 32" 这样的文本，这正是表单字段给出的格式。
  * @returns {{value: Object<string, number>} | {error: string}}
  */
 function convertItemCounts(commandName, name, value) {
@@ -163,7 +163,7 @@ function describeType(param) {
 }
 
 /**
- * Checks one argument and converts it to the param's type. Numbers and booleans may come as strings, from players.
+ * 检查一个参数并将其转换为对应类型。数字和布尔值可能以字符串形式来自玩家。
  * @returns {{value: any} | {error: string}}
  */
 function convertArg(command, name, param, value) {
@@ -180,7 +180,7 @@ function convertArg(command, name, param, value) {
                 return { error: `Param '${name}' of ${commandName} must be a whole number, but was given ${value}.` };
             const domain = param.domain;
             if (domain) {
-                const endpoints = domain[2] ?? '[)'; // By default the lower bound is included and the upper is not.
+                const endpoints = domain[2] ?? '[)'; // 默认包含下界、不包含上界。
                 if (!checkInInterval(arg, domain[0], domain[1], endpoints))
                     return { error: `Param '${name}' of ${commandName} must be in ${endpoints[0]}${domain[0]}, ${domain[1]}${endpoints[1]}, but was given ${arg}.` };
             }
@@ -229,9 +229,9 @@ function describeParams(command) {
 }
 
 /**
- * Checks the params of a command by name and puts them in the order its perform function takes them.
- * @param {string} name - the command's name, with or without the "!".
- * @param {Object} params - the arguments by param name.
+ * 按名字检查命令的参数，并按 perform 函数接收它们的顺序排列。
+ * @param {string} name - 命令的名字，带或不带 "!"。
+ * @param {Object} params - 按参数名给出的参数。
  * @returns {{commandName: string, args: any[], params: Object} | {error: string}}
  */
 export function buildCommand(name, params = {}) {
@@ -253,7 +253,7 @@ export function buildCommand(name, params = {}) {
     const args = [];
     const checked = {};
     for (const [param_name, param] of defined) {
-        // a target that can be left out may also be given as "nothing", which players type for no target
+        // 可省略的目标也可以用 "nothing" 表示，玩家输入它表示没有目标
         const no_target = param.type === 'Target' && typeof params[param_name] === 'string' && /^(nothing|none|)$/i.test(params[param_name].trim());
         if (!(param_name in params) || params[param_name] === null || no_target) {
             if (param.optional) {
@@ -275,11 +275,11 @@ const FENCE = /```([^\n`]*)\n?([\s\S]*?)```/g;
 const COMMAND_LABEL = 'command';
 
 /**
- * Finds the command a model's response ends with: the last code block labeled "command". A block labeled
- * "json", or not labeled at all, also counts when its JSON names a command, since models fall back to those.
- * @param {string} message - a response from a model.
+ * 找到模型回复末尾的命令：最后一个标为 "command" 的代码块。标为 "json" 或没有标签的代码块，
+ * 只要其 JSON 里命名了一条命令，也算数，因为模型会回退到这些。
+ * @param {string} message - 模型的回复。
  * @returns {null | {start: number, end: number} & ({commandName: string, args: any[], params: Object} | {error: string})}
- *   null when there is no command. start and end are where the block is in the message.
+ *   没有命令时为 null。start 和 end 是代码块在消息中的位置。
  */
 export function parseCommandBlock(message) {
     if (typeof message !== 'string' || !message.includes('```'))
@@ -305,12 +305,12 @@ export function parseCommandBlock(message) {
                 found = { ...position, error: 'The command block must hold one JSON object, with a "name" and "params".' };
             continue;
         }
-        // other key names are common enough to accept
+        // 其他键名也足够常见，可以接受
         const name = json.name ?? json.command;
         const params = json.params ?? json.parameters ?? json.args ?? json.arguments;
         if (!labeled && (typeof name !== 'string' || !commandExists(name.trim())))
             continue;
-        // only models write these blocks, and some commands are for the people running the bot
+        // 只有模型会写这些代码块，而有些命令是给运行机器人的人用的
         if (typeof name === 'string' && getCommand(name.trim())?.operatorOnly)
             found = { ...position, error: `${withoutBang(name.trim())} can only be used by a player, not by you.` };
         else
@@ -319,14 +319,14 @@ export function parseCommandBlock(message) {
     return found;
 }
 
-// JSON on one line, with the spaces people put in: {"name": "stats"}
+// 单行 JSON，保留人们输入的格式：{"name": "stats"}
 function oneLineJson(value) {
     if (value !== null && typeof value === 'object' && !Array.isArray(value))
         return '{' + Object.entries(value).map(([key, v]) => JSON.stringify(key) + ': ' + oneLineJson(v)).join(', ') + '}';
     return JSON.stringify(value);
 }
 
-/** Writes a command the way models are asked to, as a labeled code block. */
+/** 以要求模型使用的方式写一条命令，即带标签的代码块。 */
 export function commandBlock(name, params = {}) {
     const json = Object.keys(params).length > 0 ? { name, params } : { name };
     return '```' + COMMAND_LABEL + '\n' + oneLineJson(json) + '\n```';
@@ -335,8 +335,8 @@ export function commandBlock(name, params = {}) {
 const MAX_SHOWN_PARAM_LENGTH = 250;
 
 /**
- * A param's value as a person would say it: a target is the thing it names, zombie, entity 4312 or (1, 64, -3),
- * and items and their counts are "5 oak_log, 32 cobblestone". Anything else is as it was written.
+ * 参数值以人们会说的方式呈现：目标就是它所指的事物，如 zombie、实体 4312 或 (1, 64, -3)，
+ * 物品及其数量则是 "5 oak_log, 32 cobblestone"。其他内容按原样保留。
  */
 function readableValue(value) {
     if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
@@ -352,7 +352,7 @@ function readableValue(value) {
     return JSON.stringify(value);
 }
 
-/** A short, readable form of a parsed command, for chat.*/
+/** 解析后的命令的简短可读形式，用于聊天。*/
 export function formatCommand(parsed) {
     const params = Object.entries(parsed.params ?? {}).map(([name, value]) => {
         if (typeof value === 'string' && value.length > MAX_SHOWN_PARAM_LENGTH)
@@ -362,18 +362,18 @@ export function formatCommand(parsed) {
     return [withoutBang(parsed.commandName), ...params].join(' ');
 }
 
-// The old syntax, which players can still type in chat: !commandName or !commandName("arg", 1.2, true)
+// 旧语法，玩家仍可在聊天中输入：!commandName 或 !commandName("arg", 1.2, true)
 const legacyRegex = /!(\w+)(?:\(((?:-?\d+(?:\.\d+)?|true|false|"[^"]*"|'[^']*')(?:\s*,\s*(?:-?\d+(?:\.\d+)?|true|false|"[^"]*"|'[^']*'))*)\))?/
 const legacyArgRegex = /-?\d+(?:\.\d+)?|true|false|"[^"]*"|'[^']*'/g;
 
-/** Returns the name of the old-style command in a player's message, like "!stop", or null. */
+/** 返回玩家消息中的旧式命令名称，例如 "!stop"，或返回 null。 */
 export function containsLegacyCommand(message) {
     const match = message.match(legacyRegex);
     return match ? '!' + match[1] : null;
 }
 
 /**
- * Parses an old-style command from a player's message. Arguments are matched to params in the order they are defined.
+ * 从玩家消息中解析旧式命令。参数按定义顺序与形参匹配。
  * @returns {{commandName: string, args: any[], params: Object} | {error: string}}
  */
 export function parseLegacyCommand(message) {
@@ -391,8 +391,8 @@ export function parseLegacyCommand(message) {
     });
     let defined = commandParams(command);
     const params = {};
-    // a param of items and counts takes the rest of the arguments, as pairs: "oak_log", 5, "cobblestone", 32.
-    // an optional param after it, like which chest, can then not be given in this form
+    // 物品及数量类型的参数会接收剩余参数，成对出现："oak_log", 5, "cobblestone", 32。
+    // 其后的可选参数（如指定哪个箱子）在此形式下无法给出
     const counts_at = defined.findIndex(([, param]) => param.type === 'ItemCounts');
     if (counts_at >= 0 && defined.slice(counts_at + 1).every(([, param]) => param.optional))
         defined = defined.slice(0, counts_at + 1);
@@ -420,11 +420,11 @@ export function parseLegacyCommand(message) {
 }
 
 /**
- * Runs a command.
+ * 执行一条命令。
  * @param {Agent} agent
  * @param {{commandName: string, args: any[]} | {error: string} | {name: string, params: Object}} command -
- *   a command from parseCommandBlock, parseLegacyCommand or buildCommand, or a name and params to build one from.
- * @returns {Promise<string | undefined>} what the command reports, or an error message.
+ *   来自 parseCommandBlock、parseLegacyCommand 或 buildCommand 的命令，或用于构建命令的名字和参数。
+ * @returns {Promise<string | undefined>} 命令报告的返回内容，或一条错误消息。
  */
 export async function executeCommand(agent, command) {
     if (command.name !== undefined && command.commandName === undefined)
@@ -436,7 +436,7 @@ export async function executeCommand(agent, command) {
 }
 
 /**
- * Every command the agent can use, described as data, for building a form for each one in the MindServer page.
+ * agent 可用的每一条命令，以数据形式描述，用于在 MindServer 页面为每条命令构建表单。
  * @returns {{name: string, description: string, action: boolean,
  *   params: {name: string, type: string, description: string, optional: boolean, default?: any, domain?: Array}[]}[]}
  */
@@ -458,12 +458,12 @@ export function getCommandSpec() {
 }
 
 export function getCommandDocs(agent) {
-    let docs = `\n*COMMAND DOCS\nYou can use the following commands to perform actions and get information about the world.\n` +
-        `To use a command, end your response with a code block labeled "command" that holds a JSON object with the command's name and params, like this:\n` +
+    let docs = `\n*COMMAND DOCS\n你可以使用以下命令来执行动作并获取世界信息。\n` +
+        `要使用命令，请在你的回复末尾放一个标为 "command" 的代码块，其中包含一个带有命令名和参数的 JSON 对象，就像这样：\n` +
         commandBlock('collectBlocks', { type: 'oak_log', num: 10 }) + '\n' +
-        `Leave out "params" for a command without any, and leave out an optional param to get its default. Use one command per response, at the very end of it: anything after it is ignored. ` +
-        `Only these blocks run commands. Writing a command's name in your message does nothing, so you can mention commands freely, ` +
-        `but don't say you are doing something without the block. Never write the old form with an exclamation mark.\n` +
+        `没有参数的命令省略 "params"；可选参数可以省略以使用其默认值。每次回复只使用一条命令，且必须放在回复的最末尾：其后的任何内容都会被忽略。 ` +
+        `只有这些代码块才会执行命令。在消息里写出命令名不会产生任何效果，所以你可以随意提及命令， ` +
+        `但不要在没有代码块的情况下说你正在做某事。绝不要使用带感叹号的旧形式。\n` +
         TARGET_DOCS;
     for (let command of commandList) {
         if (command.operatorOnly || agent.blocked_actions?.map(withBang).includes(command.name)) {
@@ -472,7 +472,7 @@ export function getCommandDocs(agent) {
         docs += withoutBang(command.name) + ': ' + command.description + '\n';
         const params = commandParams(command);
         if (params.length > 0) {
-            docs += 'Params:\n';
+            docs += '参数：\n';
             for (const [name, param] of params) {
                 docs += `${name}: (${describeType(param)}) ${param.description}\n`;
             }
