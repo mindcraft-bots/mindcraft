@@ -1283,6 +1283,36 @@ test('creative flight watchdog stops a stalled segment that settles within 1.35 
     assert.deepEqual(f.events.filter((event) => ['fly', 'stopFlying'].includes(event)), ['fly', 'stopFlying']);
 });
 
+test('creative flight watchdog accepts final target reach beyond waypoint tolerance', async (t) => {
+    const f = await productionBuildFixture(t, new Map());
+    f.bot.entity.isFlying = true;
+    const target = { x: 0, y: 80, z: 0 };
+    const settled = { x: 0.5, y: 78, z: 0.5 };
+    let waypoint;
+    let settleFlight;
+    f.bot.creative = {
+        flyTo(destination) {
+            f.events.push('fly');
+            waypoint = { x: destination.x, y: destination.y, z: destination.z };
+            return new Promise((resolve) => { settleFlight = resolve; });
+        },
+        stopFlying() {
+            f.events.push('stopFlying');
+            f.bot.entity.position = { ...settled };
+            settleFlight();
+        },
+    };
+
+    assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: target, reviewedSpatialPolicy: reviewedFlightPolicy(), timeoutMs: 10_000,
+    }), true, 'the final segment and access complete without a physical timeout');
+    assert.deepEqual(f.events.filter((event) => ['fly', 'stopFlying'].includes(event)), ['fly', 'stopFlying']);
+    assert.ok(Math.hypot(settled.x - waypoint.x, settled.y - waypoint.y, settled.z - waypoint.z) > 1.35,
+        'the settled pose is outside the waypoint tolerance');
+    assert.ok(Math.hypot(settled.x - (target.x + 0.5), settled.y + f.bot.entity.eyeHeight - (target.y + 0.5),
+        settled.z - (target.z + 0.5)) <= 4.5, 'the settled eye is within edit reach of the target');
+});
+
 test('creative scaffold retreat rejects a stalled flight and an obstructed starting body', async (t) => {
     const target = { x: 32, y: 159, z: 13 };
     const bounds = { min: { x: 30, y: 158, z: 11 }, maxExclusive: { x: 35, y: 164, z: 16 } };
