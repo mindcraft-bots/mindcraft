@@ -236,29 +236,36 @@ test('axis=y placement journals a two-block support stack and retreats off the b
     ], 'both temporary supports retain write-ahead ownership through confirmed cleanup');
 });
 
-test('buildSchematic pauses unstuck during execution and restores it after success or failure', async (t) => {
-    for (const fails of [false, true]) {
-        await t.test(fails ? 'failure' : 'success', async (subtest) => {
+test('schematic build and continuation preserve the unstuck state on success or failure', async (t) => {
+    for (const continuation of [false, true]) for (const initiallyOn of [false, true]) for (const fails of [false, true]) {
+        await t.test(`${continuation ? 'continuation' : 'build'}, initially ${initiallyOn ? 'on' : 'off'}, ${fails ? 'failure' : 'success'}`, async (subtest) => {
             const f = await productionBuildFixture(subtest, new Map([['0,63,0', 'stone']]));
-            let unstuck = true;
+            const build = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', x: 0, y: 64, z: 0 });
+            if (continuation) {
+                assert.match(await executeCommand(f.agent, build), /completed/);
+                assert.ok((await f.memory.read()).record, 'the build remembers a source-bound operation');
+                f.world.set('0,64,0', 'air');
+            }
+            let unstuck = initiallyOn;
             const modeChanges = [];
             f.bot.modes = {
                 isOn: (mode) => mode === 'unstuck' && unstuck,
                 setOn(mode, on) { assert.equal(mode, 'unstuck'); modeChanges.push(on); unstuck = on; },
             };
             const placeBlock = f.bot.placeBlock;
+            let placementAttempts = 0;
             f.bot.placeBlock = (...args) => {
+                placementAttempts++;
                 assert.equal(unstuck, false, 'the background watchdog stays paused through active placement');
                 if (fails) throw new Error('simulated placement failure');
                 return placeBlock(...args);
             };
 
-            const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
-                pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
-            }));
+            const result = await executeCommand(f.agent, continuation ? buildCommand('!continueSchematic', {}) : build);
 
-            assert.equal(unstuck, true, 'the prior mode state is restored in the build finally path');
-            assert.deepEqual(modeChanges, [false, true]);
+            assert.equal(placementAttempts, 1, 'the lifecycle is exercised during an actual placement attempt');
+            assert.equal(unstuck, initiallyOn, 'the prior mode state is preserved in the finally path');
+            assert.deepEqual(modeChanges, initiallyOn ? [false, true] : []);
             assert.match(result, fails ? /failed:.*simulated placement failure/ : /completed/);
         });
     }
