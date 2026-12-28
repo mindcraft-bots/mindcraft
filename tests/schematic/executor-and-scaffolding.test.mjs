@@ -270,7 +270,7 @@ test('elevated execution journals, confirms bottom-to-top pillar placement, buil
 });
 
 test('temporary cleanup retreats from the bot footing at 32,159,13 and removes the full anchor column', async (t) => {
-    const f = elevatedExecutionFixture();
+    const f = elevatedExecutionFixture({ inventory: 3 });
     f.schematic.origin = { x: 32, y: 159, z: 13 };
     f.schematic.cells[0].position = { x: 32, y: 159, z: 13 };
     f.world.set('32,158,13', f.block('stone'));
@@ -279,31 +279,56 @@ test('temporary cleanup retreats from the bot footing at 32,159,13 and removes t
     const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
     const removals = [];
     const retreats = [];
+    const flightDestinations = [];
+    f.bot.creative = {
+        flyTo: (destination) => {
+            flightDestinations.push({ x: destination.x, y: destination.y, z: destination.z });
+            f.bot.entity.position = { x: destination.x, y: destination.y, z: destination.z };
+            return Promise.resolve();
+        },
+        stopFlying() {},
+    };
+    const reachAccess = createSchematicReachAccessAdapter({ bot: f.bot, Vec3Class: f.Vec3Class });
     const result = await executeSchematic(f.bot, f.schematic, {
         Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
-        placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+        placementOptions: { mode: 'delicate', elevation: 3 }, operationMemory: memory,
         operationRecord: { ...testOperationRecord('footing-retreat'), origin: { x: 32, y: 159, z: 13 } },
         placeCell: ({ cell, position }) => { f.world.set(pointKey(position), f.block(cell.name)); },
         removeTemporaryBlock: async ({ position, validateBeforeDig }) => {
             await validateBeforeDig();
-            if (position.y === 160) f.bot.entity.position = { x: 32.5, y: 160, z: 13.5 };
+            if (position.y === 160) {
+                f.bot.game.gameMode = 'creative';
+                f.bot.entity.isFlying = true;
+                f.bot.entity.position = { x: 32.5, y: 160, z: 13.5 };
+            }
             removals.push(pointKey(position));
             f.world.set(pointKey(position), f.block('air'));
         },
-        ensureAccess: ({ position, purpose }) => {
-            if (purpose === 'scaffold-retreat') retreats.push({ ...position, purpose });
-            f.bot.entity.position = { x: position.x + 1.5, y: position.y + 1, z: position.z + 0.5 };
-            return Promise.resolve(true);
+        ensureAccess: (access) => {
+            const { position, purpose } = access;
+            if (purpose === 'scaffold-retreat') {
+                retreats.push({ ...position, purpose });
+                assert.equal(f.world.get('32,159,13').name, 'cobblestone');
+                assert.equal(f.world.get('32,160,13').name, 'air');
+                assert.equal(f.world.get('32,161,13').name, 'air');
+            }
+            return reachAccess(access);
         },
         verifyTemporaryOwnership: () => true,
     });
 
     assert.equal(result.status, 'completed');
     assert.deepEqual(retreats, [{ x: 32, y: 159, z: 13, purpose: 'scaffold-retreat' }]);
-    assert.deepEqual(removals, ['32,160,13', '32,159,13']);
+    assert.ok(flightDestinations.length > 0, 'creative scaffold retreat uses flyTo without requiring solid footing');
+    assert.ok(flightDestinations.every(({ x, y, z }) =>
+        !(Math.floor(x) === 32 && Math.floor(z) === 13 && Math.floor(y) <= 160 && Math.floor(y + 1.8) >= 159)),
+    'every flight destination keeps the bot body clear of the temporary block');
+    assert.deepEqual(removals, ['32,161,13', '32,160,13', '32,159,13']);
     assert.equal(f.world.get('32,159,13').name, 'air');
     assert.equal(f.world.get('32,160,13').name, 'air');
-    assert.deepEqual((await memory.read()).record.temporaryBlocks.map(({ status }) => status), ['removed', 'removed']);
+    assert.equal(f.world.get('32,161,13').name, 'air');
+    assert.equal(f.world.get('32,162,13').name, 'stone');
+    assert.deepEqual((await memory.read()).record.temporaryBlocks.map(({ status }) => status), ['removed', 'removed', 'removed']);
 });
 
 test('temporary cleanup rechecks footing, dependencies, lifecycle, and ownership after approach', async (t) => {
@@ -949,6 +974,49 @@ test('creative access bounds standoff attempts per action and stops retrying aft
     await assert.rejects(createSchematicReachAccessAdapter({ bot: cancelled.bot, maxAttempts: 3 })(target),
         /lifecycle or world changed/);
     assert.equal(cancelled.events.filter((event) => event === 'fly').length, 1);
+});
+
+test('creative scaffold retreat rejects a stalled flight and an obstructed starting body', async (t) => {
+    const target = { x: 32, y: 159, z: 13 };
+    const bounds = { min: { x: 30, y: 158, z: 11 }, maxExclusive: { x: 35, y: 164, z: 16 } };
+    const start = { x: 32.5, y: 160, z: 13.5 };
+    const stuck = await productionBuildFixture(t, new Map([['32,159,13', 'stone']]), {
+        dimensionHeight: 320, botPosition: start, onFly: () => {},
+    });
+    stuck.bot.entity.isFlying = true;
+    await assert.rejects(createSchematicReachAccessAdapter({ bot: stuck.bot })({
+        position: target, purpose: 'scaffold-retreat', reviewedSpatialPolicy: reviewedFlightPolicy([], bounds),
+    }), /creative flight did not establish safe reach/);
+    assert.equal(stuck.events.filter((event) => event === 'fly').length, 1);
+    assert.deepEqual(stuck.bot.entity.position, start, 'a stalled flight cannot claim a retreat off the footing');
+
+    const obstructed = await productionBuildFixture(t, new Map([
+        ['32,159,13', 'stone'], ['32,161,13', 'stone'],
+    ]), { dimensionHeight: 320, botPosition: start, onFly: () => {} });
+    obstructed.bot.entity.isFlying = true;
+    await assert.rejects(createSchematicReachAccessAdapter({ bot: obstructed.bot })({
+        position: target, purpose: 'scaffold-retreat',
+        reviewedSpatialPolicy: reviewedFlightPolicy([{ position: { x: 32, y: 161, z: 13 }, name: 'stone' }], bounds),
+    }), /no collision-safe creative flight route/);
+    assert.equal(obstructed.events.includes('fly'), false, 'a flight cannot start inside an occupied head cell');
+});
+
+test('grounded scaffold retreat still uses an adjacent confirmed support', async (t) => {
+    const world = new Map([['32,159,13', 'stone'], ['31,159,13', 'stone']]);
+    const f = await productionBuildFixture(t, world, {
+        dimensionHeight: 320, botPosition: { x: 32.5, y: 160, z: 13.5 },
+    });
+    f.bot.registry = minecraftData('1.21.6');
+    f.bot.pathfinder = {
+        setMovements() {}, setGoal() {},
+        goto(goal) { f.bot.entity.position = { x: goal.x + 0.5, y: goal.y, z: goal.z + 0.5 }; },
+    };
+    const bounds = { min: { x: 30, y: 158, z: 11 }, maxExclusive: { x: 35, y: 164, z: 16 } };
+    assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: { x: 32, y: 159, z: 13 }, purpose: 'scaffold-retreat',
+        reviewedSpatialPolicy: reviewedFlightPolicy([], bounds),
+    }), true);
+    assert.deepEqual(f.bot.entity.position, { x: 31.5, y: 160, z: 13.5 });
 });
 
 test('creative flight accepts a high-altitude standoff with empty air beneath the bot', async (t) => {

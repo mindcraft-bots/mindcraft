@@ -412,6 +412,23 @@ function safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy) 
     });
 }
 
+function scaffoldFlightPoseClear(bot, feet, position) {
+    const halfWidth = Number.isFinite(bot.entity?.width) && bot.entity.width > 0 ? bot.entity.width / 2 : 0.3;
+    const bodyHeight = Number.isFinite(bot.entity?.height) && bot.entity.height > 0 ? bot.entity.height : 1.8;
+    if (!feet || ![feet.x, feet.y, feet.z].every(Number.isFinite)) return false;
+    const overlapsTemporaryBlock = feet.x + halfWidth > position.x && feet.x - halfWidth < position.x + 1 &&
+        feet.y + bodyHeight > position.y && feet.y < position.y + 1 &&
+        feet.z + halfWidth > position.z && feet.z - halfWidth < position.z + 1;
+    const standsOnTemporaryBlock = Math.floor(feet.x) === position.x && Math.floor(feet.z) === position.z &&
+        Math.floor(feet.y) - 1 === position.y;
+    return !overlapsTemporaryBlock && !standsOnTemporaryBlock;
+}
+
+function safeScaffoldFlightStandoff(bot, position, Vec3Class, reviewedSpatialPolicy) {
+    return safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy).filter((feet) =>
+        scaffoldFlightPoseClear(bot, { x: feet.x + 0.5, y: feet.y, z: feet.z + 0.5 }, position));
+}
+
 function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatialPolicy) {
     const bounds = reviewedSpatialPolicy?.bounds;
     if (!bounds?.min || !bounds?.maxExclusive || !Array.isArray(reviewedSpatialPolicy.footprint)) return false;
@@ -810,13 +827,15 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
         if (!['placement-reference', 'scaffold-retreat'].includes(purpose) &&
             schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH) return true;
         const canFly = resolveSchematicCapabilities(bot).canPlaceMidAir;
-        if (!['placement-reference', 'scaffold-retreat'].includes(purpose) && canFly &&
+        if (purpose !== 'placement-reference' && canFly &&
             typeof bot.creative?.flyTo === 'function' && typeof bot.creative?.stopFlying === 'function') {
             if (!reviewedSpatialPolicy?.bounds?.min || !reviewedSpatialPolicy?.bounds?.maxExclusive ||
                 !Array.isArray(reviewedSpatialPolicy.footprint)) {
                 throw new Error('creative flight requires a reviewed access envelope and schematic footprint');
             }
-            const standoffs = safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy);
+            const standoffs = purpose === 'scaffold-retreat'
+                ? safeScaffoldFlightStandoff(bot, position, Vec3Class, reviewedSpatialPolicy)
+                : safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy);
             if (!standoffs.length) throw new Error('no collision-safe creative flight standoff is available');
             const routeCandidates = [];
             for (const spot of standoffs) {
@@ -899,7 +918,8 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                         break;
                     }
                 }
-                if (routeEstablished && schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH) {
+                if (routeEstablished && schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH &&
+                    (purpose !== 'scaffold-retreat' || scaffoldFlightPoseClear(bot, bot.entity.position, position))) {
                     moved = true;
                     break;
                 }
