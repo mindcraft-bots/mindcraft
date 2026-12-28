@@ -1675,8 +1675,12 @@ test('schematic suite inventory and npm runners contain only current destination
     assert.equal(directoryEntries.includes('coverage-migration.md'), false,
         'the migration ledger is absent');
     const manifest = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-    const expectedRunner = 'node --test tests/schematic/*.test.mjs';
-    assert.equal(manifest.scripts['test:schematic'], expectedRunner);
+    assert.equal(manifest.scripts.test,
+        'node --test --test-reporter=dot "tests/unit/*.test.js" && npm run test:schematic');
+    assert.equal(manifest.scripts['test:schematic'],
+        'node --test --test-reporter=dot tests/schematic/*.test.mjs');
+    assert.equal(manifest.scripts['test:ownership'],
+        'node --test --test-reporter=dot tests/schematic/recovery-and-memory.test.mjs tests/schematic/commands-and-grammar.test.mjs tests/ownership.test.mjs');
 
     const supersededSuites = [
         'anchor-placement.test.mjs', 'candidate-generator.test.mjs', 'catalog.test.mjs', 'chat-ingress.test.mjs',
