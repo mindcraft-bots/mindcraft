@@ -627,30 +627,27 @@ function resolveTemporaryScaffoldItem(bot) {
 
 async function ensureCreativeHotbarItem(bot, name, temporarySlot) {
     if (bot.game?.gameMode !== 'creative' || typeof bot.creative?.setInventorySlot !== 'function' || !temporarySlot) return null;
-    temporarySlot.items ??= new Map();
-    let itemSlot = temporarySlot.items.get(name);
+    let itemSlot = temporarySlot.item;
     if (!itemSlot) {
-        const slots = bot.inventory?.slots;
-        const hotbar = Array.from({ length: 9 }, (_, index) => 36 + index);
-        const occupiedByBuild = new Set([...temporarySlot.items.values()].map(({ slot }) => slot));
-        const slot = hotbar.find((candidate) => !occupiedByBuild.has(candidate) && !slots?.[candidate]) ??
-            hotbar.find((candidate) => !occupiedByBuild.has(candidate));
-        if (!Number.isSafeInteger(slot)) throw new Error('no creative hotbar slot is available for schematic placement');
-        itemSlot = { slot, previous: slots?.[slot] ?? null, item: makeItem(name, 64) };
-        temporarySlot.items.set(name, itemSlot);
-        await bot.creative.setInventorySlot(slot, itemSlot.item);
+        itemSlot = { slot: 36, previous: bot.inventory?.slots?.[36] ?? null, name: null, item: null };
+        temporarySlot.item = itemSlot;
+    }
+    if (itemSlot.name !== name) {
+        itemSlot.name = name;
+        itemSlot.item = makeItem(name, 64);
+        await bot.creative.setInventorySlot(itemSlot.slot, itemSlot.item);
     }
     return bot.inventory?.findInventoryItem?.(name) ?? bot.inventory?.slots?.[itemSlot.slot] ??
         Object.assign(makeItem(name, 64), { slot: itemSlot.slot });
 }
 
 async function clearCreativeHotbarItem(bot, temporarySlot) {
-    for (const { slot, previous } of [...(temporarySlot?.items?.values?.() ?? [])].reverse()) {
-        if (previous) await bot.creative.setInventorySlot(slot, previous);
-        else if (typeof bot.creative?.clearSlot === 'function') await bot.creative.clearSlot(slot);
-        else if (typeof bot.creative?.setInventorySlot === 'function') await bot.creative.setInventorySlot(slot, null);
-    }
-    temporarySlot?.items?.clear?.();
+    const itemSlot = temporarySlot?.item;
+    if (!itemSlot) return;
+    if (itemSlot.previous) await bot.creative?.setInventorySlot?.(itemSlot.slot, itemSlot.previous);
+    else if (typeof bot.creative?.clearSlot === 'function') await bot.creative.clearSlot(itemSlot.slot);
+    else if (typeof bot.creative?.setInventorySlot === 'function') await bot.creative.setInventorySlot(itemSlot.slot, null);
+    temporarySlot.item = null;
 }
 
 function safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy) {
@@ -1513,8 +1510,9 @@ function validateContinuationSupport({ bot, cell }) {
 async function buildSchematic(agent, { pack, name, prefix, format, mode, orientation, x, y, z,
     radius, threshold, strategy, step, selection, bisectDepth, search, elevation, lift }) {
     let build;
+    let operationBot;
     let stopWatchingTemporaryBlocks = null;
-    const temporaryCreativeSlot = { items: new Map() };
+    const temporaryCreativeSlot = { item: null };
     const temporaryOwnership = new Map();
     try {
         build = await prepareSchematicBuild(agent, pack, name, format, {
@@ -1528,6 +1526,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         build = { ...build, requestSource: agent._schematicCommandSource };
         schematicBuilds.set(agent, build);
         const bot = agent.bot;
+        operationBot = bot;
         if (bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function') {
             const material = resolveTemporaryScaffoldItem(bot);
             const itemName = material && resolveSchematicPlacementItemName(material, bot.registry);
@@ -1569,12 +1568,16 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                 contentFingerprint: build.sourceFingerprint },
             sourceIdentity: { path: build.entry.path, format: build.entry.format, version: build.entry.version, fingerprint: build.sourceFingerprint },
             Vec3Class: Vec3,
-            placeCell: (options) => placeSchematicCell({ ...options, ensureAccess,
-                ensureCreativeScaffoldItem: (materialName) => ensureCreativeHotbarItem(bot, materialName, temporaryCreativeSlot),
-                onTemporaryPlaced: options.temporary
-                    ? ({ position, expectedState }) => temporaryOwnership.set(`${position.x},${position.y},${position.z}`, expectedState)
-                    : undefined,
-            }),
+            placeCell: async (options) => {
+                const result = await placeSchematicCell({ ...options, ensureAccess,
+                    ensureCreativeScaffoldItem: (materialName) => ensureCreativeHotbarItem(bot, materialName, temporaryCreativeSlot),
+                    onTemporaryPlaced: options.temporary
+                        ? ({ position, expectedState }) => temporaryOwnership.set(`${position.x},${position.y},${position.z}`, expectedState)
+                        : undefined,
+                });
+                if (bot.game?.gameMode === 'creative') await new Promise((resolve) => setTimeout(resolve, 50));
+                return result;
+            },
             settle: settleSchematicCell,
             removeTemporaryBlock: (options) => removeTemporarySchematicBlock({ ...options, ensureAccess }),
             ensureAccess,
@@ -1619,7 +1622,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
     } finally {
         stopWatchingTemporaryBlocks?.();
         temporaryOwnership.clear();
-        await clearCreativeHotbarItem(agent.bot, temporaryCreativeSlot);
+        await clearCreativeHotbarItem(operationBot ?? agent.bot, temporaryCreativeSlot);
         if (schematicBuilds.get(agent) === build) schematicBuilds.delete(agent);
     }
 }
@@ -1670,6 +1673,8 @@ async function findSchematicSite(agent, { pack, name, prefix, format, mode, orie
 async function continueSchematic(agent) {
     let stopWatchingTemporaryBlocks = null;
     let operationOwnedTemporary = null;
+    let operationBot;
+    const temporaryCreativeSlot = { item: null };
     try {
         const source = agent._schematicCommandSource;
         if (typeof source !== 'string' || !source || source === agent.name || serverProxy.isOtherAgent(source)) {
@@ -1677,6 +1682,7 @@ async function continueSchematic(agent) {
         }
         const memory = operationMemory(agent);
         const bot = agent.bot;
+        operationBot = bot;
         const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });
         operationOwnedTemporary = new Set();
         const temporaryPositionKey = ({ x, y, z }) => `${x},${y},${z}`;
@@ -1716,11 +1722,13 @@ async function continueSchematic(agent) {
             },
             Vec3Class: Vec3,
             placeCell: async (options) => {
-                const result = await placeSchematicCell({ ...options, ensureAccess: (access) => reachAccess({ ...access,
+                const result = await placeSchematicCell({ ...options, ensureCreativeScaffoldItem: (materialName) =>
+                    ensureCreativeHotbarItem(bot, materialName, temporaryCreativeSlot), ensureAccess: (access) => reachAccess({ ...access,
                     validateLifecycle: () => { access.validateLifecycle?.(); if (!currentContext() || agent.bot !== bot) {
                         throw new Error('schematic continuation lifecycle changed during physical access');
                     } } }) });
                 if (options.temporary === true) operationOwnedTemporary.add(temporaryPositionKey(options.position ?? options.cell.position));
+                if (bot.game?.gameMode === 'creative') await new Promise((resolve) => setTimeout(resolve, 50));
                 return result;
             },
             removeTemporaryBlock: (options) => removeTemporarySchematicBlock({ ...options, ensureAccess: (access) =>
@@ -1753,6 +1761,7 @@ async function continueSchematic(agent) {
     } finally {
         stopWatchingTemporaryBlocks?.();
         operationOwnedTemporary?.clear();
+        await clearCreativeHotbarItem(operationBot ?? agent.bot, temporaryCreativeSlot);
     }
 }
 

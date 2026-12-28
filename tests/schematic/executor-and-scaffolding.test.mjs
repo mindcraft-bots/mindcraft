@@ -1345,6 +1345,41 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
     assert.equal(f.world.get('0,146,0'), 'stone', 'the ground anchor remains intact');
 });
 
+test('creative builds reuse slot 36 for five consecutive same-material placements and clear it on completion', async (t) => {
+    const terrain = new Map(Array.from({ length: 5 }, (_, x) => [`${x},63,0`, 'stone']));
+    const f = await productionBuildFixture(t, terrain, { schematicWidth: 5, inventoryItems: [] });
+    f.bot.game.gameMode = 'creative';
+    useVersion(f.bot.version);
+    f.bot.inventory.slots = Array(45).fill(null);
+    f.bot.inventory.items = () => [];
+    f.bot.inventory.findInventoryItem = (name) => name === 'dirt' ? { name: 'dirt' } :
+        f.bot.inventory.slots.find((item) => item?.name === name) ?? null;
+    const slotWrites = [];
+    const slotClears = [];
+    f.bot.creative = {
+        setInventorySlot(slot, item) {
+            slotWrites.push({ slot, name: item?.name ?? null });
+            f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
+            return Promise.resolve();
+        },
+        clearSlot(slot) {
+            slotClears.push(slot);
+            f.bot.inventory.slots[slot] = null;
+            return Promise.resolve();
+        },
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.equal(f.counts().placements, 5, 'all five consecutive cells are placed');
+    assert.deepEqual(slotWrites, [{ slot: 36, name: 'stone' }], 'the same synthesized material is written once');
+    assert.deepEqual(slotClears, [36], 'the operation clears its temporary slot once during final cleanup');
+    assert.equal(f.bot.inventory.slots[36], null, 'slot 36 is empty when the operation completes');
+});
+
 test('creative multi-block stair builds reserve registry materials without carried inventory', async (t) => {
     for (const initialStairs of [0, 1]) {
         await t.test(`${initialStairs} carried stair items`, async (subtest) => {
