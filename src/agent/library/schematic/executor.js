@@ -29,14 +29,59 @@ function sameSnapshot(left, right) {
         sameProperties(left.properties, right.properties));
 }
 
-function reconcileServerDefaultedCells(plan, snapshots, serverDefaultedCells) {
+function serverDefaultedPropertyKeys(cell, observed) {
+    const expectedProperties = cell.properties ?? {};
+    const actualProperties = observed.properties ?? {};
+    if (cell.name === 'cocoa') {
+        return new Set('age' in expectedProperties || 'age' in actualProperties ? ['age'] : []);
+    }
+    const keys = new Set([...Object.keys(expectedProperties), ...Object.keys(actualProperties)].filter((key) =>
+        typeof expectedProperties[key] !== typeof actualProperties[key] || expectedProperties[key] !== actualProperties[key]));
+    return keys;
+}
+
+function matchesServerDefaultedProperties(snapshot, cell, propertyKeys) {
+    if (!snapshot || snapshot.name !== cell.name || !propertyKeys?.size) return false;
+    const expectedProperties = cell.properties ?? {};
+    const actualProperties = snapshot.properties ?? {};
+    const unrelatedKeys = new Set([...Object.keys(expectedProperties), ...Object.keys(actualProperties)]);
+    for (const key of propertyKeys) unrelatedKeys.delete(key);
+    const sameUnrelatedProperties = [...unrelatedKeys].every((key) =>
+        typeof expectedProperties[key] === typeof actualProperties[key] && expectedProperties[key] === actualProperties[key]);
+    const defaultedPropertyChanged = [...propertyKeys].some((key) =>
+        typeof expectedProperties[key] !== typeof actualProperties[key] || expectedProperties[key] !== actualProperties[key]);
+    return sameUnrelatedProperties && (defaultedPropertyChanged || snapshot.stateId === cell.stateId);
+}
+
+function schematicCellSatisfiedWithDefaults(snapshot, cell, serverDefaultedProperties) {
+    return schematicCellSatisfied(snapshot, cell) ||
+        matchesServerDefaultedProperties(snapshot, cell, serverDefaultedProperties.get(cell.index));
+}
+
+function sameServerDefaultedSnapshot(previous, live, cell, propertyKeys) {
+    if (sameSnapshot(previous, live)) return true;
+    if (!/^(?:cocoa|(?:[a-z0-9]+_)*candle|(?:[a-z0-9]+_)*campfire)$/.test(cell.name) ||
+        !matchesServerDefaultedProperties(live, cell, propertyKeys) ||
+        !sameSnapshot(previous, { ...live, stateId: previous.stateId, properties: previous.properties })) return false;
+    const keys = new Set([...Object.keys(previous.properties), ...Object.keys(live.properties)]);
+    let changed = false;
+    for (const key of keys) {
+        if (typeof previous.properties[key] !== typeof live.properties[key] || previous.properties[key] !== live.properties[key]) {
+            if (!propertyKeys.has(key)) return false;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+function reconcileServerDefaultedCells(plan, snapshots, serverDefaultedCells, serverDefaultedProperties) {
     if (!serverDefaultedCells.size) return plan;
     return Object.freeze({ ...plan, cells: Object.freeze(plan.cells.map((cell) => {
         if (!serverDefaultedCells.has(cell.index)) return cell;
         const observed = snapshots[cell.index];
-        if (!observed || observed.name !== cell.name) {
+        if (!matchesServerDefaultedProperties(observed, cell, serverDefaultedProperties.get(cell.index))) {
             throw executionError('SCHEMATIC_EDIT_UNCERTAIN',
-                `Server-defaulted placement changed the block name at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                `Server-defaulted placement changed an unrelated state at ${cell.position.x},${cell.position.y},${cell.position.z}`);
         }
         return Object.freeze({ ...cell, stateId: observed.stateId, properties: observed.properties });
     })) });
@@ -1091,16 +1136,33 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
 
         const completed = new Set();
         const serverDefaultedCells = new Set();
+        const serverDefaultedProperties = new Map();
         const placementCells = placementOrder
             ? placementOrder.map((index) => plan.cells[index])
             : plan.cells;
         const orderedCells = orderCellsWithinLayers(placementCells);
+        const placementPositionByIndex = new Map(orderedCells.map((cell) => [cell.index, cell.position]));
+        const refreshServerDefaultedSnapshots = () => {
+            for (const index of serverDefaultedCells) {
+                if (!completed.has(index)) continue;
+                check();
+                const position = placementPositionByIndex.get(index) ?? plan.cells[index].position;
+                const live = readExact(bot, Vec3Class, position);
+                if (!sameServerDefaultedSnapshot(snapshots[index], live, plan.cells[index], serverDefaultedProperties.get(index))) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED',
+                        `A server-defaulted cell changed an unrelated state at ${position.x},${position.y},${position.z}`);
+                }
+                snapshots[index] = live;
+                executionSnapshots[index] = live;
+            }
+        };
         let accessCalls = 0;
         for (const plannedCell of orderedCells) {
             const cell = candidate.dx === 0 && candidate.dz === 0 ? plannedCell : Object.freeze({ ...plannedCell,
                 position: Object.freeze({ x: plannedCell.position.x + candidate.dx, y: plannedCell.position.y,
                     z: plannedCell.position.z + candidate.dz }) });
             check();
+            refreshServerDefaultedSnapshots();
             let expected = snapshots[cell.index];
             if (continuationCandidate) {
                 if (schematicCellSatisfied(expected, cell)) { completed.add(cell.index); continue; }
@@ -1137,7 +1199,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             if (mode === 'delicate') {
                 const currentSnapshots = [...snapshots];
                 currentSnapshots[cell.index] = expected;
-                const reconciledPlan = reconcileServerDefaultedCells(plan, currentSnapshots, serverDefaultedCells);
+                const reconciledPlan = reconcileServerDefaultedCells(plan, currentSnapshots, serverDefaultedCells,
+                    serverDefaultedProperties);
                 const supportCandidate = reconciledPlan === plan ? candidate : Object.freeze({ ...candidate,
                     site: Object.freeze({ ...candidate.site, plan: reconciledPlan }) });
                 await validateDelicatePlacementSupport(bot, supportCandidate, currentSnapshots,
@@ -1235,20 +1298,33 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             if (!schematicCellMatches(placed, cell) && !acceptedServerState) {
                 throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Placement was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
-            if (acceptedServerState && !schematicCellMatches(placed, cell)) serverDefaultedCells.add(cell.index);
+            if (acceptedServerState) {
+                const defaultedProperties = serverDefaultedPropertyKeys(cell, placed);
+                if (cell.name === 'cocoa' && !schematicCellMatches(placed, cell) &&
+                    !matchesServerDefaultedProperties(placed, cell, defaultedProperties)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED',
+                        `A server-defaulted cell changed an unrelated state at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                }
+                if (!schematicCellMatches(placed, cell) || defaultedProperties.size) {
+                    serverDefaultedCells.add(cell.index);
+                    serverDefaultedProperties.set(cell.index, defaultedProperties);
+                }
+            }
             snapshots[cell.index] = placed;
             executionSnapshots[cell.index] = placed;
             completed.add(cell.index);
         }
 
-        const finalPlan = reconcileServerDefaultedCells(plan, snapshots, serverDefaultedCells);
+        refreshServerDefaultedSnapshots();
+        const finalPlan = reconcileServerDefaultedCells(plan, snapshots, serverDefaultedCells, serverDefaultedProperties);
         const finalCandidate = { ...candidate,
             site: { ...candidate.site, plan: finalPlan, snapshots: Object.freeze(snapshots) } };
         const finalValidation = mode === 'raise' ? revalidateRaiseCompletedSite(bot, finalCandidate, lifecycleOptions) :
             await (mode === 'clearing' ? revalidateClearingSchematicSite : revalidateDelicateSchematicSite)(bot,
                 finalCandidate, lifecycleOptions);
         check();
-        if (finalValidation.snapshots.some((snapshot, index) => !schematicCellSatisfied(snapshot, finalPlan.cells[index]))) {
+        if (finalValidation.snapshots.some((snapshot, index) =>
+            !schematicCellSatisfiedWithDefaults(snapshot, finalPlan.cells[index], serverDefaultedProperties))) {
             throw executionError('SCHEMATIC_SITE_CHANGED', 'Final build-volume validation found an unexpected state');
         }
         await cleanupOnce();

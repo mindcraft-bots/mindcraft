@@ -1306,7 +1306,15 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         { x: position.x + offset[0], y: position.y + offset[1], z: position.z + offset[2] }, Vec3Class) &&
         !schematicAir.has(block.name));
     let support;
-    if (cell.properties?.axis === 'y' && !temporary &&
+    if (cell.properties?.axis === 'y' && !temporary) {
+        const belowPosition = { x: position.x, y: position.y - 1, z: position.z };
+        const below = solidAccessSupport(bot, belowPosition, Vec3Class);
+        const belowProperties = typeof below?.getProperties === 'function' ? below.getProperties() : below?.properties ?? {};
+        if (below && belowProperties.axis === 'y') {
+            support = { offset: [0, -1, 0], block: below, face: new Vec3Class(0, 1, 0) };
+        }
+    }
+    if (cell.properties?.axis === 'y' && !temporary && !support &&
         !findSafeSupport(orderedSupports.filter(({ offset }) => offset[0] === 0 && offset[2] === 0)) &&
         typeof placeTemporaryBlock === 'function' && typeof removeAccessTemporaryBlock === 'function' && temporaryBlockLimit > 0) {
         const below = { x: position.x, y: position.y - 1, z: position.z };
@@ -1528,7 +1536,7 @@ function schematicPlacementYaw(cell) {
     const facing = cell.properties?.facing;
     const yaw = minecraftYawForFacing(facing);
     if (yaw === undefined) return undefined;
-    const towardPlayerFamily = /(?:stairs|trapdoor|glazed_terracotta)$/.test(cell.name);
+    const towardPlayerFamily = /(?:_trapdoor|_glazed_terracotta|(?:furnace|smoker|observer|repeater|comparator))$/.test(cell.name);
     return towardPlayerFamily ? minecraftYawForFacing({ north: 'south', east: 'west', south: 'north', west: 'east' }[facing]) : yaw;
 }
 
@@ -1713,7 +1721,17 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                     const key = `${position.x},${position.y},${position.z}`;
                     const confirmation = consumePendingTemporaryConfirmation(pendingTemporaryConfirmations, oldBlock, newBlock);
                     if (confirmation) temporaryOwnership.set(confirmation.key, confirmation.expected);
-                    else temporaryOwnership.delete(key);
+                    else {
+                        const newName = newBlock?.name?.replace(/^minecraft:/, '');
+                        let redundant = false;
+                        try {
+                            redundant = Number.isSafeInteger(oldBlock?.stateId) && oldBlock.stateId >= 0 &&
+                                samePlacementState(oldBlock, newBlock);
+                        } catch { /* Unreadable state cannot establish a redundant update. */ }
+                        if (!redundant || temporaryOwnership.get(key) !== `minecraft:${newName}`) {
+                            temporaryOwnership.delete(key);
+                        }
+                    }
                 }
             };
             bot.on('blockUpdate', onBlockUpdate);

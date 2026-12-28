@@ -113,6 +113,113 @@ test('delicate execution reconciles only the placed same-name cell with server-d
         } }), { code: 'SCHEMATIC_EDIT_UNCERTAIN' });
 });
 
+test('cocoa age advances after placement without relaxing unrelated schematic properties', async () => {
+    const f = executionFixture({ names: ['cocoa', 'torch'] });
+    f.schematic.cells[0].properties = { age: '0', facing: 'north' };
+    f.world.set('1,63,0', f.block('stone'));
+    const placements = [];
+    const cocoaDefinition = f.bot.registry.blocksByName.cocoa;
+    f.bot.registry.blocksByStateId[100] = cocoaDefinition;
+    f.bot.registry.blocksByStateId[101] = cocoaDefinition;
+    const cocoa = (age, facing = 'north') => {
+        const properties = { age, facing };
+        const stateId = age === '0' ? cocoaDefinition.stateId : 99 + Number(age);
+        return { ...f.block('cocoa'), stateId, properties, getProperties: () => properties };
+    };
+    const result = await executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+        placeCell: ({ cell, position }) => {
+            placements.push(cell.name);
+            if (cell.name === 'cocoa') {
+                f.world.set(pointKey(position), cocoa('0'));
+                return { serverDeterminesState: true };
+            }
+            f.world.set('0,64,0', cocoa('2'));
+            f.world.set(pointKey(position), f.block(cell.name));
+        } });
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(placements, ['cocoa', 'torch']);
+    assert.equal(f.world.get('0,64,0').properties.age, '2', 'the live cocoa age is retained after later cells build');
+
+    const unrelated = executionFixture({ names: ['cocoa'] });
+    unrelated.schematic.cells[0].properties = { age: '0', facing: 'north' };
+    await assert.rejects(executeSchematic(unrelated.bot, unrelated.schematic, { Vec3Class: unrelated.Vec3Class,
+        config: {}, now: () => 0, yieldControl: async () => {}, cleanup: () => {},
+        placementOptions: { mode: 'delicate' },
+        placeCell: ({ position }) => {
+            const properties = { age: '0', facing: 'east' };
+            unrelated.world.set(pointKey(position), { ...unrelated.block('cocoa'), properties,
+                getProperties: () => properties });
+            return { serverDeterminesState: true };
+        } }), { code: 'SCHEMATIC_SITE_CHANGED' });
+});
+
+test('server-defaulted live changes are limited to recorded properties and owned placements', async (t) => {
+    for (const name of ['candle', 'soul_campfire']) {
+        for (const unrelated of [false, true]) {
+            await t.test(`${name}: ${unrelated ? 'reject unrelated change' : 'accept recorded change'}`, async () => {
+                const f = executionFixture({ names: [name, 'torch'] });
+                f.schematic.cells[0].properties = { lit: 'true', waterlogged: 'false' };
+                f.world.set('1,63,0', f.block('stone'));
+                const state = (lit, waterlogged = 'false') => {
+                    const properties = { lit, waterlogged };
+                    return { ...f.block(name), properties, getProperties: () => properties };
+                };
+                const execution = executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+                    yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+                    placeCell: ({ cell, position }) => {
+                        if (cell.name === name) {
+                            f.world.set(pointKey(position), state('false'));
+                            return { serverDeterminesState: true };
+                        }
+                        f.world.set('0,64,0', state('true', unrelated ? 'true' : 'false'));
+                        f.world.set(pointKey(position), f.block(cell.name));
+                    } });
+                if (unrelated) await assert.rejects(execution, { code: 'SCHEMATIC_SITE_CHANGED' });
+                else assert.equal((await execution).status, 'completed');
+            });
+        }
+    }
+
+    for (const change of ['facing', 'attached']) {
+        await t.test(`cocoa: reject changed ${change} after placement`, async () => {
+            const f = executionFixture({ names: ['cocoa', 'torch'] });
+            f.schematic.cells[0].properties = { age: '0', facing: 'north' };
+            f.world.set('1,63,0', f.block('stone'));
+            const cocoa = (age, facing, entity = null) => {
+                const properties = { age, facing };
+                return { ...f.block('cocoa'), properties, entity, getProperties: () => properties };
+            };
+            await assert.rejects(executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class,
+                config: {}, now: () => 0, yieldControl: async () => {}, cleanup: () => {},
+                placementOptions: { mode: 'delicate' }, placeCell: ({ cell, position }) => {
+                    if (cell.name === 'cocoa') {
+                        f.world.set(pointKey(position), cocoa('1', 'north'));
+                        return { serverDeterminesState: true };
+                    }
+                    f.world.set('0,64,0', cocoa('2', change === 'facing' ? 'east' : 'north',
+                        change === 'attached' ? { data: 1 } : null));
+                    f.world.set(pointKey(position), f.block(cell.name));
+                } }), { code: 'SCHEMATIC_SITE_CHANGED' });
+        });
+    }
+
+    const unplaced = executionFixture({ names: ['cocoa', 'stone'] });
+    unplaced.schematic.cells[0].properties = { age: '0', facing: 'north' };
+    unplaced.world.set('1,63,0', unplaced.block('stone'));
+    const placements = [];
+    await assert.rejects(executeSchematic(unplaced.bot, unplaced.schematic, { Vec3Class: unplaced.Vec3Class,
+        config: {}, now: () => 0, yieldControl: async () => {}, cleanup: () => {},
+        placementOptions: { mode: 'delicate' }, placeCell: ({ cell, position }) => {
+            placements.push(cell.name);
+            unplaced.world.set(pointKey(position), unplaced.block(cell.name));
+            const properties = { age: '2', facing: 'north' };
+            unplaced.world.set('0,64,0', { ...unplaced.block('cocoa'), properties, getProperties: () => properties });
+        } }), { code: 'SCHEMATIC_SITE_CHANGED' });
+    assert.deepEqual(placements, ['stone']);
+});
+
 test('same-layer jungle log precedes cocoa so cocoa attaches to the supported side', async () => {
     const f = executionFixture({ names: ['cocoa', 'jungle_log'] });
     f.schematic.origin = { x: 32, y: 160, z: 13 };
@@ -162,6 +269,35 @@ test('axis=y placement prefers top or bottom support before horizontal side face
     assert.ok([63, 65].includes(reference.position.y), 'the selected reference is on the log axis');
     assert.deepEqual(reference.face, { x: 0, y: reference.position.y === 63 ? 1 : -1, z: 0 },
         'placement uses the corresponding vertical face vector');
+});
+
+test('axis=y vertical chains stack directly on an existing axis=y chain block', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'oak_log']]), {
+        schematicState: 'oak_log[axis=y]', allowTemporaryRemoval: true,
+    });
+    useVersion(f.bot.version);
+    const readBlock = f.bot.blockAt.bind(f.bot);
+    f.bot.blockAt = (position) => {
+        const block = readBlock(position);
+        if (block.name !== 'oak_log') return block;
+        const properties = { axis: 'y' };
+        return { ...block, properties, getProperties: () => properties };
+    };
+    const references = [];
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    f.bot.placeBlock = (support, face) => {
+        references.push({ position: { ...support.position }, face: { x: face.x, y: face.y, z: face.z } });
+        return placeBlock(support, face);
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.deepEqual(references, [{ position: { x: 0, y: 63, z: 0 }, face: { x: 0, y: 1, z: 0 } }]);
+    assert.equal(f.counts().placements, 1, 'direct vertical stacking needs only the authored placement');
+    assert.equal(f.world.get('0,64,0'), 'oak_log');
 });
 
 test('axis=y mid-air placement journals a temporary bottom support, attaches upward, and removes it immediately', async (t) => {
@@ -1480,79 +1616,95 @@ test('creative elevated builds anchor from the ground and clean the temporary sh
     assert.equal(f.world.get('0,145,0'), 'stone', 'the ground support remains intact');
 });
 
-test('buildChain scaffold air-to-dirt confirmations preserve ownership through cleanupOnce', async (t) => {
-    const ground = new Map(Array.from({ length: 15 }, (_, index) => [`${index - 2},63,0`, 'stone']));
-    const f = await productionBuildFixture(t, ground, {
-        botPosition: { x: 12.5, y: 64, z: 0.5 }, allowTemporaryRemoval: true,
-        schematicState: 'jungle_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]',
-    });
-    useVersion(f.bot.version);
-    const registry = minecraftData(f.bot.version);
-    f.bot.registry = { ...registry, version: { ...registry.version, dataVersion: 1234 },
-        dimensionsByName: f.bot.registry.dimensionsByName };
-    const blockAt = f.bot.blockAt.bind(f.bot);
-    f.bot.blockAt = (position) => {
-        const block = blockAt(position);
-        const properties = block.name === 'jungle_stairs'
-            ? { facing: 'north', half: 'bottom', shape: 'straight', waterlogged: 'false' } : {};
-        return { ...block, stateId: registry.blocksByName[block.name].defaultState,
-            properties, getProperties: () => properties };
-    };
-    const dirtItem = registry.itemsByName.dirt;
-    const stairsItem = registry.itemsByName.jungle_stairs;
-    f.bot.registry.itemsByName.dirt = dirtItem;
-    f.bot.registry.items[dirtItem.id] = dirtItem;
-    f.bot.registry.itemsByName.jungle_stairs = stairsItem;
-    f.bot.registry.items[stairsItem.id] = stairsItem;
-    f.bot.inventory.items = () => [
-        { type: dirtItem.id, count: 64 }, { type: stairsItem.id, count: 1 },
-    ];
-    f.bot.inventory.findInventoryItem = (name) => name === 'dirt' ? { name: 'dirt' } :
-        name === 'jungle_stairs' ? { name: 'jungle_stairs' } : null;
-    let scaffoldPlacements = 0;
-    let dirtConfirmations = 0;
-    const placeBlock = f.bot.placeBlock.bind(f.bot);
-    f.bot.placeBlock = (support, face) => {
-        const position = { x: support.position.x + face.x, y: support.position.y + face.y,
-            z: support.position.z + face.z };
-        const oldBlock = f.bot.blockAt(position);
-        const result = placeBlock(support, face);
-        const newBlock = f.bot.blockAt(position);
-        if (f.bot.equippedName === 'dirt') {
-            assert.equal(oldBlock.name, 'air', 'the scaffold confirmation starts with air');
-            assert.equal(newBlock.name, 'dirt', 'the scaffold confirmation ends with dirt');
-            scaffoldPlacements++;
-            setTimeout(() => {
-                dirtConfirmations++;
-                f.bot.emit('blockUpdate', oldBlock, newBlock);
-            }, 0);
+test('buildChain scaffold confirmations preserve ownership only for redundant same-state updates', async (t) => {
+    for (const [label, replacement, preserved] of [
+        ['redundant dirt echo', (block) => ({ ...block }), true],
+        ['same-name changed stateId', (block) => ({ ...block, stateId: block.stateId + 1 }), false],
+        ['same-name changed properties', (block) => ({ ...block, properties: { snowy: true },
+            getProperties: () => ({ snowy: true }) }), false],
+        ['same-name missing state identity', (block) => ({ ...block, stateId: undefined }), false],
+    ]) await t.test(label, async (t) => {
+        const ground = new Map(Array.from({ length: 15 }, (_, index) => [`${index - 2},63,0`, 'stone']));
+        const f = await productionBuildFixture(t, ground, {
+            botPosition: { x: 12.5, y: 64, z: 0.5 }, allowTemporaryRemoval: true,
+            schematicState: 'jungle_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]',
+        });
+        useVersion(f.bot.version);
+        const registry = minecraftData(f.bot.version);
+        f.bot.registry = { ...registry, version: { ...registry.version, dataVersion: 1234 },
+            dimensionsByName: f.bot.registry.dimensionsByName };
+        const blockAt = f.bot.blockAt.bind(f.bot);
+        f.bot.blockAt = (position) => {
+            const block = blockAt(position);
+            const properties = block.name === 'jungle_stairs'
+                ? { facing: 'north', half: 'bottom', shape: 'straight', waterlogged: 'false' } : {};
+            return { ...block, stateId: registry.blocksByName[block.name].defaultState,
+                properties, getProperties: () => properties };
+        };
+        const dirtItem = registry.itemsByName.dirt;
+        const stairsItem = registry.itemsByName.jungle_stairs;
+        f.bot.registry.itemsByName.dirt = dirtItem;
+        f.bot.registry.items[dirtItem.id] = dirtItem;
+        f.bot.registry.itemsByName.jungle_stairs = stairsItem;
+        f.bot.registry.items[stairsItem.id] = stairsItem;
+        f.bot.inventory.items = () => [
+            { type: dirtItem.id, count: 64 }, { type: stairsItem.id, count: 1 },
+        ];
+        f.bot.inventory.findInventoryItem = (name) => name === 'dirt' ? { name: 'dirt' } :
+            name === 'jungle_stairs' ? { name: 'jungle_stairs' } : null;
+        let scaffoldPlacements = 0;
+        let dirtConfirmations = 0;
+        const placeBlock = f.bot.placeBlock.bind(f.bot);
+        f.bot.placeBlock = (support, face) => {
+            const position = { x: support.position.x + face.x, y: support.position.y + face.y,
+                z: support.position.z + face.z };
+            const oldBlock = f.bot.blockAt(position);
+            const result = placeBlock(support, face);
+            const newBlock = f.bot.blockAt(position);
+            if (f.bot.equippedName === 'dirt') {
+                assert.equal(oldBlock.name, 'air', 'the scaffold confirmation starts with air');
+                assert.equal(newBlock.name, 'dirt', 'the scaffold confirmation ends with dirt');
+                scaffoldPlacements++;
+                setTimeout(() => {
+                    dirtConfirmations++;
+                    f.bot.emit('blockUpdate', oldBlock, newBlock);
+                    f.bot.emit('blockUpdate', newBlock, replacement(newBlock));
+                }, 0);
+            }
+            return result;
+        };
+        f.bot.pathfinder = {
+            setMovements() {}, setGoal() {},
+            goto(goal) {
+                if (scaffoldPlacements === 0) return Promise.reject(new Error('direct path is unavailable'));
+                const goalBlock = f.bot.blockAt({ x: goal.x, y: goal.y, z: goal.z });
+                const x = goalBlock.name === 'air' ? goal.x : goal.x - 1;
+                assert.ok((x - goal.x) ** 2 <= goal.rangeSq, 'mock pathfinder must arrive within the requested goal radius');
+                f.bot.entity.position = { x: x + 0.5, y: goal.y, z: goal.z + 0.5 };
+                return Promise.resolve();
+            },
+        };
+
+        const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+            pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+        }));
+
+        const record = (await f.memory.read()).record;
+        assert.ok(record.temporaryBlocks.length > 0, 'physical reach invokes the journaled buildChain scaffold');
+        assert.equal(scaffoldPlacements, record.temporaryBlocks.length);
+        assert.equal(dirtConfirmations, record.temporaryBlocks.length,
+            'each server air-to-dirt confirmation is consumed as its own pending placement');
+        if (preserved) {
+            assert.match(result, /completed/);
+            assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'),
+                'cleanupOnce removes every confirmed buildChain scaffold block');
+        } else {
+            assert.match(result, /ownership is unverified|ownership or prior state is unsafe/);
+            assert.ok(record.temporaryBlocks.some(({ status }) => status === 'confirmed_placed'),
+                'invalidated scaffold ownership remains journaled');
+            assert.equal(f.counts().digs, 0, 'unverified temporary blocks are not removed');
         }
-        return result;
-    };
-    f.bot.pathfinder = {
-        setMovements() {}, setGoal() {},
-        goto(goal) {
-            if (scaffoldPlacements === 0) return Promise.reject(new Error('direct path is unavailable'));
-            const goalBlock = f.bot.blockAt({ x: goal.x, y: goal.y, z: goal.z });
-            const x = goalBlock.name === 'air' ? goal.x : goal.x - 1;
-            assert.ok((x - goal.x) ** 2 <= goal.rangeSq, 'mock pathfinder must arrive within the requested goal radius');
-            f.bot.entity.position = { x: x + 0.5, y: goal.y, z: goal.z + 0.5 };
-            return Promise.resolve();
-        },
-    };
-
-    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
-        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
-    }));
-
-    assert.match(result, /completed/);
-    const record = (await f.memory.read()).record;
-    assert.ok(record.temporaryBlocks.length > 0, 'physical reach invokes the journaled buildChain scaffold');
-    assert.equal(scaffoldPlacements, record.temporaryBlocks.length);
-    assert.equal(dirtConfirmations, record.temporaryBlocks.length,
-        'each server air-to-dirt confirmation is consumed as its own pending placement');
-    assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'),
-        'cleanupOnce verifies ownership and removes every confirmed buildChain scaffold block');
+    });
 });
 
 test('creative elevated anchor chain reaches the cell directly below an occupied schematic block', async (t) => {
@@ -1872,7 +2024,7 @@ test('non-cheat east-facing jungle fence gate holds east yaw through generic pla
         'generic placement ignores Mineflayer look changes after the explicit aim');
 });
 
-test('non-cheat east-facing top jungle stairs use west yaw and ceiling support', async (t) => {
+test('non-cheat east-facing top jungle stairs use east yaw and ceiling support', async (t) => {
     const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone'], ['0,65,0', 'stone']]), {
         schematicState: 'jungle_stairs[facing=east,half=top]',
     });
@@ -1898,7 +2050,7 @@ test('non-cheat east-facing top jungle stairs use west yaw and ceiling support',
     }));
 
     assert.match(result, /completed/);
-    assert.equal(events[0].yaw, Math.PI / 2, 'east-facing stairs reverse the yaw toward west');
+    assert.equal(events[0].yaw, -Math.PI / 2, 'east-facing stairs use the direct east-facing yaw');
     assert.deepEqual(events[1], { type: 'genericPlace', reference: { x: 0, y: 65, z: 0 },
         face: { x: 0, y: -1, z: 0 }, options: { forceLook: 'ignore' } },
     'top-half stairs attach to the ceiling block using its downward face');
