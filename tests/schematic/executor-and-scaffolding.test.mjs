@@ -3867,6 +3867,13 @@ test('cocoa facing north prefers the south jungle-log side support over vertical
     const cocoa = f.bot.registry.blocksByName.cocoa;
     cocoa.states = minecraftData(f.bot.version).blocksByName.cocoa.states;
     cocoa.schematicStates = [{ stateId: cocoa.stateId, properties: { facing: 'north', age: '0' } }];
+    const blockAt = f.bot.blockAt.bind(f.bot);
+    f.bot.blockAt = (position) => {
+        const block = blockAt(position);
+        if (block.name !== 'cocoa') return block;
+        return { ...block, properties: { facing: 'north', age: '0' },
+            getProperties: () => ({ facing: 'north', age: '0' }) };
+    };
     const cocoaBeans = minecraftData(f.bot.version).itemsByName.cocoa_beans;
     f.bot.registry.itemsByName.cocoa_beans = cocoaBeans;
     f.bot.registry.items[cocoaBeans.id] = cocoaBeans;
