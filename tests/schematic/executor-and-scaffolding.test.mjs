@@ -3025,6 +3025,44 @@ test('placement overlapping or within 0.2 blocks of the target AABB retreats bef
     });
 });
 
+test('overlapping placement requests a forced retreat before placing', async (t) => {
+    const target = { x: 0, y: 64, z: 0 };
+    const standoff = { x: -0.5, y: 64, z: 0.5 };
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone'], ['-1,63,0', 'stone']]), {
+        botPosition: { x: 0.5, y: 64, z: 0.5 },
+    });
+    const requests = [];
+    const events = [];
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    f.bot.placeBlock = (...args) => {
+        events.push('place');
+        assert.deepEqual(f.bot.entity.position, standoff, 'placement occurs from the safe standoff');
+        return placeBlock(...args);
+    };
+
+    await placeSchematicCell({ bot: f.bot, cell: { name: 'stone', properties: {} }, position: target,
+        Vec3Class: MinecraftVec3, ensureAccess: (request) => {
+            requests.push({ purpose: request.purpose, forceMovement: request.forceMovement });
+            if (request.purpose === 'scaffold-retreat') {
+                assert.equal(request.forceMovement, true);
+                assert.deepEqual(request.position, target);
+                assert.equal(f.counts().placements, 0, 'no placement occurs before retreat');
+                assert.deepEqual(f.bot.entity.position, { x: 0.5, y: 64, z: 0.5 });
+                events.push('retreat');
+                f.bot.entity.position = { ...standoff };
+            }
+            return true;
+        } });
+
+    assert.deepEqual(requests, [
+        { purpose: 'schematic-placement', forceMovement: undefined },
+        { purpose: 'scaffold-retreat', forceMovement: true },
+    ]);
+    assert.deepEqual(events, ['retreat', 'place']);
+    assert.equal(f.counts().placements, 1);
+    assert.equal(f.world.get('0,64,0'), 'stone');
+});
+
 test('non-cheat placement retreats and retries once after a Mineflayer blockUpdate timeout', async (t) => {
     const flights = [];
     const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), {

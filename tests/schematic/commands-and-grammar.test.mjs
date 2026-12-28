@@ -445,8 +445,9 @@ test('finder reports a read-budget stop without claiming incomplete evidence or 
 });
 
 test('remembered elevated finder option builds at its exact effective placement once', async (t) => {
-    const world = new Map([['0,63,0', 'stone']]);
-    const f = await productionBuildFixture(t, world, { inventoryItems: [{ type: 1, count: 4 }], allowTemporaryRemoval: true });
+    const world = new Map([['0,63,0', 'stone'], ['-1,63,0', 'stone']]);
+    const f = await productionBuildFixture(t, world, { inventoryItems: [{ type: 1, count: 4 }],
+        allowTemporaryRemoval: true, botPosition: { x: -0.5, y: 64, z: 0.5 } });
     const finder = buildCommand('!findSchematicSite', { pack: 'pack', name: 'house', lift: 2,
         radius: 0, x: 0, y: 64, z: 0 });
     const discovered = await executeCommand(f.agent, finder);
@@ -995,7 +996,8 @@ test('continuation loses edit authority when its claimed generation is replaced 
             let active = false;
             let triggered = false;
             let replacement;
-            const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), {
+            const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone'], ['-1,63,0', 'stone']]), {
+                botPosition: { x: -0.5, y: 64, z: 0.5 },
                 onEquip: () => {
                     if (!active || triggered) return;
                     triggered = true;
@@ -4090,14 +4092,17 @@ function integrationFixture(root, { interruptAfterFirst = true, changeSupportAft
             blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])) },
         world: {}, game: { dimension: 'overworld', gameMode: 'survival' },
         _client: Object.assign(new EventEmitter(), { host: 'integration.test', port: 25565 }),
-        entity: { position: new Vec3(0.5, 64, 0.5) }, interrupt_code: false, health: 20,
+        entity: { position: new Vec3(-0.5, 64, 0.5) }, interrupt_code: false, health: 20,
         inventory: { findInventoryItem: (name) => ({ name }), items: () => [{ name: 'stone', count: 2 }] },
         modes: { behavior_log: '', isOn: () => false },
         blockAt(position) { return blocks.get(`${position.x},${position.y},${position.z}`) ?? runtimeBlock('air'); },
         equip: async () => {}, lookAt(position) { aimed = position; }, stopDigging() {}, chat() {},
         placeBlock() {
-            placements++;
             const target = new Vec3(Math.floor(aimed.x), Math.floor(aimed.y), Math.floor(aimed.z));
+            assert.notDeepEqual(
+                [Math.floor(bot.entity.position.x), Math.floor(bot.entity.position.y), Math.floor(bot.entity.position.z)],
+                [target.x, target.y, target.z], 'fixture bot must not occupy the placement target');
+            placements++;
             blocks.set(`${target.x},${target.y},${target.z}`, runtimeBlock('stone'));
             if (placements === 1 && interruptAfterFirst) {
                 bot.in_combat = true;
@@ -4138,7 +4143,7 @@ async function prepareFixture(t, fixtureOptions) {
 
 test('eligible interrupted builds retain player/source/site/progress ownership and resume only after fresh validation', async (t) => {
     const fixture = await prepareFixture(t);
-    const command = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'delicate' });
+    const command = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'delicate', x: 0, y: 64, z: 0 });
     assert.equal(command.error, undefined);
 
     const paused = await fixture.agent.runUserCommand('Builder', command);
@@ -4161,7 +4166,7 @@ test('eligible interrupted builds retain player/source/site/progress ownership a
 
 test('finder discovery does not replace an interrupted build; changed progress fails closed on continuation', async (t) => {
     const fixture = await prepareFixture(t);
-    const build = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'delicate' });
+    const build = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'delicate', x: 0, y: 64, z: 0 });
     const finder = buildCommand('!findSchematicSite', { pack: 'pack', name: 'house', radius: 0, x: 0, y: 64, z: 0 });
     assert.equal(build.error, undefined);
     assert.equal(finder.error, undefined);
@@ -4182,7 +4187,7 @@ test('finder discovery does not replace an interrupted build; changed progress f
 
 test('grading command completes adjacent schematic placements using confirmed support', async (t) => {
     const fixture = await prepareFixture(t, { interruptAfterFirst: false });
-    const command = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'grading' });
+    const command = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'grading', x: 0, y: 64, z: 0 });
     assert.equal(command.error, undefined);
 
     const completed = await fixture.agent.runUserCommand('Builder', command);
@@ -4194,7 +4199,7 @@ test('grading command completes adjacent schematic placements using confirmed su
 
 test('grading command rejects an external support change between adjacent placements', async (t) => {
     const fixture = await prepareFixture(t, { interruptAfterFirst: false, changeSupportAfterFirst: true });
-    const command = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'grading' });
+    const command = buildCommand('!buildSchematic', { pack: 'pack', name: 'house', mode: 'grading', x: 0, y: 64, z: 0 });
     assert.equal(command.error, undefined);
 
     const failed = await fixture.agent.runUserCommand('Builder', command);
