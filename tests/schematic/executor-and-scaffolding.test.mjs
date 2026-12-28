@@ -1123,7 +1123,8 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     await fs.mkdir(asset, { recursive: true });
     await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge(schematicState, schematicWidth));
 
-    const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava', 'oak_log', 'oxidized_copper_grate', 'jungle_stairs'];
+    const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava', 'oak_log', 'oxidized_copper_grate',
+        'jungle_stairs', 'jungle_fence_gate', 'jungle_trapdoor'];
     const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
         name, stateId, defaultState: stateId,
         states: name === 'oak_log' ? [{ name: 'axis', type: 'enum', values: ['x', 'y', 'z'] }] : [],
@@ -1838,13 +1839,47 @@ test('non-cheat jungle-stair placement accepts the server-defaulted facing and h
     assert.equal(f.bot.modes?.isOn?.('cheat') ?? false, false, 'the placement remains on the non-cheat API path');
 });
 
-test('non-cheat cardinal placement aims away from the target before placeBlock', async (t) => {
+test('non-cheat east-facing jungle fence gate holds east yaw through generic placement', async (t) => {
     const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), {
-        schematicState: 'jungle_stairs[facing=east]',
+        schematicState: 'jungle_fence_gate[facing=east,open=false]',
+    });
+    const gate = f.bot.registry.blocksByName.jungle_fence_gate;
+    gate.states = [{ name: 'facing', type: 'enum', values: ['north', 'east', 'south', 'west'] },
+        { name: 'open', type: 'bool' }];
+    gate.schematicStates = [{ stateId: gate.stateId, properties: { facing: 'east', open: 'false' } }];
+    useVersion(f.bot.version);
+    const gateItem = minecraftData(f.bot.version).itemsByName.jungle_fence_gate;
+    f.bot.registry.itemsByName.jungle_fence_gate = gateItem;
+    f.bot.registry.items[gateItem.id] = gateItem;
+    f.bot.inventory.findInventoryItem = (name) => name === 'jungle_fence_gate' ? { name } : null;
+    const events = [];
+    f.bot.look = (yaw, pitch, force) => { events.push({ type: 'look', yaw, pitch, force }); return Promise.resolve(); };
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    f.bot._genericPlace = (reference, face, options) => {
+        events.push({ type: 'genericPlace', reference: reference.name, face: { x: face.x, y: face.y, z: face.z }, options });
+        return placeBlock(reference, face);
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.equal(f.world.get('0,64,0'), 'jungle_fence_gate');
+    assert.equal(events[0].type, 'look');
+    assert.equal(events[0].yaw, -Math.PI / 2, 'east-facing gates use the requested east yaw');
+    assert.deepEqual(events[1].options, { forceLook: 'ignore' },
+        'generic placement ignores Mineflayer look changes after the explicit aim');
+});
+
+test('non-cheat east-facing top jungle stairs use west yaw and ceiling support', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone'], ['0,65,0', 'stone']]), {
+        schematicState: 'jungle_stairs[facing=east,half=top]',
     });
     const stairs = f.bot.registry.blocksByName.jungle_stairs;
-    stairs.states = [{ name: 'facing', type: 'enum', values: ['north', 'east', 'south', 'west'] }];
-    stairs.schematicStates = [{ stateId: stairs.stateId, properties: { facing: 'east' } }];
+    stairs.states = [{ name: 'facing', type: 'enum', values: ['north', 'east', 'south', 'west'] },
+        { name: 'half', type: 'enum', values: ['top', 'bottom'] }];
+    stairs.schematicStates = [{ stateId: stairs.stateId, properties: { facing: 'east', half: 'top' } }];
     useVersion(f.bot.version);
     const stairsItem = minecraftData(f.bot.version).itemsByName.jungle_stairs;
     f.bot.registry.itemsByName.jungle_stairs = stairsItem;
@@ -1852,19 +1887,117 @@ test('non-cheat cardinal placement aims away from the target before placeBlock',
     f.bot.inventory.findInventoryItem = (name) => name === 'jungle_stairs' ? { name } : null;
     const events = [];
     f.bot.look = (yaw, pitch, force) => { events.push({ type: 'look', yaw, pitch, force }); return Promise.resolve(); };
-    f.bot.lookAt = () => { events.push({ type: 'lookAt' }); return Promise.resolve(); };
     const placeBlock = f.bot.placeBlock.bind(f.bot);
-    f.bot.placeBlock = (...args) => { events.push({ type: 'placeBlock' }); return placeBlock(...args); };
+    f.bot._genericPlace = (reference, face, options) => {
+        events.push({ type: 'genericPlace', reference: { ...reference.position }, face: { x: face.x, y: face.y, z: face.z }, options });
+        return placeBlock(reference, face);
+    };
 
     const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
         pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
     }));
 
     assert.match(result, /completed/);
-    assert.deepEqual(events.map(({ type }) => type), ['look', 'placeBlock']);
-    assert.deepEqual(events[0], { type: 'look', yaw: -Math.PI / 2, pitch: 0, force: true },
-        'east-facing blocks look west, away from the target toward the viewer');
+    assert.equal(events[0].yaw, Math.PI / 2, 'east-facing stairs reverse the yaw toward west');
+    assert.deepEqual(events[1], { type: 'genericPlace', reference: { x: 0, y: 65, z: 0 },
+        face: { x: 0, y: -1, z: 0 }, options: { forceLook: 'ignore' } },
+    'top-half stairs attach to the ceiling block using its downward face');
+    assert.equal(f.world.get('0,64,0'), 'jungle_stairs');
 });
+
+test('non-cheat open jungle trapdoor activates once after placement', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), {
+        schematicState: 'jungle_trapdoor[facing=east,half=bottom,open=true]',
+    });
+    const trapdoor = f.bot.registry.blocksByName.jungle_trapdoor;
+    trapdoor.states = [{ name: 'facing', type: 'enum', values: ['north', 'east', 'south', 'west'] },
+        { name: 'half', type: 'enum', values: ['top', 'bottom'] }, { name: 'open', type: 'bool' }];
+    trapdoor.schematicStates = [{ stateId: trapdoor.stateId,
+        properties: { facing: 'east', half: 'bottom', open: 'true' } }];
+    useVersion(f.bot.version);
+    const trapdoorItem = minecraftData(f.bot.version).itemsByName.jungle_trapdoor;
+    f.bot.registry.itemsByName.jungle_trapdoor = trapdoorItem;
+    f.bot.registry.items[trapdoorItem.id] = trapdoorItem;
+    f.bot.inventory.findInventoryItem = (name) => name === 'jungle_trapdoor' ? { name } : null;
+    let opened = false;
+    const readBlock = f.bot.blockAt.bind(f.bot);
+    f.bot.blockAt = (position) => {
+        const block = readBlock(position);
+        if (block.name !== 'jungle_trapdoor') return block;
+        return { ...block, _properties: { open: opened }, properties: { facing: 'east', half: 'bottom', open: opened },
+            getProperties: () => ({ facing: 'east', half: 'bottom', open: opened }) };
+    };
+    const events = [];
+    f.bot.look = (yaw) => { events.push({ type: 'look', yaw }); return Promise.resolve(); };
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    f.bot._genericPlace = (reference, face, options) => {
+        events.push({ type: 'place', options });
+        return placeBlock(reference, face);
+    };
+    f.bot.activateBlock = (actual) => {
+        assert.equal(actual.name, 'jungle_trapdoor');
+        events.push({ type: 'activate' });
+        opened = true;
+        return Promise.resolve();
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.deepEqual(events.filter(({ type }) => type === 'place' || type === 'activate').map(({ type }) => type),
+        ['place', 'activate'], 'an authored-open trapdoor is activated once after its placement');
+    assert.equal(opened, true);
+    assert.equal(f.world.get('0,64,0'), 'jungle_trapdoor');
+});
+
+for (const [description, state] of [
+    ['public properties without internal properties', { properties: { open: true } }],
+    ['public properties conflicting with internal and getter state',
+        { _properties: { open: false }, properties: { open: true }, getProperties: () => ({ open: false }) }],
+    ['getter without internal properties', { properties: { open: false }, getProperties: () => ({ open: true }) }],
+    ['getter conflicting with internal state', { _properties: { open: false }, getProperties: () => ({ open: 'true' }) }],
+    ['internal properties', { _properties: { open: true }, properties: { open: false }, getProperties: () => ({ open: false }) }],
+]) {
+    test(`non-cheat authored-open trapdoor does not activate when already open via ${description}`, async (t) => {
+        const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), {
+            schematicState: 'jungle_trapdoor[facing=east,half=bottom,open=true]',
+        });
+        const trapdoor = f.bot.registry.blocksByName.jungle_trapdoor;
+        trapdoor.states = [{ name: 'facing', type: 'enum', values: ['north', 'east', 'south', 'west'] },
+            { name: 'half', type: 'enum', values: ['top', 'bottom'] }, { name: 'open', type: 'bool' }];
+        trapdoor.schematicStates = [{ stateId: trapdoor.stateId,
+            properties: { facing: 'east', half: 'bottom', open: 'true' } }];
+        useVersion(f.bot.version);
+        const trapdoorItem = minecraftData(f.bot.version).itemsByName.jungle_trapdoor;
+        f.bot.registry.itemsByName.jungle_trapdoor = trapdoorItem;
+        f.bot.registry.items[trapdoorItem.id] = trapdoorItem;
+        f.bot.inventory.findInventoryItem = (name) => name === 'jungle_trapdoor' ? { name } : null;
+        const readBlock = f.bot.blockAt.bind(f.bot);
+        f.bot.blockAt = (position) => {
+            const block = readBlock(position);
+            if (block.name !== 'jungle_trapdoor') return block;
+            return { ...block, ...state };
+        };
+        const events = [];
+        f.bot.look = () => Promise.resolve();
+        const placeBlock = f.bot.placeBlock.bind(f.bot);
+        f.bot._genericPlace = (reference, face) => {
+            events.push('place');
+            return placeBlock(reference, face);
+        };
+        f.bot.activateBlock = () => { events.push('activate'); return Promise.resolve(); };
+
+        const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+            pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+        }));
+
+        assert.match(result, /completed/);
+        assert.deepEqual(events, ['place'], 'an already-open trapdoor must not be toggled closed');
+        assert.equal(f.world.get('0,64,0'), 'jungle_trapdoor');
+    });
+}
 
 test('creative high-elevation anchor chains branch from a confirmed schematic support within the 128-block journal budget', async (t) => {
     const world = new Map([['0,64,0', 'stone']]);

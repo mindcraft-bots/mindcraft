@@ -1279,7 +1279,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
             Object.assign(makeItem(itemName, 1), { slot: 36 });
     }
     if (!item) throw new Error(`required inventory item unavailable: ${itemName}`);
-    if (typeof bot.equip !== 'function' || typeof bot.placeBlock !== 'function') {
+    if (typeof bot.equip !== 'function' || (typeof bot.placeBlock !== 'function' && typeof bot._genericPlace !== 'function')) {
         throw new Error('connected bot does not expose safe single-cell placement APIs');
     }
     const supports = [
@@ -1294,6 +1294,12 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         ? [...preferredOffsets.map((offset) => supports.find((support) => support.offset.every((value, index) => value === offset[index]))),
             ...supports.filter((support) => !preferredOffsets.some((offset) => support.offset.every((value, index) => value === offset[index])))].filter(Boolean)
         : supports;
+    const topHalfPlacement = cell.properties?.half === 'top' && /(?:stairs|slab|trapdoor)$/.test(cell.name);
+    const placementSupports = topHalfPlacement
+        ? [...orderedSupports.filter(({ offset }) => offset[0] === 0 && offset[1] === 1 && offset[2] === 0),
+            ...orderedSupports.filter(({ offset }) => offset[1] === 0),
+            ...orderedSupports.filter(({ offset }) => offset[0] === 0 && offset[1] === -1 && offset[2] === 0)]
+        : orderedSupports;
     const findSafeSupport = (supportsToCheck) => supportsToCheck.map(({ offset, face }) => ({
         offset, block: bot.blockAt(targetPosition.offset(...offset)), face: new Vec3Class(...face),
     })).find(({ offset, block }) => block && solidAccessSupport(bot,
@@ -1349,7 +1355,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
             }
         }
     }
-    support ??= findSafeSupport(orderedSupports);
+    support ??= findSafeSupport(placementSupports);
     if (!support) {
         if (temporary || typeof placeTemporaryBlock !== 'function' || temporaryBlockLimit < 1) {
             throw new Error(`no solid adjacent placement reference at ${position.x},${position.y},${position.z}; provide a ground-connected anchor or explicitly select authorized cheat behavior`);
@@ -1357,7 +1363,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         await ensureAccess?.({ bot, cell, position, validateLifecycle, purpose: 'placement-reference',
             reviewedSpatialPolicy, placeTemporaryBlock, temporaryBlockLimit });
         validateLifecycle();
-        support = findSafeSupport(orderedSupports);
+        support = findSafeSupport(placementSupports);
         if (!support) {
             throw new Error(`no solid ground-connected placement anchor became available at ${position.x},${position.y},${position.z}; provide a ground-connected anchor or explicitly select authorized cheat behavior`);
         }
@@ -1370,10 +1376,11 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
     await bot.equip(item, 'hand');
     validateLifecycle();
     if (bot.interrupt_code) throw new Error('schematic placement interrupted while equipping');
-    const facingYaw = minecraftYawForFacing(cell.properties?.facing);
+    const facingYaw = schematicPlacementYaw(cell);
     if (facingYaw !== undefined) {
         if (typeof bot.look !== 'function') throw new Error('cardinal schematic placement requires the bot look API');
         await bot.look(facingYaw, 0, true);
+        await new Promise((resolve) => setTimeout(resolve, 50));
     } else {
         await bot.lookAt?.(targetPosition.offset(0.5, 0.5, 0.5), true);
     }
@@ -1393,11 +1400,30 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
     }
     validateGroundSupport?.();
     registerTemporaryConfirmation();
+    const placementOptions = topHalfPlacement && reference.face.y === 0
+        ? { cursorPos: new Vec3Class(0.5, 0.85, 0.5) }
+        : {};
     try {
-        await bot.placeBlock(currentSupport, reference.face);
+        if (facingYaw !== undefined && typeof bot._genericPlace === 'function') {
+            await bot._genericPlace(currentSupport, reference.face, { ...placementOptions, forceLook: 'ignore' });
+        } else if (Object.keys(placementOptions).length > 0 && typeof bot._genericPlace === 'function') {
+            await bot._genericPlace(currentSupport, reference.face, placementOptions);
+        } else {
+            await bot.placeBlock(currentSupport, reference.face);
+        }
     } catch (error) {
         if (temporary) pendingTemporaryConfirmations.delete(temporaryKey);
         throw error;
+    }
+    if (/^(?:.*_)?(?:trapdoor|fence_gate)$/.test(cell.name) &&
+        (cell.properties?.open === true || cell.properties?.open === 'true')) {
+        const actual = bot.blockAt(targetPosition);
+        const isOpen = (value) => value === true || value === 'true';
+        const actualIsOpen = actual && (isOpen(actual._properties?.open) || isOpen(actual.properties?.open) ||
+            (typeof actual.getProperties === 'function' && isOpen(actual.getProperties()?.open)));
+        if (actual && !actualIsOpen && typeof bot.activateBlock === 'function') {
+            await bot.activateBlock(actual);
+        }
     }
     if (onTemporaryPlaced) onTemporaryPlaced({ position, expectedState: expectedStateName });
     if (reference.temporarySupport) {
@@ -1496,6 +1522,14 @@ function consumePendingTemporaryConfirmation(pendingTemporaryConfirmations, oldB
 
 function minecraftYawForFacing(facing) {
     return { north: 0, east: -Math.PI / 2, south: Math.PI, west: Math.PI / 2 }[facing];
+}
+
+function schematicPlacementYaw(cell) {
+    const facing = cell.properties?.facing;
+    const yaw = minecraftYawForFacing(facing);
+    if (yaw === undefined) return undefined;
+    const towardPlayerFamily = /(?:stairs|trapdoor|glazed_terracotta)$/.test(cell.name);
+    return towardPlayerFamily ? minecraftYawForFacing({ north: 'south', east: 'west', south: 'north', west: 'east' }[facing]) : yaw;
 }
 
 function normalizeOrientation(value) {
