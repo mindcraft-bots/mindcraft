@@ -3862,8 +3862,11 @@ test('creative anchor chain flies to a safe standoff before stepping into the ho
 test('cocoa facing north prefers the south jungle-log side support over vertical support', async (t) => {
     const f = await productionBuildFixture(t, new Map([
         ['0,63,0', 'stone'], ['0,64,1', 'jungle_log'],
-    ]), { schematicState: 'cocoa[facing=north,age=0]', schematicProperties: { facing: 'north', age: '0' } });
+    ]), { schematicState: 'cocoa[facing=north,age=0]' });
     useVersion(f.bot.version);
+    const cocoa = f.bot.registry.blocksByName.cocoa;
+    cocoa.states = minecraftData(f.bot.version).blocksByName.cocoa.states;
+    cocoa.schematicStates = [{ stateId: cocoa.stateId, properties: { facing: 'north', age: '0' } }];
     const cocoaBeans = minecraftData(f.bot.version).itemsByName.cocoa_beans;
     f.bot.registry.itemsByName.cocoa_beans = cocoaBeans;
     f.bot.registry.items[cocoaBeans.id] = cocoaBeans;
