@@ -592,17 +592,15 @@ test('axis=y vertical chains stack directly on an existing axis=y chain block', 
 });
 
 test('axis=y mid-air placement journals a temporary bottom support, attaches upward, and removes it immediately', async (t) => {
-    const world = new Map([['-1,64,0', 'stone']]);
+    const world = new Map([['0,63,0', 'stone']]);
     const f = await productionBuildFixture(t, world, { botPosition: { x: 2.5, y: 64, z: 0.5 },
-        schematicState: 'oak_log[axis=y]', allowTemporaryRemoval: true });
+        schematicState: 'oak_log[axis=y]', schematicProperties: { axis: 'y' }, schematicWidth: 2,
+        allowTemporaryRemoval: true });
     useVersion(f.bot.version);
     f.bot.entity.isFlying = true;
-    const dirtItem = { id: minecraftData(f.bot.version).itemsByName.dirt.id, name: 'dirt' };
-    f.bot.registry.itemsByName.dirt = dirtItem;
-    f.bot.registry.items[dirtItem.id] = dirtItem;
     f.bot.inventory.items = () => [
-        { type: dirtItem.id, count: 1 },
-        { type: f.bot.registry.itemsByName.oak_log.id, count: 1 },
+        { type: f.bot.registry.itemsByName.stone.id, count: 1 },
+        { type: f.bot.registry.itemsByName.oak_log.id, count: 2 },
     ];
     const references = [];
     const placeBlock = f.bot.placeBlock;
@@ -612,19 +610,20 @@ test('axis=y mid-air placement journals a temporary bottom support, attaches upw
     };
 
     const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
-        pack: 'pack', name: 'house', x: 0, y: 64, z: 0, elevation: 1,
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
     }));
 
     assert.match(result, /completed/);
     assert.deepEqual(references.map(({ name, position, face }) => ({ name, position, face })), [
-        { name: 'stone', position: { x: -1, y: 64, z: 0 }, face: { x: 1, y: 0, z: 0 } },
-        { name: 'dirt', position: { x: 0, y: 64, z: 0 }, face: { x: 0, y: 1, z: 0 } },
+        { name: 'stone', position: { x: 0, y: 63, z: 0 }, face: { x: 0, y: 1, z: 0 } },
+        { name: 'stone', position: { x: 0, y: 63, z: 0 }, face: { x: 1, y: 0, z: 0 } },
+        { name: 'stone', position: { x: 1, y: 63, z: 0 }, face: { x: 0, y: 1, z: 0 } },
     ]);
     assert.deepEqual(f.events.slice(-3), ['place', 'place', 'dig'], 'the temporary block is removed immediately after attachment');
-    assert.equal(f.world.get('0,65,0'), 'oak_log');
-    assert.equal(f.world.get('0,64,0'), 'air');
+    assert.equal(f.world.get('1,64,0'), 'oak_log');
+    assert.equal(f.world.get('1,63,0'), 'air');
     assert.deepEqual((await f.memory.read()).record.temporaryBlocks.map(({ position, status }) => ({ position, status })), [
-        { position: { x: 0, y: 64, z: 0 }, status: 'removed' },
+        { position: { x: 1, y: 63, z: 0 }, status: 'removed' },
     ]);
 });
 
