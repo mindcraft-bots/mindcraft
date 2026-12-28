@@ -84,6 +84,33 @@ test('owned execution stops before a later edit when its exact world state chang
     assert.deepEqual(writes, [0]);
 });
 
+test('same-layer jungle log precedes cocoa so cocoa attaches to the supported side', async () => {
+    const f = executionFixture({ names: ['cocoa', 'jungle_log'] });
+    f.schematic.origin = { x: 32, y: 160, z: 13 };
+    f.schematic.size = { x: 1, y: 1, z: 2 };
+    f.schematic.cells[0].position = { x: 32, y: 160, z: 13 };
+    f.schematic.cells[1].position = { x: 32, y: 160, z: 14 };
+    f.world.set('32,159,13', f.block('stone'));
+    f.world.set('32,159,14', f.block('stone'));
+    f.bot.registry.itemsByName = { cocoa_beans: {} };
+    const placements = [];
+    const result = await executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+        placeCell: ({ cell, position }) => {
+            if (cell.name === 'cocoa') {
+                assert.equal(resolveSchematicPlacementItemName(cell.name, f.bot.registry), 'cocoa_beans');
+                assert.equal(f.world.get('32,160,14').name, 'jungle_log', 'the cocoa item has its side support before placement');
+                assert.equal(Math.abs(position.x - 32) + Math.abs(position.y - 160) + Math.abs(position.z - 14), 1,
+                    'the cocoa target shares a face with its jungle-log support');
+            }
+            placements.push(`${position.x},${position.y},${position.z}:${cell.name}`);
+            f.world.set(pointKey(position), f.block(cell.name));
+        } });
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(placements, ['32,160,14:jungle_log', '32,160,13:cocoa']);
+});
+
 test('owned execution stops on world identity change and never resumes automatically', async () => {
     const f = executionFixture({ names: ['stone', 'stone'] });
     const writes = [];
@@ -240,6 +267,43 @@ test('elevated execution journals, confirms bottom-to-top pillar placement, buil
     assert.deepEqual(saved.temporaryBlocks.map(({ status }) => status), ['removed', 'removed']);
     assert.equal(f.world.get('0,63,0').name, 'stone', 'the ground anchor is never removed');
     assert.equal(f.world.get('0,66,0').name, 'stone', 'final schematic blocks survive temporary cleanup');
+});
+
+test('temporary cleanup retreats from the bot footing at 32,159,13 and removes the full anchor column', async (t) => {
+    const f = elevatedExecutionFixture();
+    f.schematic.origin = { x: 32, y: 159, z: 13 };
+    f.schematic.cells[0].position = { x: 32, y: 159, z: 13 };
+    f.world.set('32,158,13', f.block('stone'));
+    f.bot.entity.position = { x: 34.5, y: 159, z: 14.5 };
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const removals = [];
+    const retreats = [];
+    const result = await executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+        placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+        operationRecord: { ...testOperationRecord('footing-retreat'), origin: { x: 32, y: 159, z: 13 } },
+        placeCell: ({ cell, position }) => { f.world.set(pointKey(position), f.block(cell.name)); },
+        removeTemporaryBlock: async ({ position, validateBeforeDig }) => {
+            await validateBeforeDig();
+            if (position.y === 160) f.bot.entity.position = { x: 32.5, y: 160, z: 13.5 };
+            removals.push(pointKey(position));
+            f.world.set(pointKey(position), f.block('air'));
+        },
+        ensureAccess: ({ position, purpose }) => {
+            if (purpose === 'scaffold-retreat') retreats.push({ ...position, purpose });
+            f.bot.entity.position = { x: position.x + 1.5, y: position.y + 1, z: position.z + 0.5 };
+            return Promise.resolve(true);
+        },
+        verifyTemporaryOwnership: () => true,
+    });
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(retreats, [{ x: 32, y: 159, z: 13, purpose: 'scaffold-retreat' }]);
+    assert.deepEqual(removals, ['32,160,13', '32,159,13']);
+    assert.equal(f.world.get('32,159,13').name, 'air');
+    assert.equal(f.world.get('32,160,13').name, 'air');
+    assert.deepEqual((await memory.read()).record.temporaryBlocks.map(({ status }) => status), ['removed', 'removed']);
 });
 
 test('temporary cleanup rechecks footing, dependencies, lifecycle, and ownership after approach', async (t) => {

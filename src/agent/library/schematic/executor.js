@@ -83,6 +83,26 @@ function temporaryBlockIsBotFooting(bot, position) {
         Math.floor(feet.z) === position.z);
 }
 
+const dependentSchematicBlock = (name) => name === 'cocoa' || name === 'ladder' || name === 'lever' ||
+    name === 'tripwire_hook' || name === 'torch' || name === 'soul_torch' || name === 'redstone_torch' ||
+    name === 'lantern' || name === 'carpet' || name === 'rail' || name === 'pressure_plate' ||
+    name === 'redstone_wire' || name === 'repeater' || name === 'comparator' ||
+    name.startsWith('wall_') || name.startsWith('potted_') ||
+    /(?:_wall_sign|_wall_banner|_button|_carpet|_pressure_plate|_rail|_door|_bed|_torch|_lantern|_vines?(?:_plant)?|_crop|_stem)$/.test(name) ||
+    /^(?:vine|wheat|carrots|potatoes|beetroots?|nether_wart|sweet_berry_bush|torchflower_crop|pitcher_crop|sugar_cane|bamboo|cactus|chorus_(?:flower|plant))$/.test(name);
+
+function orderCellsWithinLayers(cells) {
+    const layers = new Map();
+    for (const cell of cells) {
+        if (!layers.has(cell.position.y)) layers.set(cell.position.y, []);
+        layers.get(cell.position.y).push(cell);
+    }
+    return [...layers.values()].flatMap((layer) => [
+        ...layer.filter((cell) => !dependentSchematicBlock(cell.name)),
+        ...layer.filter((cell) => dependentSchematicBlock(cell.name)),
+    ]);
+}
+
 function temporaryBlockOccupiesBotBody(bot, position) {
     const feet = bot?.entity?.position;
     if (!feet) return false;
@@ -535,6 +555,15 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                         throw executionError('SCHEMATIC_OPERATION_OWNERSHIP_LOST', 'Temporary cleanup lost operation memory ownership');
                     }
                 };
+                const retreatFromTemporaryFooting = async (position) => {
+                    if (!temporaryBlockIsBotFooting(bot, position) || typeof ensureAccess !== 'function') return;
+                    await ensureAccess(Object.freeze({ bot, position, purpose: 'scaffold-retreat', Vec3Class,
+                        timeoutMs: Math.min(options.accessTimeoutMs ?? 30_000, 30_000),
+                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
+                            temporaryBlocks, bot, planOptions),
+                        validateLifecycle: checkCleanupIdentity }));
+                    checkCleanupIdentity();
+                };
                 if (temporaryBlocks.some((entry) => entry.status !== 'removed' && temporaryBlockIsBotFooting(bot, entry.position)) &&
                     typeof ensureAccess === 'function') {
                     const lowest = [...temporaryBlocks].filter((entry) => entry.status !== 'removed')
@@ -576,8 +605,13 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     if (entry.position.x === anchor.x && entry.position.y === anchor.y && entry.position.z === anchor.z ||
                         finalCells.some((cell) => positionKey(cell.position) === key) ||
                         temporaryBlockSupportsSensitiveFinalCell(bot, entry.position, candidate.site.plan) ||
-                        temporaryBlockIsBotFooting(bot, entry.position) ||
                         temporaryBlockSupportsOwnedTemporary(entry.position, entry, temporaryBlocks, bot, Vec3Class)) {
+                        temporaryCleanupComplete = false;
+                        cleanupDiagnostics.push(`${key}: protected anchor, final block, dependent final block, bot footing, or unresolved temporary support`);
+                        continue;
+                    }
+                    await retreatFromTemporaryFooting(entry.position);
+                    if (temporaryBlockIsBotFooting(bot, entry.position)) {
                         temporaryCleanupComplete = false;
                         cleanupDiagnostics.push(`${key}: protected anchor, final block, dependent final block, bot footing, or unresolved temporary support`);
                         continue;
@@ -631,6 +665,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     checkCleanupIdentity();
                     const validateBeforeDig = async () => {
                         checkCleanupIdentity();
+                        await retreatFromTemporaryFooting(entry.position);
                         const current = readExact(bot, Vec3Class, entry.position);
                         if (!temporaryStateMatches(current, entry.expectedState)) {
                             throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: temporary block changed after cleanup approach`);
@@ -963,9 +998,10 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
 
         const completed = new Set();
         const serverDefaultedCells = new Set();
-        const orderedCells = placementOrder
+        const placementCells = placementOrder
             ? placementOrder.map((index) => plan.cells[index])
             : plan.cells;
+        const orderedCells = orderCellsWithinLayers(placementCells);
         let accessCalls = 0;
         for (const plannedCell of orderedCells) {
             const cell = candidate.dx === 0 && candidate.dz === 0 ? plannedCell : Object.freeze({ ...plannedCell,
