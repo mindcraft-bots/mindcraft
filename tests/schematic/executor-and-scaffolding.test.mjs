@@ -1919,7 +1919,8 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
         ? minimalSpongeCells(schematicCells) : minimalSponge(schematicState, schematicWidth));
 
     const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava', 'oak_log', 'oxidized_copper_grate',
-        'jungle_stairs', 'jungle_slab', 'jungle_fence_gate', 'jungle_trapdoor', 'short_grass'];
+        'jungle_stairs', 'jungle_slab', 'jungle_fence_gate', 'jungle_trapdoor', 'short_grass', 'cocoa', 'jungle_log'];
+    const paletteBlockName = schematicState.split('[', 1)[0].replace(/^minecraft:/, '');
     const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
         name, stateId, defaultState: stateId,
         states: name === 'oak_log' ? [{ name: 'axis', type: 'enum', values: ['x', 'y', 'z'] }] : [],
@@ -3817,6 +3818,73 @@ for (const [description, state] of [
         assert.equal(f.world.get('0,64,0'), 'jungle_trapdoor');
     });
 }
+
+test('creative anchor chain flies to a safe standoff before stepping into the hovering bot cell', async (t) => {
+    const world = groundedColumn(37, 16, 149);
+    const flights = [];
+    const placed = [];
+    const f = await productionBuildFixture(t, world, {
+        dimensionHeight: 320,
+        botPosition: { x: 40.5, y: 151, z: 16.5 },
+        onFly: ({ bot, position }) => {
+            flights.push({ x: position.x, y: position.y, z: position.z });
+            bot.entity.position = { x: position.x, y: position.y, z: position.z };
+        },
+    });
+    const registry = minecraftData('1.21.6');
+    f.bot.registry = { ...registry, version: { ...registry.version, dataVersion: 1234 },
+        dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: 320 } } };
+    f.bot.game = { dimension: 'overworld', gameMode: 'creative', minY: 0, height: 320 };
+    f.bot.inventory.items = () => [{ type: registry.itemsByName.stone.id, count: 128 }];
+    const target = { x: 37, y: 159, z: 16 };
+    const policy = { bounds: { min: { x: 33, y: 145, z: 12 }, maxExclusive: { x: 43, y: 164, z: 21 } },
+        footprint: [{ name: 'stone', stateId: registry.blocksByName.stone.defaultState, properties: {}, position: target }] };
+    const access = createSchematicReachAccessAdapter({ bot: f.bot });
+
+    assert.equal(await access({ position: target, purpose: 'placement-reference', reviewedSpatialPolicy: policy,
+        temporaryBlockLimit: 128, placeTemporaryBlock: ({ position, validateGroundSupport }) => {
+            validateGroundSupport();
+            if (placed.length === 0) f.bot.entity.position = { x: 37.5, y: 151, z: 16.5 };
+            if (position.x === 37 && position.y === 151 && position.z === 16) {
+                assert.ok(flights.length > 0, 'creative flight moves the bot before placing the occupied cell');
+                const feet = f.bot.entity.position;
+                assert.equal(Math.floor(feet.x) === 37 && Math.floor(feet.z) === 16 &&
+                    (Math.floor(feet.y) === 151 || Math.floor(feet.y + 1) === 151), false,
+                'the bot body no longer overlaps the next anchor step');
+            }
+            placed.push({ ...position });
+            f.world.set(`${position.x},${position.y},${position.z}`, 'stone');
+            return Promise.resolve();
+        } }), true);
+    assert.ok(placed.some((position) => `${position.x},${position.y},${position.z}` === '37,151,16'));
+    assert.ok(flights.length > 0);
+});
+
+test('cocoa facing north prefers the south jungle-log side support over vertical support', async (t) => {
+    const f = await productionBuildFixture(t, new Map([
+        ['0,63,0', 'stone'], ['0,64,1', 'jungle_log'],
+    ]), { schematicState: 'cocoa[facing=north,age=0]', schematicProperties: { facing: 'north', age: '0' } });
+    useVersion(f.bot.version);
+    const cocoaBeans = minecraftData(f.bot.version).itemsByName.cocoa_beans;
+    f.bot.registry.itemsByName.cocoa_beans = cocoaBeans;
+    f.bot.registry.items[cocoaBeans.id] = cocoaBeans;
+    const references = [];
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    f.bot.placeBlock = (support, face) => {
+        references.push({ name: support.name, face: { x: face.x, y: face.y, z: face.z } });
+        const itemName = f.bot.equippedName;
+        if (itemName === 'cocoa_beans') f.bot.equippedName = 'cocoa';
+        try { return placeBlock(support, face); } finally { f.bot.equippedName = itemName; }
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.deepEqual(references[0], { name: 'jungle_log', face: { x: 0, y: 0, z: -1 } });
+    assert.equal(f.world.get('0,64,0'), 'cocoa');
+});
 
 test('creative high-elevation anchor chains branch from a confirmed schematic support within the 128-block journal budget', async (t) => {
     const world = new Map([['0,64,0', 'stone']]);

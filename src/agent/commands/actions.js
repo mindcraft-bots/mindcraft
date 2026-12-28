@@ -1185,7 +1185,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
         (onFlightSearchExpansion !== undefined && typeof onFlightSearchExpansion !== 'function')) {
         throw new TypeError('schematic access requires a bot and a small positive attempt bound');
     }
-    return async ({ position, reviewedSpatialPolicy, validateLifecycle = () => {}, timeoutMs = 30_000,
+    const ensureAccess = async ({ position, reviewedSpatialPolicy, validateLifecycle = () => {}, timeoutMs = 30_000,
         purpose = 'schematic-placement', placeTemporaryBlock, temporaryBlockLimit = 0, signal, forceMovement = false } = {}) => {
         if (!position || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) {
             throw new Error('schematic access requires an exact integer target position');
@@ -1414,7 +1414,17 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                 if (!chain) {
                     throw new Error('no safe ground-connected anchor chain is available; provide a ground-connected anchor or explicitly select authorized cheat behavior');
                 }
-                for (const step of chain) await placeAndConfirm(step);
+                for (const step of chain) {
+                    const feet = bot.entity?.position;
+                    const overlaps = feet && Math.floor(feet.x) === step.x && Math.floor(feet.z) === step.z &&
+                        (Math.floor(feet.y) === step.y || Math.floor(feet.y + 1) === step.y);
+                    if (canFly && typeof bot.creative?.flyTo === 'function' &&
+                        (overlaps || schematicReachDistance(bot, step) > SCHEMATIC_EDIT_REACH)) {
+                        await ensureAccess({ position: step, reviewedSpatialPolicy, validateLifecycle,
+                            purpose: 'scaffold-standoff', forceMovement: true });
+                    }
+                    await placeAndConfirm(step);
+                }
                 return;
             }
 
@@ -1498,6 +1508,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
             }
         }
     };
+    return ensureAccess;
 }
 
 export async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLifecycle = () => {}, onTemporaryPlaced,
@@ -1575,10 +1586,21 @@ export async function placeSchematicCell({ bot, cell, position, Vec3Class, valid
     ];
     const axisSupportOffsets = { x: [[-1, 0, 0], [1, 0, 0]], y: [[0, -1, 0], [0, 1, 0]],
         z: [[0, 0, -1], [0, 0, 1]] };
-    const preferredOffsets = axisSupportOffsets[cell.properties?.axis];
-    const orderedSupports = preferredOffsets
-        ? [...preferredOffsets.map((offset) => supports.find((support) => support.offset.every((value, index) => value === offset[index]))),
-            ...supports.filter((support) => !preferredOffsets.some((offset) => support.offset.every((value, index) => value === offset[index])))].filter(Boolean)
+    const preferredAxisOffsets = axisSupportOffsets[cell.properties?.axis] ?? [];
+    const facingSupport = {
+        north: { offset: [0, 0, 1], face: [0, 0, -1] },
+        south: { offset: [0, 0, -1], face: [0, 0, 1] },
+        east: { offset: [-1, 0, 0], face: [1, 0, 0] },
+        west: { offset: [1, 0, 0], face: [-1, 0, 0] },
+    }[cell.properties?.facing];
+    const preferredSupports = [
+        ...preferredAxisOffsets.map((offset) => supports.find((support) => support.offset.every((value, index) => value === offset[index]))),
+        ...(facingSupport ? [supports.find((support) => support.offset.every((value, index) => value === facingSupport.offset[index]))] : []),
+    ].filter((support, index, entries) => support && entries.findIndex((candidate) =>
+        candidate.offset.every((value, axis) => value === support.offset[axis])) === index);
+    const orderedSupports = preferredSupports.length
+        ? [...preferredSupports, ...supports.filter(({ offset }) => !preferredSupports.some((support) =>
+            support.offset.every((value, axis) => value === offset[axis])))]
         : supports;
     const normalizedCellName = cell.name.replace(/^minecraft:/, '');
     const topHalfCell = cell.properties?.half === 'top' ||
@@ -2621,6 +2643,7 @@ async function continueSchematic(agent) {
         }
         const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });
         operationOwnedTemporary = new Set();
+        const pendingTemporaryConfirmations = new Map();
         const temporaryPositionKey = ({ x, y, z }) => `${x},${y},${z}`;
         if (typeof bot.on === 'function' && typeof bot.removeListener === 'function') {
             const onBlockUpdate = (oldBlock, newBlock) => {
