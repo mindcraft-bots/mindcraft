@@ -257,9 +257,9 @@ test('build and finder metadata share canonical elevation aliases, selection, co
 
 test('parser-dispatched build and finder share effective elevation while finder remains read-only and authority-bound', async (t) => {
     const inventoryItems = [{ type: 1, count: 4 }];
-    const initialWorld = new Map([['0,63,0', 'stone']]);
+    const initialWorld = new Map([['0,63,0', 'stone'], ['-1,63,0', 'stone']]);
     const f = await productionBuildFixture(t, new Map(initialWorld), {
-        inventoryItems, allowTemporaryRemoval: true,
+        inventoryItems, allowTemporaryRemoval: true, botPosition: { x: -0.5, y: 64, z: 0.5 },
     });
     const findRequest = parseSchematicRequest('Andy, where can you build pack/house at height 2 at 0 64 0', { botName: 'Andy' });
     assert.deepEqual(findRequest, { kind: 'request', commandName: '!findSchematicSite',
@@ -390,8 +390,8 @@ test('production dispatch relocates delicate builds without digging and preserve
     assert.equal(world.get('1,64,0'), 'stone');
     assert.deepEqual(f.counts(), { placements: 1, digs: 0 }, 'delicate relocation never gains digging authority');
 
-    const exactWorld = new Map([['0,63,0', 'stone']]);
-    const exactFixture = await productionBuildFixture(t, exactWorld);
+    const exactWorld = new Map([['0,63,0', 'stone'], ['-1,63,0', 'stone']]);
+    const exactFixture = await productionBuildFixture(t, exactWorld, { botPosition: { x: -0.5, y: 64, z: 0.5 } });
     const exactSearch = await executeCommand(exactFixture.agent, buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
         mode: 'delicate', x: 0, y: 64, z: 0, search: true, radius: 0 }));
     assert.match(exactSearch, /completed .* at 0,64,0/);
@@ -613,7 +613,7 @@ test('named build command hands resolved placement metadata to the executor exac
     }]));
     const runtimeBlock = (definition) => ({ ...definition, properties: {}, getProperties: () => ({}),
         entity: null, blockEntity: null, nbt: null });
-    const world = new Map([['0,63,0', runtimeBlock(definitions.stone)]]);
+    const world = new Map([['0,63,0', runtimeBlock(definitions.stone)], ['-1,63,0', runtimeBlock(definitions.stone)]]);
     const bot = new EventEmitter();
     let placements = 0;
     const stoneItem = { id: definitions.stone.stateId, name: 'stone' };
@@ -621,7 +621,7 @@ test('named build command hands resolved placement metadata to the executor exac
         blocksByStateId: Object.fromEntries(Object.values(definitions).map((block) => [block.stateId, block])),
         items: { [stoneItem.id]: stoneItem }, itemsByName: { stone: stoneItem } },
     world: {}, game: { dimension: 'overworld', gameMode: 'survival' }, _client: Object.assign(new EventEmitter(), { host: 'test.local', port: 25565 }),
-    entity: { position: { x: 0.5, y: 64, z: 0.5 } },
+    entity: { position: { x: -0.5, y: 64, z: 0.5 } },
     interrupt_code: false, health: 20, inventory: { findInventoryItem: (name) => ({ name }) },
     blockAt(position) { return world.get(`${position.x},${position.y},${position.z}`) ?? runtimeBlock(definitions.air); },
     equip() { return Promise.resolve(); }, lookAt() { return Promise.resolve(); },
@@ -720,7 +720,7 @@ test('preview and build action handlers resolve minecraft-data block metadata wi
     await fs.mkdir(asset, { recursive: true });
     await fs.writeFile(path.join(asset, '1.21.6.schem'), activeRegistrySponge(registry, 'stone_bricks'));
 
-    const world = new Map([['0,63,0', 'stone']]);
+    const world = new Map([['0,63,0', 'stone'], ['-1,63,0', 'stone']]);
     const runtimeBlock = (name) => {
         const definition = registry.blocksByName[name];
         return { ...definition, stateId: definition.defaultState, boundingBox: name === 'air' ? 'empty' : 'block', diggable: true,
@@ -732,7 +732,7 @@ test('preview and build action handlers resolve minecraft-data block metadata wi
         version: '1.21.6', registry, output: '', world: {},
         game: { dimension: 'overworld', gameMode: 'survival' },
         _client: Object.assign(new EventEmitter(), { host: 'registry.test', port: 25565 }),
-        entity: { position: { x: 0.5, y: 64, z: 0.5 } }, interrupt_code: false, health: 20,
+        entity: { position: { x: -0.5, y: 64, z: 0.5 } }, interrupt_code: false, health: 20,
         inventory: { items: () => [], findInventoryItem: (name) => ({ name }) },
         blockAt(position) {
             const name = world.get(`${Math.floor(position.x)},${Math.floor(position.y)},${Math.floor(position.z)}`) ?? 'air';

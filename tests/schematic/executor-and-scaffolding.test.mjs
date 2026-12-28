@@ -113,6 +113,31 @@ test('delicate execution reconciles only the placed same-name cell with server-d
         } }), { code: 'SCHEMATIC_EDIT_UNCERTAIN' });
 });
 
+test('adjacent server-defaulted stairs retain shape recomputed by the neighbor placement', async () => {
+    const f = executionFixture({ names: ['jungle_stairs', 'jungle_stairs'] });
+    const properties = { facing: 'north', half: 'bottom', shape: 'outer_left', waterlogged: 'false' };
+    f.schematic.cells.forEach((cell) => { cell.properties = { ...properties }; });
+    const stairs = (shape) => {
+        const observed = { ...properties, shape };
+        return { ...f.block('jungle_stairs'), properties: observed, getProperties: () => observed };
+    };
+    const result = await executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+        placeCell: ({ cell, position }) => {
+            if (cell.index === 0) {
+                f.world.set(pointKey(position), stairs('straight'));
+                return { serverDeterminesState: true };
+            }
+            f.world.set('0,64,0', stairs('inner_right'));
+            f.world.set(pointKey(position), stairs('straight'));
+            return { serverDeterminesState: true };
+        } });
+
+    assert.equal(result.status, 'completed');
+    assert.equal(f.world.get('0,64,0').properties.shape, 'inner_right',
+        'a same-name neighbor update may recompute a recorded server-defaulted stair shape');
+});
+
 test('cocoa age advances after placement without relaxing unrelated schematic properties', async () => {
     const f = executionFixture({ names: ['cocoa', 'torch'] });
     f.schematic.cells[0].properties = { age: '0', facing: 'north' };
@@ -155,10 +180,10 @@ test('cocoa age advances after placement without relaxing unrelated schematic pr
         } }), { code: 'SCHEMATIC_SITE_CHANGED' });
 });
 
-test('server-defaulted live changes are limited to recorded properties and owned placements', async (t) => {
+test('recorded server-defaulted cells accept same-name computed property changes', async (t) => {
     for (const name of ['candle', 'soul_campfire']) {
         for (const unrelated of [false, true]) {
-            await t.test(`${name}: ${unrelated ? 'reject unrelated change' : 'accept recorded change'}`, async () => {
+            await t.test(`${name}: ${unrelated ? 'accept computed property change' : 'accept recorded change'}`, async () => {
                 const f = executionFixture({ names: [name, 'torch'] });
                 f.schematic.cells[0].properties = { lit: 'true', waterlogged: 'false' };
                 f.world.set('1,63,0', f.block('stone'));
@@ -176,14 +201,13 @@ test('server-defaulted live changes are limited to recorded properties and owned
                         f.world.set('0,64,0', state('true', unrelated ? 'true' : 'false'));
                         f.world.set(pointKey(position), f.block(cell.name));
                     } });
-                if (unrelated) await assert.rejects(execution, { code: 'SCHEMATIC_SITE_CHANGED' });
-                else assert.equal((await execution).status, 'completed');
+                assert.equal((await execution).status, 'completed');
             });
         }
     }
 
     for (const change of ['facing', 'attached']) {
-        await t.test(`cocoa: reject changed ${change} after placement`, async () => {
+        await t.test(`cocoa: ${change === 'facing' ? 'accept computed property' : 'reject non-property'} change after placement`, async () => {
             const f = executionFixture({ names: ['cocoa', 'torch'] });
             f.schematic.cells[0].properties = { age: '0', facing: 'north' };
             f.world.set('1,63,0', f.block('stone'));
@@ -191,7 +215,7 @@ test('server-defaulted live changes are limited to recorded properties and owned
                 const properties = { age, facing };
                 return { ...f.block('cocoa'), properties, entity, getProperties: () => properties };
             };
-            await assert.rejects(executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class,
+            const execution = executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class,
                 config: {}, now: () => 0, yieldControl: async () => {}, cleanup: () => {},
                 placementOptions: { mode: 'delicate' }, placeCell: ({ cell, position }) => {
                     if (cell.name === 'cocoa') {
@@ -201,7 +225,9 @@ test('server-defaulted live changes are limited to recorded properties and owned
                     f.world.set('0,64,0', cocoa('2', change === 'facing' ? 'east' : 'north',
                         change === 'attached' ? { data: 1 } : null));
                     f.world.set(pointKey(position), f.block(cell.name));
-                } }), { code: 'SCHEMATIC_SITE_CHANGED' });
+                } });
+            if (change === 'attached') await assert.rejects(execution, { code: 'SCHEMATIC_SITE_CHANGED' });
+            else assert.equal((await execution).status, 'completed');
         });
     }
 
@@ -538,8 +564,8 @@ function executionFixture({ names = ['stone'] } = {}) {
     return { bot, world, schematic, block, Vec3Class: Vec3 };
 }
 
-function elevatedExecutionFixture({ inventory = 2, flying = false } = {}) {
-    const fixture = executionFixture();
+function elevatedExecutionFixture({ inventory = 2, flying = false, names = ['stone'] } = {}) {
+    const fixture = executionFixture({ names });
     const cobblestone = { name: 'cobblestone', stateId: 20, defaultState: 20, states: [],
         material: 'mineable/pickaxe', boundingBox: 'block', diggable: true };
     const items = [];
@@ -596,6 +622,35 @@ test('elevated execution journals, confirms bottom-to-top pillar placement, buil
     assert.deepEqual(saved.temporaryBlocks.map(({ status }) => status), ['removed', 'removed']);
     assert.equal(f.world.get('0,63,0').name, 'stone', 'the ground anchor is never removed');
     assert.equal(f.world.get('0,66,0').name, 'stone', 'final schematic blocks survive temporary cleanup');
+});
+
+test('temporary support directly beneath an east-facing stair is removed during cleanup', async (t) => {
+    const f = elevatedExecutionFixture({ names: ['jungle_stairs'] });
+    const stairId = f.bot.registry.blocksByName.jungle_stairs.id;
+    f.bot.registry.items[stairId] = { id: stairId, name: 'jungle_stairs' };
+    f.bot.registry.itemsByName.jungle_stairs = f.bot.registry.items[stairId];
+    f.schematic.cells[0].properties = { facing: 'east' };
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const removed = [];
+    const result = await executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, now: () => 0, yieldControl: async () => {}, cleanup: () => {},
+        placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+        operationRecord: testOperationRecord('east-facing-stair-support-cleanup'),
+        placeCell: ({ cell, position }) => {
+            const properties = cell.properties ?? {};
+            f.world.set(pointKey(position), { ...f.block(cell.name), properties, getProperties: () => properties });
+        },
+        removeTemporaryBlock: ({ position }) => {
+            removed.push({ ...position });
+            f.world.set(pointKey(position), f.block('air'));
+        },
+        verifyTemporaryOwnership: () => true,
+    });
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(removed, [{ x: 0, y: 65, z: 0 }, { x: 0, y: 64, z: 0 }]);
+    assert.equal(f.world.get('0,66,0').properties.facing, 'east');
 });
 
 test('temporary cleanup retreats from the bot footing at 32,159,13 and removes the full anchor column', async (t) => {
@@ -1244,7 +1299,7 @@ function reviewedFlightPolicy(footprint = [], bounds = { min: { x: -8, y: 0, z: 
 }
 
 async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 128,
-    botPosition = { x: 0.5, y: 64, z: 0.5 }, entityHeight = 1.8,
+    botPosition = { x: 1.5, y: 64, z: 0.5 }, entityHeight = 1.8,
     defaultBlock = 'air', schematicState = 'stone', schematicWidth = 1, onEquip = () => {}, inventoryItems = [],
     allowTemporaryRemoval = false, onFly = null } = {}) {
     const previousDirectory = process.env.SCHEMATICS_DIR;
@@ -1334,7 +1389,7 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
 }
 
 test('reach adapter admits 4.5 eye-to-center reach, moves beyond it, and fails closed on missing APIs or cancellation', async (t) => {
-    const f = await productionBuildFixture(t, new Map(), { onFly: ({ bot, position }) => {
+    const f = await productionBuildFixture(t, new Map(), { botPosition: { x: 0.5, y: 64, z: 0.5 }, onFly: ({ bot, position }) => {
         bot.entity.position = { x: position.x, y: position.y, z: position.z };
     } });
     f.bot.entity.eyeHeight = 2;
@@ -1783,7 +1838,8 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
 
 test('creative builds reuse slot 36 for five consecutive same-material placements and clear it on completion', async (t) => {
     const terrain = new Map(Array.from({ length: 5 }, (_, x) => [`${x},63,0`, 'stone']));
-    const f = await productionBuildFixture(t, terrain, { schematicWidth: 5, inventoryItems: [] });
+    const f = await productionBuildFixture(t, terrain, { schematicWidth: 5, inventoryItems: [],
+        botPosition: { x: 2.5, y: 64, z: 1.5 } });
     f.bot.game.gameMode = 'creative';
     useVersion(f.bot.version);
     f.bot.inventory.slots = Array(45).fill(null);
@@ -1989,6 +2045,118 @@ test('non-cheat jungle-stair placement accepts the server-defaulted facing and h
     assert.match(result, /completed/);
     assert.equal(f.world.get('0,64,0'), 'jungle_stairs', 'the correctly named block is confirmed with server-defaulted state');
     assert.equal(f.bot.modes?.isOn?.('cheat') ?? false, false, 'the placement remains on the non-cheat API path');
+});
+
+test('non-cheat placement retreats and retries once after a Mineflayer blockUpdate timeout', async (t) => {
+    const flights = [];
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), {
+        botPosition: { x: 2.5, y: 64, z: 0.5 },
+        onFly: ({ bot, position }) => {
+            flights.push({ x: position.x, y: position.y, z: position.z });
+            bot.entity.position = { x: position.x, y: position.y, z: position.z };
+        },
+    });
+    f.bot.entity.isFlying = true;
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    let attempts = 0;
+    f.bot.placeBlock = (...args) => {
+        attempts++;
+        if (attempts === 1) throw new Error('Event blockUpdate:(0, 64, 0) did not fire within timeout of 5000ms');
+        return placeBlock(...args);
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.equal(attempts, 2, 'only the timed-out placement is retried');
+    assert.ok(flights.length > 0, 'the bot moves to a reviewed safe standoff before retrying');
+    assert.notDeepEqual(f.bot.entity.position, { x: 2.5, y: 64, z: 0.5 });
+    assert.equal(f.world.get('0,64,0'), 'stone');
+});
+
+test('placement retry is limited to the target blockUpdate timeout and one attempt', async (t) => {
+    const targetTimeout = 'Event blockUpdate:(0, 64, 0) did not fire within timeout of 5000ms';
+    const cases = [
+        { name: 'unrelated event timeout', error: 'Event message did not fire within timeout of 5000ms', attempts: 1, flights: 0 },
+        { name: 'other block timeout', error: 'Event blockUpdate:(1, 64, 0) did not fire within timeout of 5000ms', attempts: 1, flights: 0 },
+        { name: 'placement refusal', error: 'Server refused to place stone', attempts: 1, flights: 0 },
+        { name: 'repeated target timeout', error: targetTimeout, attempts: 2, flights: 1 },
+    ];
+    for (const scenario of cases) {
+        await t.test(scenario.name, async (subtest) => {
+            let flights = 0;
+            const f = await productionBuildFixture(subtest, new Map([['0,63,0', 'stone']]), {
+                botPosition: { x: 2.5, y: 64, z: 0.5 },
+                onFly: ({ bot, position }) => { flights++; bot.entity.position = { ...position }; },
+            });
+            f.bot.entity.isFlying = true;
+            let attempts = 0;
+            f.bot.placeBlock = () => { attempts++; throw new Error(scenario.error); };
+            const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+                pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+            }));
+            assert.match(result, /failed/i);
+            assert.equal(attempts, scenario.attempts);
+            assert.equal(flights, scenario.flights);
+            assert.equal(f.world.has('0,64,0'), false);
+        });
+    }
+});
+
+test('placement retry revalidates target and lifecycle after retreat', async (t) => {
+    for (const change of ['target', 'interruption']) {
+        await t.test(change, async (subtest) => {
+            const f = await productionBuildFixture(subtest, new Map([['0,63,0', 'stone']]), {
+                botPosition: { x: 2.5, y: 64, z: 0.5 },
+                onFly: ({ bot, position, world }) => {
+                    bot.entity.position = { ...position };
+                    if (change === 'target') world.set('0,64,0', 'dirt');
+                    else bot.interrupt_code = true;
+                },
+            });
+            f.bot.entity.isFlying = true;
+            let attempts = 0;
+            f.bot.placeBlock = () => {
+                attempts++;
+                throw new Error('Server did not answer the placement at (0, 64, 0): Event blockUpdate:(0, 64, 0) did not fire within timeout of 5000ms');
+            };
+            const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+                pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+            }));
+            assert.match(result, /failed|interrupt/i);
+            assert.equal(attempts, 1, 'a changed target or interrupted lifecycle prevents a second placement');
+            assert.ok(f.events.includes('fly'), 'the wrapped target timeout entered the retreat path');
+        });
+    }
+});
+
+test('body overlap does not bypass the reviewed flight corridor before placement', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), {
+        botPosition: { x: 2.5, y: 64, z: 0.5 },
+        onEquip: ({ bot }) => { bot.entity.position = { x: 0.5, y: 64, z: 0.5 }; },
+        onFly: ({ bot, position }) => { bot.entity.position = { ...position }; },
+    });
+    f.bot.entity.isFlying = true;
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+    assert.match(result, /no collision-safe creative flight route/i);
+    assert.equal(f.counts().placements, 0);
+    assert.equal(f.events.includes('fly'), false);
+});
+
+test('forced placement retreat fails closed when creative flight does not move', async (t) => {
+    const start = { x: 2.5, y: 64, z: 0.5 };
+    const f = await productionBuildFixture(t, new Map(), { botPosition: start, onFly: () => {} });
+    f.bot.entity.isFlying = true;
+    await assert.rejects(createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: { x: 0, y: 64, z: 0 }, purpose: 'scaffold-retreat', forceMovement: true,
+        reviewedSpatialPolicy: reviewedFlightPolicy([{ position: { x: 0, y: 64, z: 0 }, name: 'stone' }]),
+    }), /did not establish safe reach/);
+    assert.ok(f.events.includes('fly'));
+    assert.deepEqual(f.bot.entity.position, start);
 });
 
 test('non-cheat east-facing jungle fence gate holds east yaw through generic placement', async (t) => {

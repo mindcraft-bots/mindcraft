@@ -911,7 +911,7 @@ function findGroundConnectedScaffoldPath(bot, start, target, Vec3Class, reviewed
     return null;
 }
 
-function findSafeScaffoldRetreat(bot, supportPosition, Vec3Class, reviewedSpatialPolicy) {
+function findSafeScaffoldRetreat(bot, supportPosition, Vec3Class, reviewedSpatialPolicy, forceMovement = false) {
     const candidates = [
         { x: supportPosition.x - 1, y: supportPosition.y + 1, z: supportPosition.z },
         { x: supportPosition.x + 1, y: supportPosition.y + 1, z: supportPosition.z },
@@ -922,7 +922,9 @@ function findSafeScaffoldRetreat(bot, supportPosition, Vec3Class, reviewedSpatia
     return candidates.map((feet) => {
         const floorPosition = { x: feet.x, y: feet.y - 1, z: feet.z };
         return { feet, floorPosition, floor: solidAccessSupport(bot, floorPosition, Vec3Class) };
-    }).filter(({ feet, floor, floorPosition }) => floor && reviewedAccessNodeAllowed(feet, reviewedSpatialPolicy) &&
+    }).filter(({ feet, floor, floorPosition }) => floor && (!forceMovement ||
+        feet.x !== Math.floor(bot.entity.position.x) || feet.y !== Math.floor(bot.entity.position.y) ||
+        feet.z !== Math.floor(bot.entity.position.z)) && reviewedAccessNodeAllowed(feet, reviewedSpatialPolicy) &&
         safeAccessAirCell(bot, feet, Vec3Class, reviewedSpatialPolicy) &&
         safeAccessAirCell(bot, { ...feet, y: feet.y + 1 }, Vec3Class, reviewedSpatialPolicy) &&
         samePlacementState(floor, bot.blockAt(new Vec3Class(floorPosition.x, floorPosition.y, floorPosition.z))))
@@ -939,13 +941,16 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
         throw new TypeError('schematic access requires a bot and a small positive attempt bound');
     }
     return async ({ position, reviewedSpatialPolicy, validateLifecycle = () => {}, timeoutMs = 30_000,
-        purpose = 'schematic-placement', placeTemporaryBlock, temporaryBlockLimit = 0, signal } = {}) => {
+        purpose = 'schematic-placement', placeTemporaryBlock, temporaryBlockLimit = 0, signal, forceMovement = false } = {}) => {
         if (!position || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) {
             throw new Error('schematic access requires an exact integer target position');
         }
         const identity = schematicAccessIdentity(bot);
         assertSchematicAccessCurrent(bot, identity, validateLifecycle);
-        if (!['placement-reference', 'scaffold-retreat'].includes(purpose) &&
+        const startPosition = { ...bot.entity.position };
+        const hasMoved = () => Math.hypot(bot.entity.position.x - startPosition.x,
+            bot.entity.position.y - startPosition.y, bot.entity.position.z - startPosition.z) > 0.01;
+        if (!forceMovement && !['placement-reference', 'scaffold-retreat'].includes(purpose) &&
             schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH) return true;
         const canFly = resolveSchematicCapabilities(bot).canPlaceMidAir;
         if (purpose !== 'placement-reference' && canFly &&
@@ -960,6 +965,8 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
             if (!standoffs.length) throw new Error('no collision-safe creative flight standoff is available');
             const routeCandidates = [];
             for (const spot of standoffs) {
+                if (forceMovement && spot.x === Math.floor(startPosition.x) && spot.y === Math.floor(startPosition.y) &&
+                    spot.z === Math.floor(startPosition.z)) continue;
                 const routeStart = { ...bot.entity.position };
                 const route = await safeCreativeFlightCorridor(bot,
                     { x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5 }, Vec3Class, reviewedSpatialPolicy,
@@ -1054,7 +1061,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                         break;
                     }
                 }
-                if (routeEstablished && schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH &&
+                if (routeEstablished && (!forceMovement || hasMoved()) && schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH &&
                     (purpose !== 'scaffold-retreat' || scaffoldFlightPoseClear(bot, bot.entity.position, position))) {
                     moved = true;
                     break;
@@ -1207,9 +1214,10 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                 return true;
             }
             if (purpose === 'scaffold-retreat') {
-                const retreat = findSafeScaffoldRetreat(bot, position, Vec3Class, reviewedSpatialPolicy);
+                const retreat = findSafeScaffoldRetreat(bot, position, Vec3Class, reviewedSpatialPolicy, forceMovement);
                 if (!retreat) throw new Error(`safe scaffold retreat has no confirmed ground support near ${accessPositionKey(position)}`);
                 await pathTo(retreat.feet, { supportPosition: { ...retreat.floorPosition, block: retreat.floor }, radius: 0 });
+                if (forceMovement && !hasMoved()) throw new Error('safe placement retreat did not move the bot');
                 return true;
             }
             try {
@@ -1381,43 +1389,90 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         }
     }
     const reference = support;
-    await bot.equip(item, 'hand');
-    validateLifecycle();
-    if (bot.interrupt_code) throw new Error('schematic placement interrupted while equipping');
     const facingYaw = schematicPlacementYaw(cell);
-    if (facingYaw !== undefined) {
-        if (typeof bot.look !== 'function') throw new Error('cardinal schematic placement requires the bot look API');
-        await bot.look(facingYaw, 0, true);
-        await new Promise((resolve) => setTimeout(resolve, 50));
-    } else {
-        await bot.lookAt?.(targetPosition.offset(0.5, 0.5, 0.5), true);
-    }
-    validateLifecycle();
-    if (bot.interrupt_code) throw new Error('schematic placement interrupted while aiming');
-    const currentTarget = bot.blockAt(targetPosition);
-    const currentSupport = bot.blockAt(targetPosition.offset(...reference.offset));
-    if (!samePlacementState(target, currentTarget) || !schematicAir.has(currentTarget?.name)) {
-        throw new Error(`refusing to place into a changed target at ${position.x},${position.y},${position.z}`);
-    }
-    if (!samePlacementState(reference.block, currentSupport) || currentSupport?.boundingBox !== 'block' || schematicAir.has(currentSupport.name)) {
-        throw new Error(`refusing to place against changed support at ${position.x},${position.y},${position.z}`);
-    }
-    validateLifecycle();
-    if (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
-        throw new Error(`schematic placement target moved outside the 4.5-block eye reach at ${position.x},${position.y},${position.z}`);
-    }
-    validateGroundSupport?.();
-    registerTemporaryConfirmation();
+    const preparePlacement = async () => {
+        await bot.equip(item, 'hand');
+        validateLifecycle();
+        if (bot.interrupt_code) throw new Error('schematic placement interrupted while equipping');
+        if (facingYaw !== undefined) {
+            if (typeof bot.look !== 'function') throw new Error('cardinal schematic placement requires the bot look API');
+            await bot.look(facingYaw, 0, true);
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        } else {
+            await bot.lookAt?.(targetPosition.offset(0.5, 0.5, 0.5), true);
+        }
+        validateLifecycle();
+        if (bot.interrupt_code) throw new Error('schematic placement interrupted while aiming');
+        const currentTarget = bot.blockAt(targetPosition);
+        const currentSupport = bot.blockAt(targetPosition.offset(...reference.offset));
+        if (!samePlacementState(target, currentTarget) || !schematicAir.has(currentTarget?.name)) {
+            throw new Error(`refusing to place into a changed target at ${position.x},${position.y},${position.z}`);
+        }
+        if (!samePlacementState(reference.block, currentSupport) || currentSupport?.boundingBox !== 'block' || schematicAir.has(currentSupport.name)) {
+            throw new Error(`refusing to place against changed support at ${position.x},${position.y},${position.z}`);
+        }
+        validateLifecycle();
+        if (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
+            throw new Error(`schematic placement target moved outside the 4.5-block eye reach at ${position.x},${position.y},${position.z}`);
+        }
+        validateGroundSupport?.();
+        return { currentTarget, currentSupport };
+    };
+    const retreatToStandoff = async () => {
+        if (typeof ensureAccess !== 'function') throw new Error('safe placement retreat is unavailable');
+        validateLifecycle();
+        const accepted = await ensureAccess({ bot, cell, position, validateLifecycle, purpose: 'scaffold-retreat',
+            reviewedSpatialPolicy, forceMovement: true });
+        validateLifecycle();
+        if (accepted === false || schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH || bodyOverlapsTarget()) {
+            throw new Error(`safe placement retreat did not establish a standoff at ${position.x},${position.y},${position.z}`);
+        }
+    };
+    const bodyOverlapsTarget = () => {
+        const feet = bot.entity?.position;
+        if (!feet || ![feet.x, feet.y, feet.z].every(Number.isFinite)) return false;
+        const halfWidth = Number.isFinite(bot.entity.width) && bot.entity.width > 0 ? bot.entity.width / 2 : 0.3;
+        const bodyHeight = Number.isFinite(bot.entity.height) && bot.entity.height > 0 ? bot.entity.height : 1.8;
+        return feet.x + halfWidth > position.x && feet.x - halfWidth < position.x + 1 &&
+            feet.y + bodyHeight > position.y && feet.y < position.y + 1 &&
+            feet.z + halfWidth > position.z && feet.z - halfWidth < position.z + 1;
+    };
     const placementOptions = topHalfPlacement && reference.face.y === 0
         ? { cursorPos: new Vec3Class(0.5, 0.85, 0.5) }
         : {};
+    let retried = false;
     try {
-        if (facingYaw !== undefined && typeof bot._genericPlace === 'function') {
-            await bot._genericPlace(currentSupport, reference.face, { ...placementOptions, forceLook: 'ignore' });
-        } else if (Object.keys(placementOptions).length > 0 && typeof bot._genericPlace === 'function') {
-            await bot._genericPlace(currentSupport, reference.face, placementOptions);
-        } else {
-            await bot.placeBlock(currentSupport, reference.face);
+        let prepared = await preparePlacement();
+        if (!bot.modes?.isOn?.('cheat') && bodyOverlapsTarget()) {
+            retried = true;
+            await retreatToStandoff();
+            prepared = await preparePlacement();
+        }
+        registerTemporaryConfirmation();
+        const placeOnce = async ({ currentSupport }) => {
+            if (facingYaw !== undefined && typeof bot._genericPlace === 'function') {
+                await bot._genericPlace(currentSupport, reference.face, { ...placementOptions, forceLook: 'ignore' });
+            } else if (Object.keys(placementOptions).length > 0 && typeof bot._genericPlace === 'function') {
+                await bot._genericPlace(currentSupport, reference.face, placementOptions);
+            } else {
+                await bot.placeBlock(currentSupport, reference.face);
+            }
+        };
+        try {
+            await placeOnce(prepared);
+        } catch (error) {
+            const eventPrefix = `Event blockUpdate:${targetPosition} did not fire within timeout of `;
+            const message = String(error?.message ?? error);
+            const unwrapped = message.startsWith(`Server did not answer the placement at ${targetPosition}: `)
+                ? message.slice(`Server did not answer the placement at ${targetPosition}: `.length) : message;
+            if (bot.modes?.isOn?.('cheat') || retried || !unwrapped.startsWith(eventPrefix) ||
+                !/^\d+ms$/.test(unwrapped.slice(eventPrefix.length))) throw error;
+            if (temporary) pendingTemporaryConfirmations.delete(temporaryKey);
+            retried = true;
+            await retreatToStandoff();
+            prepared = await preparePlacement();
+            registerTemporaryConfirmation();
+            await placeOnce(prepared);
         }
     } catch (error) {
         if (temporary) pendingTemporaryConfirmations.delete(temporaryKey);

@@ -58,28 +58,17 @@ function schematicCellSatisfiedWithDefaults(snapshot, cell, serverDefaultedPrope
         matchesServerDefaultedProperties(snapshot, cell, serverDefaultedProperties.get(cell.index));
 }
 
-function sameServerDefaultedSnapshot(previous, live, cell, propertyKeys) {
-    if (sameSnapshot(previous, live)) return true;
-    if (!/^(?:cocoa|(?:[a-z0-9]+_)*candle|(?:[a-z0-9]+_)*campfire)$/.test(cell.name) ||
-        !matchesServerDefaultedProperties(live, cell, propertyKeys) ||
-        !sameSnapshot(previous, { ...live, stateId: previous.stateId, properties: previous.properties })) return false;
-    const keys = new Set([...Object.keys(previous.properties), ...Object.keys(live.properties)]);
-    let changed = false;
-    for (const key of keys) {
-        if (typeof previous.properties[key] !== typeof live.properties[key] || previous.properties[key] !== live.properties[key]) {
-            if (!propertyKeys.has(key)) return false;
-            changed = true;
-        }
-    }
-    return changed;
+function sameServerDefaultedSnapshot(previous, live, cell) {
+    return Boolean(previous && live && previous.name === cell.name && live.name === cell.name &&
+        sameSnapshot(previous, { ...live, stateId: previous.stateId, properties: previous.properties }));
 }
 
-function reconcileServerDefaultedCells(plan, snapshots, serverDefaultedCells, serverDefaultedProperties) {
+function reconcileServerDefaultedCells(plan, snapshots, serverDefaultedCells) {
     if (!serverDefaultedCells.size) return plan;
     return Object.freeze({ ...plan, cells: Object.freeze(plan.cells.map((cell) => {
         if (!serverDefaultedCells.has(cell.index)) return cell;
         const observed = snapshots[cell.index];
-        if (!matchesServerDefaultedProperties(observed, cell, serverDefaultedProperties.get(cell.index))) {
+        if (!observed || observed.name !== cell.name) {
             throw executionError('SCHEMATIC_EDIT_UNCERTAIN',
                 `Server-defaulted placement changed an unrelated state at ${cell.position.x},${cell.position.y},${cell.position.z}`);
         }
@@ -129,9 +118,7 @@ function temporaryBlockSupportsSensitiveFinalCell(bot, position, plan) {
         if (schematicAirNames.has(cell.name) || Math.abs(cell.position.x - position.x) +
             Math.abs(cell.position.y - position.y) + Math.abs(cell.position.z - position.z) !== 1) return false;
         const definition = bot.registry?.blocksByStateId?.[cell.stateId];
-        return !definition || definition.name !== cell.name || definition.gravity === true || definition.falling === true ||
-            definition.boundingBox !== 'block' || Object.keys(cell.properties ?? {}).some((key) =>
-                /(?:attach|face|facing|support|hanging)/i.test(key));
+        return definition?.gravity === true || definition?.falling === true || dependentSchematicBlock(cell.name);
     });
 }
 
@@ -1148,7 +1135,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 check();
                 const position = placementPositionByIndex.get(index) ?? plan.cells[index].position;
                 const live = readExact(bot, Vec3Class, position);
-                if (!sameServerDefaultedSnapshot(snapshots[index], live, plan.cells[index], serverDefaultedProperties.get(index))) {
+                if (!sameServerDefaultedSnapshot(snapshots[index], live, plan.cells[index])) {
                     throw executionError('SCHEMATIC_SITE_CHANGED',
                         `A server-defaulted cell changed an unrelated state at ${position.x},${position.y},${position.z}`);
                 }
@@ -1199,8 +1186,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             if (mode === 'delicate') {
                 const currentSnapshots = [...snapshots];
                 currentSnapshots[cell.index] = expected;
-                const reconciledPlan = reconcileServerDefaultedCells(plan, currentSnapshots, serverDefaultedCells,
-                    serverDefaultedProperties);
+                const reconciledPlan = reconcileServerDefaultedCells(plan, currentSnapshots, serverDefaultedCells);
                 const supportCandidate = reconciledPlan === plan ? candidate : Object.freeze({ ...candidate,
                     site: Object.freeze({ ...candidate.site, plan: reconciledPlan }) });
                 await validateDelicatePlacementSupport(bot, supportCandidate, currentSnapshots,
@@ -1316,7 +1302,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         }
 
         refreshServerDefaultedSnapshots();
-        const finalPlan = reconcileServerDefaultedCells(plan, snapshots, serverDefaultedCells, serverDefaultedProperties);
+        const finalPlan = reconcileServerDefaultedCells(plan, snapshots, serverDefaultedCells);
         const finalCandidate = { ...candidate,
             site: { ...candidate.site, plan: finalPlan, snapshots: Object.freeze(snapshots) } };
         const finalValidation = mode === 'raise' ? revalidateRaiseCompletedSite(bot, finalCandidate, lifecycleOptions) :
