@@ -1706,33 +1706,52 @@ test('creative flight rejects obstructed body/head corridors and permits clear b
     assert.equal(clear.events.filter((event) => event === 'fly').length, 1);
 });
 
-test('creative flight A* finds an underneath-floor multi-tier detour in fewer than 200 expansions', async (t) => {
+test('creative flight A* yields and caches reads while finding a multi-turn detour beyond 512 expansions', async (t) => {
     const overhang = new Map();
-    for (let x = 2; x <= 7; x++) {
-        for (let y = 65; y <= 67; y++) {
-            for (let z = 0; z <= 4; z++) overhang.set(`${x},${y},${z}`, 'stone');
+    for (let x = 2; x <= 110; x++) {
+        for (let y = 64; y <= 67; y++) {
+            for (let z = 0; z <= 110; z++) overhang.set(`${x},${y},${z}`, 'stone');
         }
     }
     const flights = [];
     let expansions = 0;
+    let searching = false;
+    let yieldedAtExpansion = null;
+    const searchBlockReads = new Map();
     const f = await productionBuildFixture(t, overhang, { botPosition: { x: 0.5, y: 64, z: 0.5 },
         onFly: ({ bot, position }) => {
+            searching = false;
             flights.push({ x: position.x, y: position.y, z: position.z });
             bot.entity.position = { x: position.x, y: position.y, z: position.z };
         } });
     f.bot.entity.isFlying = true;
+    const blockAt = f.bot.blockAt.bind(f.bot);
+    f.bot.blockAt = (position) => {
+        if (searching) {
+            const key = `${position.x},${position.y},${position.z}`;
+            searchBlockReads.set(key, (searchBlockReads.get(key) ?? 0) + 1);
+        }
+        return blockAt(position);
+    };
 
-    assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot, onFlightSearchExpansion: () => { expansions++; } })({
-        position: { x: 11, y: 64, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy([], {
-            min: { x: 0, y: 64, z: 0 }, maxExclusive: { x: 12, y: 68, z: 7 },
+    assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot, onFlightSearchExpansion: (count) => {
+        expansions = count;
+        searching = true;
+        if (count === 512) setImmediate(() => { yieldedAtExpansion = expansions; });
+    } })({
+        position: { x: 120, y: 64, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy([], {
+            min: { x: 0, y: 64, z: 0 }, maxExclusive: { x: 123, y: 68, z: 115 },
         }),
     }), true, 'the adapter establishes reach using a collision-safe route inside reviewed bounds');
-    assert.ok(flights.length >= 4, JSON.stringify({ flights, expansions }));
-    assert.ok(flights.some(({ y }) => y >= 66) || flights.some(({ z }) => z > 4), 'the route clears the broad floor tier');
+    assert.ok(flights.length >= 4, JSON.stringify({ flights, expansions, yieldedAtExpansion }));
+    assert.ok(flights.some(({ z }) => z > 110), 'the route passes around the far edge of the tall obstacle');
     assert.ok(flights.some(({ x }) => x > 1.5), 'the route translates across the obstructed tier');
-    assert.ok(flights.every(({ x, y, z }) => x >= 0 && x < 12 && y >= 64 && y < 68 && z >= 0 && z < 7),
+    assert.ok(flights.every(({ x, y, z }) => x >= 0 && x < 123 && y >= 64 && y < 68 && z >= 0 && z < 115),
         'every flight waypoint remains inside the reviewed envelope');
-    assert.ok(expansions < 200, `the A* route is established in ${expansions} node expansions`);
+    assert.ok(expansions >= 512, `the detour exercises ${expansions} A* node expansions`);
+    assert.equal(yieldedAtExpansion, 512, 'the event loop runs while the A* search is suspended at expansion 512');
+    assert.ok([...searchBlockReads.values()].every((count) => count === 1),
+        'each searched block coordinate is read at most once during the A* search');
 });
 
 test('creative flight checks fractional standing height for ceiling collisions', async (t) => {
