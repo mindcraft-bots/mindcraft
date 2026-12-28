@@ -871,8 +871,13 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const dependentCell = candidate.site.plan.cells.find((cell) => positionKey(cell.position) === positionKey(supportedPosition));
         const dependentCellIsPresent = () => Boolean(dependentCell &&
             readExact(bot, Vec3Class, dependentCell.position).name === dependentCell.name);
-        if (!dependentCell || dependentCell.properties?.axis !== 'y' || dependentCell.position.x !== position.x ||
-            dependentCell.position.y !== position.y + 1 || dependentCell.position.z !== position.z ||
+        const directVerticalSupport = dependentCell?.properties?.axis === 'y' && dependentCell.position.x === position.x &&
+            dependentCell.position.y === position.y + 1 && dependentCell.position.z === position.z;
+        const bottomOfVerticalSupportStack = dependentCell?.properties?.axis === 'y' && dependentCell.position.x === position.x &&
+            dependentCell.position.y === position.y + 2 && dependentCell.position.z === position.z &&
+            temporaryBlocks.some((support) => support.position.x === position.x && support.position.y === position.y + 1 &&
+                support.position.z === position.z && support.status === 'removed');
+        if (!dependentCell || (!directVerticalSupport && !bottomOfVerticalSupportStack) ||
             !dependentCellIsPresent() ||
             temporaryBlockIsBotFooting(bot, position) || temporaryBlockSupportsOwnedTemporary(position, entry, temporaryBlocks, bot, Vec3Class) ||
             temporaryBlockSupportsSensitiveFinalCell(bot, position, candidate.site.plan)) {

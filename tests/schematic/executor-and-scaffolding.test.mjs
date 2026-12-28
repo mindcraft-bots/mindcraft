@@ -172,6 +172,98 @@ test('axis=y mid-air placement journals a temporary bottom support, attaches upw
     ]);
 });
 
+test('axis=y placement journals a two-block support stack and retreats off the bottom block before cleanup', async (t) => {
+    const world = groundedColumn(-1, 0);
+    world.set('-1,64,0', 'stone');
+    world.set('-1,66,0', 'stone');
+    world.set('1,64,0', 'stone');
+    const f = await productionBuildFixture(t, world, { botPosition: { x: 2.5, y: 64, z: 0.5 },
+        schematicState: 'oak_log[axis=y]', allowTemporaryRemoval: true,
+        onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; } });
+    useVersion(f.bot.version);
+    const registry = minecraftData(f.bot.version);
+    f.bot.registry = { ...registry, version: { ...registry.version, dataVersion: 1234 },
+        dimensionsByName: f.bot.registry.dimensionsByName };
+    const originalBlockAt = f.bot.blockAt.bind(f.bot);
+    f.bot.blockAt = (position) => {
+        const observed = originalBlockAt(position);
+        const definition = registry.blocksByName[observed.name];
+        return definition ? { ...observed, ...definition, stateId: definition.defaultState,
+            position: observed.position, properties: observed.properties, getProperties: observed.getProperties } : observed;
+    };
+    f.bot.pathfinder = { setMovements() {}, setGoal() {}, goto(goal) {
+        f.bot.entity.position = { x: goal.x + 0.5, y: goal.y, z: goal.z + 0.5 };
+        f.events.push('retreat');
+        return Promise.resolve();
+    } };
+    f.bot.game.gameMode = 'creative';
+    f.bot.creative = {};
+    const dirtItem = { id: minecraftData(f.bot.version).itemsByName.dirt.id, name: 'dirt' };
+    f.bot.registry.itemsByName.dirt = dirtItem;
+    f.bot.registry.items[dirtItem.id] = dirtItem;
+    f.bot.inventory.items = () => [
+        { type: dirtItem.id, count: 2 },
+        { type: f.bot.registry.itemsByName.oak_log.id, count: 1 },
+    ];
+    const digBlock = f.bot.dig;
+    f.bot.dig = (block, ...args) => {
+        const result = digBlock(block, ...args);
+        if (block.position?.y === 65) {
+            f.bot.game.gameMode = 'creative';
+            f.bot.entity.isFlying = true;
+            f.bot.entity.position = { x: 0.5, y: 64, z: 0.5 };
+        }
+        return result;
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0, elevation: 2,
+    }));
+
+    assert.match(result, /completed/);
+    assert.deepEqual(f.events.filter((event) => ['place', 'dig', 'fly'].includes(event)),
+        ['place', 'place', 'place', 'dig', 'dig'], 'both temporary supports and the final cell are placed; both supports are removed');
+    assert.ok(f.events.indexOf('retreat') > f.events.indexOf('dig') && f.events.at(-1) === 'dig',
+        'retreat occurs between removing the upper and bottom supports');
+    assert.equal(f.world.get('0,66,0'), 'oak_log');
+    assert.equal(f.world.get('0,65,0'), 'air');
+    assert.equal(f.world.get('0,64,0'), 'air');
+    assert.equal(f.world.get('-1,63,0'), 'stone', 'the original placement reference remains intact');
+    const journal = (await f.memory.read()).record.temporaryBlocks;
+    assert.deepEqual(journal.map(({ position, status }) => ({ position, status })), [
+        { position: { x: 0, y: 64, z: 0 }, status: 'removed' },
+        { position: { x: 0, y: 65, z: 0 }, status: 'removed' },
+    ], 'both temporary supports retain write-ahead ownership through confirmed cleanup');
+});
+
+test('buildSchematic pauses unstuck during execution and restores it after success or failure', async (t) => {
+    for (const fails of [false, true]) {
+        await t.test(fails ? 'failure' : 'success', async (subtest) => {
+            const f = await productionBuildFixture(subtest, new Map([['0,63,0', 'stone']]));
+            let unstuck = true;
+            const modeChanges = [];
+            f.bot.modes = {
+                isOn: (mode) => mode === 'unstuck' && unstuck,
+                setOn(mode, on) { assert.equal(mode, 'unstuck'); modeChanges.push(on); unstuck = on; },
+            };
+            const placeBlock = f.bot.placeBlock;
+            f.bot.placeBlock = (...args) => {
+                assert.equal(unstuck, false, 'the background watchdog stays paused through active placement');
+                if (fails) throw new Error('simulated placement failure');
+                return placeBlock(...args);
+            };
+
+            const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+                pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+            }));
+
+            assert.equal(unstuck, true, 'the prior mode state is restored in the build finally path');
+            assert.deepEqual(modeChanges, [false, true]);
+            assert.match(result, fails ? /failed:.*simulated placement failure/ : /completed/);
+        });
+    }
+});
+
 test('owned execution stops on world identity change and never resumes automatically', async () => {
     const f = executionFixture({ names: ['stone', 'stone'] });
     const writes = [];

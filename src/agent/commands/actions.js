@@ -1269,18 +1269,40 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         !findSafeSupport(orderedSupports.filter(({ offset }) => offset[0] === 0 && offset[2] === 0)) &&
         typeof placeTemporaryBlock === 'function' && typeof removeAccessTemporaryBlock === 'function' && temporaryBlockLimit > 0) {
         const below = { x: position.x, y: position.y - 1, z: position.z };
+        const bottom = { x: position.x, y: position.y - 2, z: position.z };
         const bounds = reviewedSpatialPolicy?.bounds;
-        const inReviewedBounds = bounds?.min && bounds?.maxExclusive && below.x >= bounds.min.x &&
-            below.x < bounds.maxExclusive.x && below.y >= bounds.min.y && below.y < bounds.maxExclusive.y &&
-            below.z >= bounds.min.z && below.z < bounds.maxExclusive.z;
-        const hasPlacementReference = supports.some(({ offset }) => {
-            const referencePosition = { x: below.x + offset[0], y: below.y + offset[1], z: below.z + offset[2] };
-            if (referencePosition.x === position.x && referencePosition.y === position.y && referencePosition.z === position.z) return false;
+        const inReviewedBounds = (candidate) => Boolean(bounds?.min && bounds?.maxExclusive &&
+            candidate.x >= bounds.min.x && candidate.x < bounds.maxExclusive.x &&
+            candidate.y >= bounds.min.y && candidate.y < bounds.maxExclusive.y &&
+            candidate.z >= bounds.min.z && candidate.z < bounds.maxExclusive.z);
+        const hasPlacementReference = (candidate, excluded = []) => supports.some(({ offset }) => {
+            const referencePosition = { x: candidate.x + offset[0], y: candidate.y + offset[1], z: candidate.z + offset[2] };
+            if (excluded.some((excludedPosition) => accessPositionKey(excludedPosition) === accessPositionKey(referencePosition))) return false;
             return Boolean(solidAccessSupport(bot, referencePosition, Vec3Class));
         });
-        if (inReviewedBounds && safeAccessAirCell(bot, below, Vec3Class, reviewedSpatialPolicy) && hasPlacementReference) {
+        const belowHasReference = hasPlacementReference(below, [position]);
+        const bottomHasReference = hasPlacementReference(bottom, [position, below]);
+        const useStack = !belowHasReference && bottomHasReference;
+        const supportPositions = useStack ? [bottom, below] : [below];
+        const positionsAreSafe = supportPositions.every((candidate) => inReviewedBounds(candidate) &&
+            safeAccessAirCell(bot, candidate, Vec3Class, reviewedSpatialPolicy));
+        if (positionsAreSafe && (belowHasReference || useStack)) {
             const material = resolveTemporaryScaffoldItem(bot);
             if (material) {
+                if (useStack) {
+                    if (!inReviewedBounds(bottom) || !safeAccessAirCell(bot, bottom, Vec3Class, reviewedSpatialPolicy)) {
+                        throw new Error(`temporary vertical support is no longer safe at ${bottom.x},${bottom.y},${bottom.z}`);
+                    }
+                    await placeTemporaryBlock({ position: bottom, expectedState: material });
+                    validateLifecycle();
+                    const confirmedBottom = solidAccessSupport(bot, bottom, Vec3Class);
+                    if (!confirmedBottom || confirmedBottom.name !== material) {
+                        throw new Error(`temporary vertical support was not confirmed at ${bottom.x},${bottom.y},${bottom.z}`);
+                    }
+                }
+                if (!inReviewedBounds(below) || !safeAccessAirCell(bot, below, Vec3Class, reviewedSpatialPolicy)) {
+                    throw new Error(`temporary vertical support is no longer safe at ${below.x},${below.y},${below.z}`);
+                }
                 await placeTemporaryBlock({ position: below, expectedState: material });
                 validateLifecycle();
                 const temporarySupport = solidAccessSupport(bot, below, Vec3Class);
@@ -1288,7 +1310,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
                     throw new Error(`temporary vertical support was not confirmed at ${below.x},${below.y},${below.z}`);
                 }
                 support = { offset: [0, -1, 0], block: temporarySupport, face: new Vec3Class(0, 1, 0),
-                    temporarySupport: true, position: below };
+                    temporarySupport: true, position: below, temporarySupportStack: useStack ? [bottom, below] : null };
             }
         }
     }
@@ -1333,8 +1355,26 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
     if (onTemporaryPlaced) onTemporaryPlaced({ position, expectedState: `minecraft:${cell.name}` });
     if (reference.temporarySupport) {
         validateLifecycle();
-        await removeAccessTemporaryBlock({ position: reference.position, expectedState: reference.block.name,
-            supportedPosition: position });
+        const supportStack = reference.temporarySupportStack;
+        if (supportStack) {
+            await removeAccessTemporaryBlock({ position: reference.position, expectedState: reference.block.name,
+                supportedPosition: position });
+            validateLifecycle();
+            const bottomSupport = supportStack[0];
+            if (!scaffoldFlightPoseClear(bot, bot.entity?.position, bottomSupport) && typeof ensureAccess === 'function') {
+                const accepted = await ensureAccess({ bot, position: bottomSupport, validateLifecycle,
+                    purpose: 'scaffold-retreat', reviewedSpatialPolicy });
+                validateLifecycle();
+                if (accepted === false || !scaffoldFlightPoseClear(bot, bot.entity?.position, bottomSupport)) {
+                    throw new Error(`safe scaffold retreat did not clear the bot from ${accessPositionKey(bottomSupport)}`);
+                }
+            }
+            await removeAccessTemporaryBlock({ position: bottomSupport, expectedState: reference.block.name,
+                supportedPosition: position });
+        } else {
+            await removeAccessTemporaryBlock({ position: reference.position, expectedState: reference.block.name,
+                supportedPosition: position });
+        }
         validateLifecycle();
     }
     if (!temporary) return Object.freeze({ serverDeterminesState: true });
@@ -1527,6 +1567,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
     radius, threshold, strategy, step, selection, bisectDepth, search, elevation, lift }) {
     let build;
     let operationBot;
+    let restoreUnstuck = false;
     let stopWatchingTemporaryBlocks = null;
     const temporaryCreativeSlot = { item: null };
     const temporaryOwnership = new Map();
@@ -1543,6 +1584,10 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         schematicBuilds.set(agent, build);
         const bot = agent.bot;
         operationBot = bot;
+        if (bot.modes?.isOn?.('unstuck') === true) {
+            bot.modes.setOn('unstuck', false);
+            restoreUnstuck = true;
+        }
         if (bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function') {
             const material = resolveTemporaryScaffoldItem(bot);
             const itemName = material && resolveSchematicPlacementItemName(material, bot.registry);
@@ -1636,10 +1681,20 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         skills.log(agent.bot, message);
         return message;
     } finally {
-        stopWatchingTemporaryBlocks?.();
-        temporaryOwnership.clear();
-        await clearCreativeHotbarItem(operationBot ?? agent.bot, temporaryCreativeSlot);
-        if (schematicBuilds.get(agent) === build) schematicBuilds.delete(agent);
+        try {
+            stopWatchingTemporaryBlocks?.();
+        } finally {
+            temporaryOwnership.clear();
+            try {
+                await clearCreativeHotbarItem(operationBot ?? agent.bot, temporaryCreativeSlot);
+            } finally {
+                try {
+                    if (restoreUnstuck) operationBot?.modes?.setOn('unstuck', true);
+                } finally {
+                    if (schematicBuilds.get(agent) === build) schematicBuilds.delete(agent);
+                }
+            }
+        }
     }
 }
 
@@ -1690,6 +1745,7 @@ async function continueSchematic(agent) {
     let stopWatchingTemporaryBlocks = null;
     let operationOwnedTemporary = null;
     let operationBot;
+    let restoreUnstuck = false;
     const temporaryCreativeSlot = { item: null };
     try {
         const source = agent._schematicCommandSource;
@@ -1699,6 +1755,10 @@ async function continueSchematic(agent) {
         const memory = operationMemory(agent);
         const bot = agent.bot;
         operationBot = bot;
+        if (bot.modes?.isOn?.('unstuck') === true) {
+            bot.modes.setOn('unstuck', false);
+            restoreUnstuck = true;
+        }
         const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });
         operationOwnedTemporary = new Set();
         const temporaryPositionKey = ({ x, y, z }) => `${x},${y},${z}`;
@@ -1775,9 +1835,16 @@ async function continueSchematic(agent) {
         skills.log(agent.bot, message);
         return message;
     } finally {
-        stopWatchingTemporaryBlocks?.();
-        operationOwnedTemporary?.clear();
-        await clearCreativeHotbarItem(operationBot ?? agent.bot, temporaryCreativeSlot);
+        try {
+            stopWatchingTemporaryBlocks?.();
+        } finally {
+            operationOwnedTemporary?.clear();
+            try {
+                await clearCreativeHotbarItem(operationBot ?? agent.bot, temporaryCreativeSlot);
+            } finally {
+                if (restoreUnstuck) operationBot?.modes?.setOn('unstuck', true);
+            }
+        }
     }
 }
 
