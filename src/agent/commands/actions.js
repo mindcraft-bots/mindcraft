@@ -2193,18 +2193,21 @@ function renderSurvivalMaterialPreview(agent, build, preview, inventoryItems) {
 }
 
 async function prepareSchematicBuild(agent, pack, name, format, { placementOptions = {}, orientation: requestedOrientation,
-    coordinates = [undefined, undefined, undefined], prefix, search = false } = {}) {
+    coordinates = [undefined, undefined, undefined], prefix, search = false, effectiveOrigin: requestedEffectiveOrigin } = {}) {
     if (!pack || Boolean(name) === Boolean(prefix)) throw new Error('A schematic build requires an exact pack and exactly one of name or numeric prefix.');
     const resolvedPlacement = resolveSchematicPlacementOptions(placementOptions, settings, { search: search === true });
     assertSchematicExecutableMode(resolvedPlacement.mode);
     const bot = agent.bot;
     const version = bot.version;
-    const origin = resolveTargetOrigin(bot, coordinates);
+    const effectiveOrigin = requestedEffectiveOrigin && Object.freeze({ ...requestedEffectiveOrigin });
+    const origin = effectiveOrigin ? Object.freeze({ ...effectiveOrigin,
+        y: effectiveOrigin.y - resolvedPlacement.elevation }) : resolveTargetOrigin(bot, coordinates);
     const orientation = normalizeOrientation(requestedOrientation);
     const operations = orientation === 'east' ? ['rotate90'] : orientation === 'south' ? ['rotate180'] :
         orientation === 'west' ? ['rotate270'] : [];
     const { catalog, entry, registry, validated, sourceFingerprint } = await loadValidatedSchematic(agent, pack, name, format, version, prefix);
-    const schematic = validatedToSchematic(validated, registry, origin, operations);
+    const placementGrid = effectiveOrigin ? { ...validated, anchor: undefined, offset: [0, 0, 0] } : validated;
+    const schematic = validatedToSchematic(placementGrid, registry, origin, operations);
     return { pack: entry.pack, name: entry.name, version, entry, registry, schematic, origin, orientation,
         resolvedPlacement, sourceFingerprint, catalogWarnings: catalog.warnings, readerWarnings: validated.warnings };
 }
@@ -2259,13 +2262,23 @@ async function findSchematicSite(agent, { pack, name, prefix, format, orientatio
             memory.invalidateForCancellation();
             throw new Error('Site discovery was cancelled or its world/session identity changed; find sites again.');
         }
-        const publishedCandidates = result.candidates.map((candidate) => candidate.recommendedMode === 'grading'
-            ? { ...candidate, gradingOptions: {
-                gradingMaxCut: base.resolvedPlacement.gradingMaxCut,
-                gradingMaxFill: base.resolvedPlacement.gradingMaxFill,
-                gradingMaxReads: base.resolvedPlacement.gradingMaxReads,
-                gradingMaxEdits: base.resolvedPlacement.gradingMaxEdits,
-            } } : candidate);
+        const publishedCandidates = result.candidates.map((candidate) => {
+            const evaluatedOrigin = candidate.evaluation?.site?.plan?.origin ?? candidate.effectiveOrigin ?? candidate.origin;
+            const candidateElevation = candidate.evaluation?.elevation ?? candidate.elevation ?? effectiveElevation;
+            const exactOrigin = Object.freeze({ ...evaluatedOrigin });
+            const candidateWithPlacement = { ...candidate,
+                origin: exactOrigin,
+                effectiveOrigin: exactOrigin,
+                baseOrigin: Object.freeze({ ...exactOrigin, y: exactOrigin.y - candidateElevation }),
+                elevation: candidateElevation };
+            return candidate.recommendedMode === 'grading'
+                ? { ...candidateWithPlacement, gradingOptions: {
+                    gradingMaxCut: base.resolvedPlacement.gradingMaxCut,
+                    gradingMaxFill: base.resolvedPlacement.gradingMaxFill,
+                    gradingMaxReads: base.resolvedPlacement.gradingMaxReads,
+                    gradingMaxEdits: base.resolvedPlacement.gradingMaxEdits,
+                } } : candidateWithPlacement;
+        });
         const published = memory.publishDiscovery(attempt, { ...result, candidates: publishedCandidates },
             { placementContext: { elevation: effectiveElevation } });
         if (!published) throw new Error('Site discovery could not be remembered; find sites again.');
@@ -2382,10 +2395,11 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
             const selected = memory.selectOption(option, context.identity, { validateSnapshot });
             rememberedSelection = selected;
             const candidate = selected.candidate;
+            const candidateElevation = candidate.elevation ?? context.elevation ?? 0;
             const prepared = await prepareSchematicBuild(agent, context.pack, context.name, context.format, {
                 orientation: context.orientation,
-                coordinates: [candidate.baseOrigin.x, candidate.baseOrigin.y, candidate.baseOrigin.z],
-                placementOptions: { mode: candidate.recommendedMode, elevation: candidate.elevation ?? context.elevation ?? 0,
+                effectiveOrigin: candidate.effectiveOrigin,
+                placementOptions: { mode: candidate.recommendedMode, elevation: candidateElevation,
                     gradingMaxCut: candidate.gradingMaxCut, gradingMaxFill: candidate.gradingMaxFill,
                     gradingMaxReads: candidate.gradingMaxReads, gradingMaxEdits: candidate.gradingMaxEdits },
             });

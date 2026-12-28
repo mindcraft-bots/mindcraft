@@ -38,12 +38,21 @@ const string = (value) => { const data = Buffer.from(value); const size = Buffer
 const tag = (type, name, payload) => concat(byte(type), string(name), payload);
 const compound = (name, children) => tag(10, name, concat(...children, byte(0)));
 const byteArray = (name, values) => tag(7, name, concat(int(values.length), Buffer.from(values)));
+const intArray = (name, values) => tag(11, name, concat(int(values.length), ...values.map(int)));
 
 function minimalSponge(state = 'stone') {
     return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
         tag(2, 'Width', short(1)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
         tag(3, 'PaletteMax', int(1)), compound('Palette', [tag(3, `minecraft:${state}`, int(0))]),
         byteArray('BlockData', [0])]);
+}
+
+function anchoredOffsetSponge() {
+    return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
+        tag(2, 'Width', short(2)), tag(2, 'Height', short(1)), tag(2, 'Length', short(2)),
+        tag(3, 'PaletteMax', int(1)), compound('Palette', [tag(3, 'minecraft:stone', int(0))]),
+        byteArray('BlockData', [0, 0, 0, 0]), intArray('Offset', [2, -1, 3]),
+        compound('Metadata', [intArray('MindcraftAnchor', [1, 0, 1])])]);
 }
 
 function groundedColumn(x, z, top = 63) {
@@ -464,6 +473,43 @@ test('remembered elevated finder option builds at its exact effective placement 
     ]);
     assert.equal(Object.hasOwn(record, 'candidates'), false);
     assert.equal(Object.hasOwn(record, 'options'), false);
+});
+
+test('remembered east-facing Sponge option preserves its evaluated grid minimum with anchor, Offset, and elevation', async (t) => {
+    // Give the first elevated cell a real ground-connected placement reference.
+    const world = groundedColumn(0, -1, 75);
+    const f = await productionBuildFixture(t, world, { onFly: ({ bot, position }) => {
+        bot.entity.position = { x: position.x, y: position.y, z: position.z };
+    }, inventoryItems: [{ type: 1, count: 32 }], allowTemporaryRemoval: true });
+    f.bot.game.gameMode = 'creative';
+    await fs.writeFile(path.join(f.root, 'pack', 'house', '1.21.6.schem'), anchoredOffsetSponge());
+
+    const evaluatedCells = new Set();
+    const blockAt = f.bot.blockAt.bind(f.bot);
+    f.bot.blockAt = (position) => {
+        if (position.y === 76 && position.x >= 0 && position.x < 2 && position.z >= -1 && position.z < 1) {
+            evaluatedCells.add(`${position.x},${position.y},${position.z}`);
+        }
+        return blockAt(position);
+    };
+    const discovered = await executeCommand(f.agent, buildCommand('!findSchematicSite', {
+        pack: 'pack', name: 'house', orientation: 'east', elevation: 12, radius: 0, x: 0, y: 64, z: 0,
+    }));
+    const match = discovered.match(/Option 1: (-?\d+), (-?\d+), (-?\d+)/);
+    assert.ok(match, discovered);
+    const evaluatedOrigin = { x: Number(match[1]), y: Number(match[2]), z: Number(match[3]) };
+    assert.deepEqual(evaluatedOrigin, { x: 0, y: 76, z: -1 });
+    const expectedCells = Array.from({ length: 2 }, (_, z) => Array.from({ length: 2 }, (_, x) =>
+        `${evaluatedOrigin.x + x},${evaluatedOrigin.y},${evaluatedOrigin.z + z}`)).flat().sort();
+    assert.deepEqual([...evaluatedCells].sort(), expectedCells,
+        'finder evaluates every cell at the published transformed grid minimum');
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', { option: 1 }));
+    assert.match(result, /completed .* at 0,76,-1/);
+    const placedCells = [...world].filter(([key, state]) => state === 'stone' && key.split(',')[1] === '76')
+        .map(([key]) => key).sort();
+    assert.deepEqual(placedCells, expectedCells,
+        'remembered execution places the same transformed Sponge cells that discovery evaluated');
 });
 
 test('finder accepts bounded policy tiers without granting runtime capabilities or editing', async (t) => {
