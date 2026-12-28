@@ -507,6 +507,56 @@ function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatial
     if (routeIsSafe(xFirstRoute)) return compactRoute(xFirstRoute);
     const zFirstRoute = [start, elevatedStart, zCorner, elevatedDestination, destination];
     if (routeIsSafe(zFirstRoute)) return compactRoute(zFirstRoute);
+
+    // A bounded voxel search handles routes that need more than one lateral turn or
+    // must change altitude around an overhang. Keep every node inside the reviewed
+    // envelope, and apply the same swept-body collision test to every flight segment.
+    const nodeDirections = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    const nodeKey = ({ x, y, z }) => `${x},${y},${z}`;
+    const nodeWaypoint = ({ x, y, z }) => ({ x: x + 0.5, y, z: z + 0.5 });
+    const nodeWithinBounds = ({ x, y, z }) => x >= bounds.min.x && x + 1 <= bounds.maxExclusive.x &&
+        y >= bounds.min.y && y + 1 < bounds.maxExclusive.y && z >= bounds.min.z && z + 1 <= bounds.maxExclusive.z;
+    const nodeIsSafe = (node) => nodeWithinBounds(node) && safeAccessAirCell(bot, node, Vec3Class, reviewedSpatialPolicy) &&
+        safeAccessAirCell(bot, { ...node, y: node.y + 1 }, Vec3Class, reviewedSpatialPolicy);
+    const firstCell = { x: Math.floor(start.x), y: Math.floor(start.y), z: Math.floor(start.z) };
+    const queue = [];
+    const parents = new Map();
+    for (const [dx, dy, dz] of nodeDirections) {
+        const node = { x: firstCell.x + dx, y: firstCell.y + dy, z: firstCell.z + dz };
+        const key = nodeKey(node);
+        const waypoint = nodeWaypoint(node);
+        if (parents.has(key) || !nodeIsSafe(node) || !segmentIsSafe(start, waypoint)) continue;
+        parents.set(key, null);
+        queue.push(node);
+    }
+    let visitedNodes = queue.length;
+    for (let cursor = 0; cursor < queue.length && visitedNodes <= 4096; cursor++) {
+        const node = queue[cursor];
+        const waypoint = nodeWaypoint(node);
+        if (segmentIsSafe(waypoint, destination)) {
+            const path = [];
+            let key = nodeKey(node);
+            while (key) {
+                const [x, y, z] = key.split(',').map(Number);
+                path.push(nodeWaypoint({ x, y, z }));
+                key = parents.get(key);
+            }
+            path.reverse();
+            const route = compactRoute([start, ...path, destination]);
+            if (routeIsSafe(route)) return route;
+        }
+        for (const [dx, dy, dz] of nodeDirections) {
+            const next = { x: node.x + dx, y: node.y + dy, z: node.z + dz };
+            const key = nodeKey(next);
+            if (parents.has(key) || !nodeIsSafe(next)) continue;
+            const nextWaypoint = nodeWaypoint(next);
+            if (!segmentIsSafe(waypoint, nextWaypoint)) continue;
+            parents.set(key, nodeKey(node));
+            queue.push(next);
+            visitedNodes++;
+            if (visitedNodes >= 4096) break;
+        }
+    }
     return null;
 }
 
@@ -1140,7 +1190,14 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         { offset: [0, -1, 0], face: [0, 1, 0] }, { offset: [0, 1, 0], face: [0, -1, 0] },
         { offset: [0, 0, -1], face: [0, 0, 1] }, { offset: [0, 0, 1], face: [0, 0, -1] },
     ];
-    let support = supports.map(({ offset, face }) => ({
+    const axisSupportOffsets = { x: [[-1, 0, 0], [1, 0, 0]], y: [[0, -1, 0], [0, 1, 0]],
+        z: [[0, 0, -1], [0, 0, 1]] };
+    const preferredOffsets = axisSupportOffsets[cell.properties?.axis];
+    const orderedSupports = preferredOffsets
+        ? [...preferredOffsets.map((offset) => supports.find((support) => support.offset.every((value, index) => value === offset[index]))),
+            ...supports.filter((support) => !preferredOffsets.some((offset) => support.offset.every((value, index) => value === offset[index])))].filter(Boolean)
+        : supports;
+    let support = orderedSupports.map(({ offset, face }) => ({
         offset, block: bot.blockAt(targetPosition.offset(...offset)), face: new Vec3Class(...face),
     })).find(({ block }) => block?.boundingBox === 'block' && !schematicAir.has(block.name));
     if (!support) {
@@ -1150,7 +1207,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         await ensureAccess?.({ bot, cell, position, validateLifecycle, purpose: 'placement-reference',
             reviewedSpatialPolicy, placeTemporaryBlock, temporaryBlockLimit });
         validateLifecycle();
-        support = supports.map(({ offset, face }) => ({
+        support = orderedSupports.map(({ offset, face }) => ({
             offset, block: bot.blockAt(targetPosition.offset(...offset)), face: new Vec3Class(...face),
         })).find(({ block }) => block?.boundingBox === 'block' && !schematicAir.has(block.name));
         if (!support) {

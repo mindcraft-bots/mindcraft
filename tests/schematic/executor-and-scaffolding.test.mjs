@@ -111,6 +111,30 @@ test('same-layer jungle log precedes cocoa so cocoa attaches to the supported si
     assert.deepEqual(placements, ['32,160,14:jungle_log', '32,160,13:cocoa']);
 });
 
+test('axis=y placement prefers top or bottom support before horizontal side faces', async (t) => {
+    const world = new Map([
+        ['-1,64,0', 'stone'], ['1,64,0', 'stone'], ['0,63,0', 'stone'],
+        ['0,65,0', 'stone'], ['0,64,-1', 'stone'], ['0,64,1', 'stone'],
+    ]);
+    const f = await productionBuildFixture(t, world, { schematicState: 'oak_log[axis=y]' });
+    useVersion(f.bot.version);
+    let reference;
+    const placeBlock = f.bot.placeBlock;
+    f.bot.placeBlock = (support, face) => {
+        reference = { position: { ...support.position }, face: { x: face.x, y: face.y, z: face.z } };
+        return placeBlock(support, face);
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed .* at 0,64,0/);
+    assert.ok([63, 65].includes(reference.position.y), 'the selected reference is on the log axis');
+    assert.deepEqual(reference.face, { x: 0, y: reference.position.y === 63 ? 1 : -1, z: 0 },
+        'placement uses the corresponding vertical face vector');
+});
+
 test('owned execution stops on world identity change and never resumes automatically', async () => {
     const f = executionFixture({ names: ['stone', 'stone'] });
     const writes = [];
@@ -930,9 +954,12 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     await fs.mkdir(asset, { recursive: true });
     await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge(schematicState, schematicWidth));
 
-    const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava', 'oxidized_copper_grate', 'jungle_stairs'];
+    const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava', 'oak_log', 'oxidized_copper_grate', 'jungle_stairs'];
     const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
-        name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
+        name, stateId, defaultState: stateId,
+        states: name === 'oak_log' ? [{ name: 'axis', type: 'enum', values: ['x', 'y', 'z'] }] : [],
+        schematicStates: [{ stateId,
+            properties: name === 'oak_log' ? { axis: 'y' } : {} }],
         diggable: name !== 'air' && name !== 'water',
         boundingBox: name === 'air' || name === 'water' ? 'empty' : 'block', tags: [],
         ...(name === 'stone' ? { material: 'mineable/pickaxe' } : {}),
@@ -945,10 +972,12 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     let blockReads = 0;
     let inventoryReads = 0;
     const stoneItem = { id: definitions.stone.stateId, name: 'stone' };
+    const oakLogItem = { id: definitions.oak_log.stateId, name: 'oak_log' };
     Object.assign(bot, {
         version: '1.21.6', registry: { version: { dataVersion: 1234 }, blocksByName: definitions,
             blocksByStateId: Object.fromEntries(Object.values(definitions).map((block) => [block.stateId, block])),
-            items: { [stoneItem.id]: stoneItem }, itemsByName: { stone: stoneItem },
+            items: { [stoneItem.id]: stoneItem, [oakLogItem.id]: oakLogItem },
+            itemsByName: { stone: stoneItem, oak_log: oakLogItem },
             dimensionsByName: { overworld: { name: 'overworld', minY: 0, height: dimensionHeight } } },
         world: {}, game: { dimension: 'overworld', gameMode: 'survival', minY: 0, height: dimensionHeight },
         _client: Object.assign(new EventEmitter(), { host: 'search.test', port: 25565 }),
@@ -1565,8 +1594,8 @@ test('creative flight rejects obstructed body/head corridors and permits clear b
         min: { x: -2, y: 63, z: -2 }, maxExclusive: { x: 2, y: 83, z: 2 },
     });
     const wall = new Map();
-    for (let x = -1; x <= 1; x++) {
-        for (let z = -1; z <= 1; z++) wall.set(`${x},70,${z}`, 'stone');
+    for (let x = -2; x <= 1; x++) {
+        for (let z = -2; z <= 1; z++) wall.set(`${x},70,${z}`, 'stone');
     }
     const obstructed = await productionBuildFixture(t, wall, { onFly: ({ bot, position }) => {
         bot.entity.position = { x: position.x, y: position.y, z: position.z };
@@ -1585,6 +1614,31 @@ test('creative flight rejects obstructed body/head corridors and permits clear b
         position: { x: 0, y: 80, z: 0 }, reviewedSpatialPolicy: policy,
     }), true, 'a clear corridor inside the reviewed bounds establishes access');
     assert.equal(clear.events.filter((event) => event === 'fly').length, 1);
+});
+
+test('creative flight finds a bounded multi-turn 3D route over an obstructing upper tier', async (t) => {
+    const overhang = new Map();
+    for (let y = 64; y <= 67; y++) {
+        for (let z = 0; z <= 3; z++) overhang.set(`2,${y},${z}`, 'stone');
+    }
+    const flights = [];
+    const f = await productionBuildFixture(t, overhang, { botPosition: { x: 0.5, y: 64, z: 0.5 },
+        onFly: ({ bot, position }) => {
+            flights.push({ x: position.x, y: position.y, z: position.z });
+            bot.entity.position = { x: position.x, y: position.y, z: position.z };
+        } });
+    f.bot.entity.isFlying = true;
+
+    assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: { x: 8, y: 64, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy([], {
+            min: { x: 0, y: 64, z: 0 }, maxExclusive: { x: 9, y: 72, z: 5 },
+        }),
+    }), true, 'the adapter establishes reach using a collision-safe route inside reviewed bounds');
+    assert.ok(flights.length >= 4, 'the route uses multiple intermediate waypoints, not a 2-segment L corridor');
+    assert.ok(flights.some(({ y }) => y >= 68), 'the route rises above the overhanging tier');
+    assert.ok(flights.some(({ x }) => x > 1.5), 'the route translates across the obstructed tier');
+    assert.ok(flights.every(({ x, y, z }) => x >= 0 && x < 9 && y >= 64 && y < 72 && z >= 0 && z < 5),
+        'every flight waypoint remains inside the reviewed envelope');
 });
 
 test('creative flight checks fractional standing height for ceiling collisions', async (t) => {
