@@ -1671,13 +1671,15 @@ test('creative elevated builds anchor from the ground and clean the temporary sh
     assert.equal(f.world.get('0,145,0'), 'stone', 'the ground support remains intact');
 });
 
-test('buildChain scaffold confirmations preserve ownership only for redundant same-state updates', async (t) => {
-    for (const [label, replacement, preserved] of [
+test('buildChain scaffold confirmations preserve ownership while the expected temporary material remains', async (t) => {
+    for (const [label, replacement, preserved, confirmBeforeResolve = false] of [
         ['redundant dirt echo', (block) => ({ ...block }), true],
-        ['same-name changed stateId', (block) => ({ ...block, stateId: block.stateId + 1 }), false],
+        ['same-name changed stateId', (block) => ({ ...block, stateId: block.stateId + 1 }), true],
         ['same-name changed properties', (block) => ({ ...block, properties: { snowy: true },
-            getProperties: () => ({ snowy: true }) }), false],
-        ['same-name missing state identity', (block) => ({ ...block, stateId: undefined }), false],
+            getProperties: () => ({ snowy: true }) }), true],
+        ['same-name missing state identity', (block) => ({ ...block, stateId: undefined }), true],
+        ['different material', (block) => ({ ...block, name: 'stone' }), false],
+        ['early dirt confirmation and echo before placement resolves', (block) => ({ ...block, stateId: undefined }), true, true],
     ]) await t.test(label, async (t) => {
         const ground = new Map(Array.from({ length: 15 }, (_, index) => [`${index - 2},63,0`, 'stone']));
         const f = await productionBuildFixture(t, ground, {
@@ -1710,7 +1712,7 @@ test('buildChain scaffold confirmations preserve ownership only for redundant sa
         let scaffoldPlacements = 0;
         let dirtConfirmations = 0;
         const placeBlock = f.bot.placeBlock.bind(f.bot);
-        f.bot.placeBlock = (support, face) => {
+        f.bot.placeBlock = async (support, face) => {
             const position = { x: support.position.x + face.x, y: support.position.y + face.y,
                 z: support.position.z + face.z };
             const oldBlock = f.bot.blockAt(position);
@@ -1720,11 +1722,18 @@ test('buildChain scaffold confirmations preserve ownership only for redundant sa
                 assert.equal(oldBlock.name, 'air', 'the scaffold confirmation starts with air');
                 assert.equal(newBlock.name, 'dirt', 'the scaffold confirmation ends with dirt');
                 scaffoldPlacements++;
-                setTimeout(() => {
+                if (confirmBeforeResolve) {
                     dirtConfirmations++;
                     f.bot.emit('blockUpdate', oldBlock, newBlock);
                     f.bot.emit('blockUpdate', newBlock, replacement(newBlock));
-                }, 0);
+                    await Promise.resolve();
+                } else {
+                    setTimeout(() => {
+                        dirtConfirmations++;
+                        f.bot.emit('blockUpdate', oldBlock, newBlock);
+                        f.bot.emit('blockUpdate', newBlock, replacement(newBlock));
+                    }, 0);
+                }
             }
             return result;
         };
@@ -2222,6 +2231,39 @@ test('non-cheat east-facing top jungle stairs use east yaw and ceiling support',
     assert.deepEqual(events[1], { type: 'genericPlace', reference: { x: 0, y: 65, z: 0 },
         face: { x: 0, y: -1, z: 0 }, options: { forceLook: 'ignore' } },
     'top-half stairs attach to the ceiling block using its downward face');
+    assert.equal(f.world.get('0,64,0'), 'jungle_stairs');
+});
+
+test('non-cheat east-facing top jungle stairs prefer a horizontal support with an upper cursor over floor support', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['-1,64,0', 'stone'], ['0,63,0', 'stone']]), {
+        schematicState: 'jungle_stairs[facing=east,half=top]',
+    });
+    const stairs = f.bot.registry.blocksByName.jungle_stairs;
+    stairs.states = [{ name: 'facing', type: 'enum', values: ['north', 'east', 'south', 'west'] },
+        { name: 'half', type: 'enum', values: ['top', 'bottom'] }];
+    stairs.schematicStates = [{ stateId: stairs.stateId, properties: { facing: 'east', half: 'top' } }];
+    useVersion(f.bot.version);
+    const stairsItem = minecraftData(f.bot.version).itemsByName.jungle_stairs;
+    f.bot.registry.itemsByName.jungle_stairs = stairsItem;
+    f.bot.registry.items[stairsItem.id] = stairsItem;
+    f.bot.inventory.findInventoryItem = (name) => name === 'jungle_stairs' ? { name } : null;
+    const events = [];
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    f.bot._genericPlace = (reference, face, options) => {
+        events.push({ reference: { ...reference.position }, face: { x: face.x, y: face.y, z: face.z }, options });
+        return placeBlock(reference, face);
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.deepEqual(events[0].reference, { x: -1, y: 64, z: 0 });
+    assert.deepEqual(events[0].face, { x: 1, y: 0, z: 0 });
+    assert.deepEqual({ ...events[0].options.cursorPos }, { x: 0.5, y: 0.85, z: 0.5 });
+    assert.ok(events[0].options.cursorPos.y > 0.5, 'horizontal top-half placement aims at the upper part of the support face');
+    assert.equal(events[0].options.forceLook, 'ignore');
     assert.equal(f.world.get('0,64,0'), 'jungle_stairs');
 });
 

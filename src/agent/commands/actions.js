@@ -1304,9 +1304,9 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         : supports;
     const topHalfPlacement = cell.properties?.half === 'top' && /(?:stairs|slab|trapdoor)$/.test(cell.name);
     const placementSupports = topHalfPlacement
-        ? [...orderedSupports.filter(({ offset }) => offset[0] === 0 && offset[1] === 1 && offset[2] === 0),
-            ...orderedSupports.filter(({ offset }) => offset[1] === 0),
-            ...orderedSupports.filter(({ offset }) => offset[0] === 0 && offset[1] === -1 && offset[2] === 0)]
+        ? [...orderedSupports.filter(({ face }) => face[1] === -1),
+            ...orderedSupports.filter(({ face }) => face[1] === 0),
+            ...orderedSupports.filter(({ face }) => face[1] === 1)]
         : orderedSupports;
     const findSafeSupport = (supportsToCheck) => supportsToCheck.map(({ offset, face }) => ({
         offset, block: bot.blockAt(targetPosition.offset(...offset)), face: new Vec3Class(...face),
@@ -1576,11 +1576,15 @@ function consumePendingTemporaryConfirmation(pendingTemporaryConfirmations, oldB
     const key = `${position.x},${position.y},${position.z}`;
     const expected = pendingTemporaryConfirmations.get(key);
     if (!expected) return null;
-    pendingTemporaryConfirmations.delete(key);
     const expectedName = expected.replace(/^minecraft:/, '');
     const oldName = oldBlock?.name?.replace(/^minecraft:/, '');
     const newName = newBlock?.name?.replace(/^minecraft:/, '');
-    return schematicAir.has(oldName) && newName === expectedName ? { key, expected } : null;
+    if (!schematicAir.has(oldName) || newName !== expectedName) {
+        if (newName !== expectedName) pendingTemporaryConfirmations.delete(key);
+        return null;
+    }
+    pendingTemporaryConfirmations.delete(key);
+    return { key, expected };
 }
 
 function minecraftYawForFacing(facing) {
@@ -1774,19 +1778,15 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                 const position = newBlock?.position ?? oldBlock?.position;
                 if (position && ['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) {
                     const key = `${position.x},${position.y},${position.z}`;
+                    const pendingExpected = pendingTemporaryConfirmations.get(key);
                     const confirmation = consumePendingTemporaryConfirmation(pendingTemporaryConfirmations, oldBlock, newBlock);
-                    if (confirmation) temporaryOwnership.set(confirmation.key, confirmation.expected);
-                    else {
-                        const newName = newBlock?.name?.replace(/^minecraft:/, '');
-                        let redundant = false;
-                        try {
-                            redundant = Number.isSafeInteger(oldBlock?.stateId) && oldBlock.stateId >= 0 &&
-                                samePlacementState(oldBlock, newBlock);
-                        } catch { /* Unreadable state cannot establish a redundant update. */ }
-                        if (!redundant || temporaryOwnership.get(key) !== `minecraft:${newName}`) {
-                            temporaryOwnership.delete(key);
-                        }
-                    }
+                    const newName = newBlock?.name?.replace(/^minecraft:/, '');
+                    const expected = confirmation?.expected ?? pendingExpected;
+                    const owned = temporaryOwnership.get(key);
+                    const matchesMaterial = (state) => typeof state === 'string' &&
+                        state.replace(/^minecraft:/, '') === newName;
+                    if (matchesMaterial(expected)) temporaryOwnership.set(key, expected);
+                    else if (!matchesMaterial(owned)) temporaryOwnership.delete(key);
                 }
             };
             bot.on('blockUpdate', onBlockUpdate);
