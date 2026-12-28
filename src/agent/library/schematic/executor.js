@@ -143,15 +143,23 @@ function reviewedSpatialPolicyFor(plan, pillar = null, journaledTemporaryBlocks 
         ? Math.min(origin.y - MAX_SCHEMATIC_ELEVATION - 1, botGroundBaseY)
         : elevation > 0 ? origin.y - elevation - 1 : origin.y - 1;
     const safeShaftBaseY = Number.isSafeInteger(shaftBaseY) ? shaftBaseY : Number.MIN_SAFE_INTEGER;
-    const safeMin = (coordinate) => Math.max(Number.MIN_SAFE_INTEGER, coordinate - 2);
+    const safeMin = (coordinate, margin) => Math.max(Number.MIN_SAFE_INTEGER, coordinate - margin);
     const safeMaxExclusive = (coordinate, length) => {
+        const expanded = coordinate + length + 6;
+        return Number.isSafeInteger(expanded) ? Math.min(Number.MAX_SAFE_INTEGER, expanded) : Number.MAX_SAFE_INTEGER;
+    };
+    const safeGroundMaxExclusive = (coordinate, length) => {
         const expanded = coordinate + length + 2;
         return Number.isSafeInteger(expanded) ? Math.min(Number.MAX_SAFE_INTEGER, expanded) : Number.MAX_SAFE_INTEGER;
     };
-    const min = { x: safeMin(origin.x), y: Math.min(origin.y - 1, lowerY - 1, safeShaftBaseY,
-        Number.isSafeInteger(pillar?.anchor?.y) ? pillar.anchor.y : origin.y - 1), z: safeMin(origin.z) };
-    const maxExclusive = { x: safeMaxExclusive(origin.x, size.x), y: origin.y + size.y + 1,
+    const minY = Math.min(origin.y - 1, lowerY - 1, safeShaftBaseY,
+        Number.isSafeInteger(pillar?.anchor?.y) ? pillar.anchor.y : origin.y - 1);
+    const min = { x: safeMin(origin.x, 6), y: minY, z: safeMin(origin.z, 6) };
+    const maxExclusive = { x: safeMaxExclusive(origin.x, size.x), y: origin.y + size.y + 6,
         z: safeMaxExclusive(origin.z, size.z) };
+    const groundMin = { x: safeMin(origin.x, 2), y: minY, z: safeMin(origin.z, 2) };
+    const groundMaxExclusive = { x: safeGroundMaxExclusive(origin.x, size.x), y: origin.y + size.y + 1,
+        z: safeGroundMaxExclusive(origin.z, size.z) };
     if (start && [start.x, start.y, start.z].every(Number.isFinite)) {
         const halfWidth = Number.isFinite(bot.entity.width) && bot.entity.width > 0 ? bot.entity.width / 2 : 0.3;
         const bodyHeight = Number.isFinite(bot.entity.height) && bot.entity.height > 0 ? bot.entity.height : 1.8;
@@ -174,20 +182,31 @@ function reviewedSpatialPolicyFor(plan, pillar = null, journaledTemporaryBlocks 
             min.x = Math.min(min.x, Math.max(origin.x - REVIEWED_ACCESS_ENVELOPE_MARGIN, startMinX));
             min.y = Math.min(min.y, Math.max(origin.y - REVIEWED_ACCESS_ENVELOPE_MARGIN, startMinY));
             min.z = Math.min(min.z, Math.max(origin.z - REVIEWED_ACCESS_ENVELOPE_MARGIN, startMinZ));
+            groundMin.x = Math.min(groundMin.x, Math.max(origin.x - REVIEWED_ACCESS_ENVELOPE_MARGIN, startMinX));
+            groundMin.y = Math.min(groundMin.y, Math.max(origin.y - REVIEWED_ACCESS_ENVELOPE_MARGIN, startMinY));
+            groundMin.z = Math.min(groundMin.z, Math.max(origin.z - REVIEWED_ACCESS_ENVELOPE_MARGIN, startMinZ));
             maxExclusive.x = Math.max(maxExclusive.x,
                 Math.min(origin.x + size.x + REVIEWED_ACCESS_ENVELOPE_MARGIN, startMaxX));
             maxExclusive.y = Math.max(maxExclusive.y,
                 Math.min(origin.y + size.y + REVIEWED_ACCESS_ENVELOPE_MARGIN, startMaxY));
             maxExclusive.z = Math.max(maxExclusive.z,
                 Math.min(origin.z + size.z + REVIEWED_ACCESS_ENVELOPE_MARGIN, startMaxZ));
+            groundMaxExclusive.x = Math.max(groundMaxExclusive.x,
+                Math.min(origin.x + size.x + REVIEWED_ACCESS_ENVELOPE_MARGIN, startMaxX));
+            groundMaxExclusive.y = Math.max(groundMaxExclusive.y,
+                Math.min(origin.y + size.y + REVIEWED_ACCESS_ENVELOPE_MARGIN, startMaxY));
+            groundMaxExclusive.z = Math.max(groundMaxExclusive.z,
+                Math.min(origin.z + size.z + REVIEWED_ACCESS_ENVELOPE_MARGIN, startMaxZ));
         }
     }
-    if (![...Object.values(min), ...Object.values(maxExclusive)].every(Number.isSafeInteger)) {
+    if (![...Object.values(min), ...Object.values(maxExclusive), ...Object.values(groundMin),
+        ...Object.values(groundMaxExclusive)].every(Number.isSafeInteger)) {
         throw executionError('SCHEMATIC_ACCESS_FAILED', 'Reviewed schematic access envelope exceeds safe world coordinates');
     }
     const confirmedTemporaryBlocks = Object.freeze(journaledTemporaryBlocks.filter((entry) => entry.status === 'confirmed_placed')
         .map((entry) => Object.freeze({ position: Object.freeze({ ...entry.position }), expectedState: entry.expectedState })));
     return Object.freeze({ origin, bounds: Object.freeze({ min: Object.freeze(min), maxExclusive: Object.freeze(maxExclusive) }),
+        groundBounds: Object.freeze({ min: Object.freeze(groundMin), maxExclusive: Object.freeze(groundMaxExclusive) }),
         footprint: cells, journaledTemporaryBlocks: confirmedTemporaryBlocks,
         reservedAccessCells: Object.freeze([{ x: baseOrigin.x, y: baseOrigin.y - 1, z: baseOrigin.z },
             ...(pillar?.anchor ? [pillar.anchor] : [])].map((position) => Object.freeze({ ...position }))) });

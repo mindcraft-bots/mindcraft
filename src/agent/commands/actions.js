@@ -366,8 +366,8 @@ function assertSchematicAccessCurrent(bot, identity, validateLifecycle) {
     }
 }
 
-function reviewedAccessNodeAllowed(node, reviewedSpatialPolicy, occupied = null) {
-    const bounds = reviewedSpatialPolicy?.bounds;
+function reviewedAccessNodeAllowed(node, reviewedSpatialPolicy, occupied = null, bounds =
+    reviewedSpatialPolicy?.groundBounds ?? reviewedSpatialPolicy?.bounds) {
     if (!bounds?.min || !bounds?.maxExclusive || !Array.isArray(reviewedSpatialPolicy.footprint)) return false;
     const withinBounds = (x, y, z) => x >= bounds.min.x && x < bounds.maxExclusive.x &&
         y >= bounds.min.y && y < bounds.maxExclusive.y && z >= bounds.min.z && z < bounds.maxExclusive.z;
@@ -397,7 +397,7 @@ function safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy) 
                 const feet = { x, y, z };
                 if (feet.x === position.x && feet.y === position.y && feet.z === position.z ||
                     Math.hypot(feet.x - position.x, feet.y + eyeOffset - (position.y + 0.5), feet.z - position.z) > SCHEMATIC_EDIT_REACH ||
-                    !reviewedAccessNodeAllowed(feet, reviewedSpatialPolicy)) continue;
+                    !reviewedAccessNodeAllowed(feet, reviewedSpatialPolicy, null, bounds)) continue;
                 const feetBlock = bot.blockAt(new Vec3Class(feet.x, feet.y, feet.z));
                 const headBlock = bot.blockAt(new Vec3Class(feet.x, feet.y + 1, feet.z));
                 if (feetBlock && headBlock && schematicAir.has(feetBlock.name) && schematicAir.has(headBlock.name)) choices.push(feet);
@@ -561,7 +561,7 @@ async function clearCreativeHotbarItem(bot, temporarySlot) {
 }
 
 function safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy) {
-    const bounds = reviewedSpatialPolicy?.bounds;
+    const bounds = reviewedSpatialPolicy?.groundBounds ?? reviewedSpatialPolicy?.bounds;
     if (!bounds?.min || !bounds?.maxExclusive || !Array.isArray(reviewedSpatialPolicy.footprint)) return false;
     const withinBounds = position.x >= bounds.min.x && position.x < bounds.maxExclusive.x &&
         position.y >= bounds.min.y && position.y < bounds.maxExclusive.y &&
@@ -716,7 +716,7 @@ function findGroundConnectedAnchorChain(bot, target, Vec3Class, reviewedSpatialP
 }
 
 function findGroundScaffoldBase(bot, target, Vec3Class, reviewedSpatialPolicy, confirmed = new Set()) {
-    const bounds = reviewedSpatialPolicy?.bounds;
+    const bounds = reviewedSpatialPolicy?.groundBounds ?? reviewedSpatialPolicy?.bounds;
     if (!bounds) return null;
     const choices = [];
     const feet = bot.entity.position;

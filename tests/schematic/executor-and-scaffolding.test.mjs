@@ -331,6 +331,80 @@ test('temporary cleanup retreats from the bot footing at 32,159,13 and removes t
     assert.deepEqual((await memory.read()).record.temporaryBlocks.map(({ status }) => status), ['removed', 'removed', 'removed']);
 });
 
+test('y=159 creative placement and mid-air cleanup accept the exterior x=-4 flight standoff', async (t) => {
+    const f = elevatedExecutionFixture({ inventory: 3 });
+    f.schematic.origin = { x: 0, y: 156, z: 0 };
+    f.schematic.cells[0].position = { x: 0, y: 156, z: 0 };
+    f.world.set('0,155,0', f.block('stone'));
+    f.bot.game.gameMode = 'survival';
+    f.bot.entity.position = { x: 2.5, y: 147, z: 0.5 };
+    const flights = [];
+    f.bot.creative = {
+        flyTo: (destination) => {
+            flights.push({ x: destination.x, y: destination.y, z: destination.z });
+            f.bot.entity.position = { x: destination.x, y: destination.y, z: destination.z };
+            return Promise.resolve();
+        },
+        stopFlying() {},
+    };
+    const reachAccess = createSchematicReachAccessAdapter({ bot: f.bot, Vec3Class: f.Vec3Class });
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const placementRoutes = [];
+    const cleanupRoutes = [];
+    const result = await executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+        placementOptions: { mode: 'delicate', elevation: 3 }, operationMemory: memory,
+        operationRecord: { ...testOperationRecord('exterior-flight-standoff'), origin: { x: 0, y: 156, z: 0 } },
+        placeCell: ({ cell, position }) => { f.world.set(pointKey(position), f.block(cell.name)); },
+        removeTemporaryBlock: async ({ position, validateBeforeDig, reviewedSpatialPolicy }) => {
+            await validateBeforeDig();
+            const priorGameMode = f.bot.game.gameMode;
+            const priorFlying = f.bot.entity.isFlying;
+            f.bot.game.gameMode = 'creative';
+            f.bot.entity.isFlying = true;
+            f.bot.entity.position = { x: -4.5, y: position.y - 2, z: 0.5 };
+            const before = flights.length;
+            try {
+                await reachAccess({ bot: f.bot, position, purpose: 'temporary-removal', reviewedSpatialPolicy });
+                cleanupRoutes.push(flights.slice(before));
+            } finally {
+                f.bot.game.gameMode = priorGameMode;
+                f.bot.entity.isFlying = priorFlying;
+            }
+            f.world.set(pointKey(position), f.block('air'));
+        },
+        ensureAccess: async (access) => {
+            const priorGameMode = f.bot.game.gameMode;
+            const priorFlying = f.bot.entity.isFlying;
+            f.bot.game.gameMode = 'creative';
+            f.bot.entity.isFlying = true;
+            if (access.purpose === 'temporary-placement' || access.purpose === 'schematic-placement') {
+                f.bot.entity.position = { x: -4.5, y: access.position.y - 2, z: 0.5 };
+            }
+            const before = flights.length;
+            try {
+                const accepted = await reachAccess(access);
+                const route = flights.slice(before);
+                if (access.purpose === 'schematic-placement') placementRoutes.push(route);
+                return accepted;
+            } finally {
+                f.bot.game.gameMode = priorGameMode;
+                f.bot.entity.isFlying = priorFlying;
+            }
+        },
+        verifyTemporaryOwnership: () => true,
+    });
+
+    assert.equal(result.status, 'completed');
+    assert.equal(f.world.get('0,159,0').name, 'stone', 'the elevated schematic block is placed at y=159');
+    const reachesExteriorX = (route) => route.length > 0 && Math.floor(route.at(-1).x) === -4;
+    assert.ok(placementRoutes.some(reachesExteriorX), 'placement reaches a standoff at origin.x - 4 inside the reviewed envelope');
+    assert.ok(cleanupRoutes.some(reachesExteriorX), 'mid-air cleanup reaches the same exterior standoff');
+    assert.ok((await memory.read()).record.temporaryBlocks.every(({ status }) => status === 'removed'),
+        'the operation completes top-to-bottom temporary cleanup');
+});
+
 test('temporary cleanup rechecks footing, dependencies, lifecycle, and ownership after approach', async (t) => {
     const scenarios = [
         ['footing', (f) => { f.bot.entity.position = { x: 0.5, y: 66, z: 0.5 }; }, 'SCHEMATIC_CLEANUP_UNRESOLVED',
