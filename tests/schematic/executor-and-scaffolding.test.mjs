@@ -1717,6 +1717,7 @@ test('creative flight A* yields and caches reads while finding a multi-turn deto
     let expansions = 0;
     let searching = false;
     let yieldedAtExpansion = null;
+    let seedBlockReads = null;
     const searchBlockReads = new Map();
     const f = await productionBuildFixture(t, overhang, { botPosition: { x: 0.5, y: 64, z: 0.5 },
         onFly: ({ bot, position }) => {
@@ -1727,6 +1728,8 @@ test('creative flight A* yields and caches reads while finding a multi-turn deto
     f.bot.entity.isFlying = true;
     const blockAt = f.bot.blockAt.bind(f.bot);
     f.bot.blockAt = (position) => {
+        // The first search read checks a seed's air cell, after the uncached route probes.
+        if (!searching && expansions === 0 && new Error().stack?.includes('safeAccessAirCell')) searching = true;
         if (searching) {
             const key = `${position.x},${position.y},${position.z}`;
             searchBlockReads.set(key, (searchBlockReads.get(key) ?? 0) + 1);
@@ -1736,7 +1739,7 @@ test('creative flight A* yields and caches reads while finding a multi-turn deto
 
     assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot, onFlightSearchExpansion: (count) => {
         expansions = count;
-        searching = true;
+        if (count === 1) seedBlockReads = new Map(searchBlockReads);
         if (count === 512) setImmediate(() => { yieldedAtExpansion = expansions; });
     } })({
         position: { x: 120, y: 64, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy([], {
@@ -1750,6 +1753,9 @@ test('creative flight A* yields and caches reads while finding a multi-turn deto
         'every flight waypoint remains inside the reviewed envelope');
     assert.ok(expansions >= 512, `the detour exercises ${expansions} A* node expansions`);
     assert.equal(yieldedAtExpansion, 512, 'the event loop runs while the A* search is suspended at expansion 512');
+    assert.equal(seedBlockReads?.get('1,64,0'), 1, 'the first seed body cell is counted before expansion');
+    assert.equal(seedBlockReads?.get('1,65,0'), 1, 'the first seed head cell is counted before expansion');
+    assert.ok(searchBlockReads.size > seedBlockReads.size, 'reads after frontier seeding are also counted');
     assert.ok([...searchBlockReads.values()].every((count) => count === 1),
         'each searched block coordinate is read at most once during the A* search');
 });
