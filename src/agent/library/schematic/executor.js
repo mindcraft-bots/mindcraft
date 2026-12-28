@@ -29,6 +29,19 @@ function sameSnapshot(left, right) {
         sameProperties(left.properties, right.properties));
 }
 
+function reconcileServerDefaultedCells(plan, snapshots, serverDefaultedCells) {
+    if (!serverDefaultedCells.size) return plan;
+    return Object.freeze({ ...plan, cells: Object.freeze(plan.cells.map((cell) => {
+        if (!serverDefaultedCells.has(cell.index)) return cell;
+        const observed = snapshots[cell.index];
+        if (!observed || observed.name !== cell.name) {
+            throw executionError('SCHEMATIC_EDIT_UNCERTAIN',
+                `Server-defaulted placement changed the block name at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+        }
+        return Object.freeze({ ...cell, stateId: observed.stateId, properties: observed.properties });
+    })) });
+}
+
 function readExactBlock(bot, Vec3Class, position) {
     let block;
     try { block = bot.blockAt(new Vec3Class(position.x, position.y, position.z)); }
@@ -1124,7 +1137,11 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             if (mode === 'delicate') {
                 const currentSnapshots = [...snapshots];
                 currentSnapshots[cell.index] = expected;
-                await validateDelicatePlacementSupport(bot, candidate, currentSnapshots, { ...lifecycleOptions, cellIndex: cell.index });
+                const reconciledPlan = reconcileServerDefaultedCells(plan, currentSnapshots, serverDefaultedCells);
+                const supportCandidate = reconciledPlan === plan ? candidate : Object.freeze({ ...candidate,
+                    site: Object.freeze({ ...candidate.site, plan: reconciledPlan }) });
+                await validateDelicatePlacementSupport(bot, supportCandidate, currentSnapshots,
+                    { ...lifecycleOptions, cellIndex: cell.index });
                 check();
             }
             if (mode === 'clearing' && !schematicCellMatches(expected, cell) && !schematicAirNames.has(expected.name)) {
@@ -1214,11 +1231,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             await settle({ bot, cell, position: cell.position });
             check();
             const placed = readExact(bot, Vec3Class, cell.position);
-            const expectedPlacementItem = resolveSchematicPlacementItemName(cell.name, bot.registry);
-            const actualPlacementItem = resolveSchematicPlacementItemName(placed.name, bot.registry);
-            const samePlacementFamily = placed.name === cell.name ||
-                Boolean(expectedPlacementItem && actualPlacementItem && expectedPlacementItem === actualPlacementItem);
-            const acceptedServerState = placementResult?.serverDeterminesState === true && samePlacementFamily;
+            const acceptedServerState = placementResult?.serverDeterminesState === true && placed.name === cell.name;
             if (!schematicCellMatches(placed, cell) && !acceptedServerState) {
                 throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Placement was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
             }
@@ -1228,11 +1241,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             completed.add(cell.index);
         }
 
-        const finalPlan = serverDefaultedCells.size ? Object.freeze({ ...plan, cells: Object.freeze(plan.cells.map((cell) => {
-            if (!serverDefaultedCells.has(cell.index)) return cell;
-            const observed = snapshots[cell.index];
-            return Object.freeze({ ...cell, name: observed.name, stateId: observed.stateId, properties: observed.properties });
-        })) }) : plan;
+        const finalPlan = reconcileServerDefaultedCells(plan, snapshots, serverDefaultedCells);
         const finalCandidate = { ...candidate,
             site: { ...candidate.site, plan: finalPlan, snapshots: Object.freeze(snapshots) } };
         const finalValidation = mode === 'raise' ? revalidateRaiseCompletedSite(bot, finalCandidate, lifecycleOptions) :

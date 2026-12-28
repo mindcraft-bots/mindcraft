@@ -1233,7 +1233,8 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
 }
 
 async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLifecycle = () => {}, onTemporaryPlaced,
-    ensureAccess, placeTemporaryBlock, temporaryBlockLimit = 0, reviewedSpatialPolicy, temporary = false, validateGroundSupport,
+    ensureAccess, placeTemporaryBlock, temporaryBlockLimit = 0, reviewedSpatialPolicy, temporary = false,
+    pendingTemporaryConfirmations, validateGroundSupport,
     ensureCreativeScaffoldItem, removeAccessTemporaryBlock }) {
     if (bot.interrupt_code) throw new Error('schematic placement interrupted before cell edit');
     if (!bot.modes?.isOn?.('cheat')) {
@@ -1249,10 +1250,20 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
     if (!target || !schematicAir.has(target.name)) {
         throw new Error(`refusing to replace changed or non-air target at ${position.x},${position.y},${position.z}`);
     }
+    const expectedStateName = `minecraft:${cell.name}`;
+    const temporaryKey = `${position.x},${position.y},${position.z}`;
+    const registerTemporaryConfirmation = () => {
+        if (!temporary) return;
+        if (!(pendingTemporaryConfirmations instanceof Map)) {
+            throw new Error('temporary placement requires an operation-scoped block-update confirmation map');
+        }
+        pendingTemporaryConfirmations.set(temporaryKey, expectedStateName);
+    };
     if (bot.modes?.isOn?.('cheat')) {
         const properties = Object.entries(cell.properties).map(([key, value]) => `${key}=${value}`).join(',');
+        registerTemporaryConfirmation();
         bot.chat(`/setblock ${position.x} ${position.y} ${position.z} minecraft:${cell.name}${properties ? `[${properties}]` : ''} keep`);
-        if (onTemporaryPlaced) onTemporaryPlaced({ position, expectedState: `minecraft:${cell.name}` });
+        if (onTemporaryPlaced) onTemporaryPlaced({ position, expectedState: expectedStateName });
         return;
     }
     const creativeMode = bot.game?.gameMode === 'creative' || bot.player?.gamemode === 1;
@@ -1359,7 +1370,13 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
     await bot.equip(item, 'hand');
     validateLifecycle();
     if (bot.interrupt_code) throw new Error('schematic placement interrupted while equipping');
-    await bot.lookAt?.(targetPosition.offset(0.5, 0.5, 0.5), true);
+    const facingYaw = minecraftYawForFacing(cell.properties?.facing);
+    if (facingYaw !== undefined) {
+        if (typeof bot.look !== 'function') throw new Error('cardinal schematic placement requires the bot look API');
+        await bot.look(facingYaw, 0, true);
+    } else {
+        await bot.lookAt?.(targetPosition.offset(0.5, 0.5, 0.5), true);
+    }
     validateLifecycle();
     if (bot.interrupt_code) throw new Error('schematic placement interrupted while aiming');
     const currentTarget = bot.blockAt(targetPosition);
@@ -1375,8 +1392,14 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         throw new Error(`schematic placement target moved outside the 4.5-block eye reach at ${position.x},${position.y},${position.z}`);
     }
     validateGroundSupport?.();
-    await bot.placeBlock(currentSupport, reference.face);
-    if (onTemporaryPlaced) onTemporaryPlaced({ position, expectedState: `minecraft:${cell.name}` });
+    registerTemporaryConfirmation();
+    try {
+        await bot.placeBlock(currentSupport, reference.face);
+    } catch (error) {
+        if (temporary) pendingTemporaryConfirmations.delete(temporaryKey);
+        throw error;
+    }
+    if (onTemporaryPlaced) onTemporaryPlaced({ position, expectedState: expectedStateName });
     if (reference.temporarySupport) {
         validateLifecycle();
         const supportStack = reference.temporarySupportStack;
@@ -1456,6 +1479,23 @@ async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec
 async function settleSchematicCell({ bot }) {
     await new Promise((resolve) => setTimeout(resolve, 50));
     if (bot.interrupt_code) return;
+}
+
+function consumePendingTemporaryConfirmation(pendingTemporaryConfirmations, oldBlock, newBlock) {
+    const position = newBlock?.position ?? oldBlock?.position;
+    if (!position || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) return null;
+    const key = `${position.x},${position.y},${position.z}`;
+    const expected = pendingTemporaryConfirmations.get(key);
+    if (!expected) return null;
+    pendingTemporaryConfirmations.delete(key);
+    const expectedName = expected.replace(/^minecraft:/, '');
+    const oldName = oldBlock?.name?.replace(/^minecraft:/, '');
+    const newName = newBlock?.name?.replace(/^minecraft:/, '');
+    return schematicAir.has(oldName) && newName === expectedName ? { key, expected } : null;
+}
+
+function minecraftYawForFacing(facing) {
+    return { north: 0, east: -Math.PI / 2, south: Math.PI, west: Math.PI / 2 }[facing];
 }
 
 function normalizeOrientation(value) {
@@ -1600,6 +1640,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
     let stopWatchingTemporaryBlocks = null;
     const temporaryCreativeSlot = { item: null };
     const temporaryOwnership = new Map();
+    const pendingTemporaryConfirmations = new Map();
     try {
         build = await prepareSchematicBuild(agent, pack, name, format, {
             placementOptions: { mode, radius, threshold, strategy, step, selection, bisectDepth, elevation, lift },
@@ -1635,7 +1676,10 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
             const onBlockUpdate = (oldBlock, newBlock) => {
                 const position = newBlock?.position ?? oldBlock?.position;
                 if (position && ['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) {
-                    temporaryOwnership.delete(`${position.x},${position.y},${position.z}`);
+                    const key = `${position.x},${position.y},${position.z}`;
+                    const confirmation = consumePendingTemporaryConfirmation(pendingTemporaryConfirmations, oldBlock, newBlock);
+                    if (confirmation) temporaryOwnership.set(confirmation.key, confirmation.expected);
+                    else temporaryOwnership.delete(key);
                 }
             };
             bot.on('blockUpdate', onBlockUpdate);
@@ -1660,6 +1704,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
             Vec3Class: Vec3,
             placeCell: async (options) => {
                 const result = await placeSchematicCell({ ...options, ensureAccess,
+                    pendingTemporaryConfirmations,
                     ensureCreativeScaffoldItem: (materialName) => ensureCreativeHotbarItem(bot, materialName, temporaryCreativeSlot),
                     onTemporaryPlaced: options.temporary
                         ? ({ position, expectedState }) => temporaryOwnership.set(`${position.x},${position.y},${position.z}`, expectedState)
@@ -1776,6 +1821,7 @@ async function continueSchematic(agent) {
     let operationBot;
     let restoreUnstuck = false;
     const temporaryCreativeSlot = { item: null };
+    const pendingTemporaryConfirmations = new Map();
     try {
         const source = agent._schematicCommandSource;
         if (typeof source !== 'string' || !source || source === agent.name || serverProxy.isOtherAgent(source)) {
@@ -1795,7 +1841,10 @@ async function continueSchematic(agent) {
             const onBlockUpdate = (oldBlock, newBlock) => {
                 const position = newBlock?.position ?? oldBlock?.position;
                 if (position && ['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) {
-                    operationOwnedTemporary.delete(temporaryPositionKey(position));
+                    const key = temporaryPositionKey(position);
+                    const confirmation = consumePendingTemporaryConfirmation(pendingTemporaryConfirmations, oldBlock, newBlock);
+                    if (confirmation) operationOwnedTemporary.add(confirmation.key);
+                    else operationOwnedTemporary.delete(key);
                 }
             };
             bot.on('blockUpdate', onBlockUpdate);
@@ -1828,7 +1877,8 @@ async function continueSchematic(agent) {
             Vec3Class: Vec3,
             placeCell: async (options) => {
                 const result = await placeSchematicCell({ ...options, ensureCreativeScaffoldItem: (materialName) =>
-                    ensureCreativeHotbarItem(bot, materialName, temporaryCreativeSlot), ensureAccess: (access) => reachAccess({ ...access,
+                    ensureCreativeHotbarItem(bot, materialName, temporaryCreativeSlot), pendingTemporaryConfirmations,
+                    ensureAccess: (access) => reachAccess({ ...access,
                     validateLifecycle: () => { access.validateLifecycle?.(); if (!currentContext() || agent.bot !== bot) {
                         throw new Error('schematic continuation lifecycle changed during physical access');
                     } } }) });
