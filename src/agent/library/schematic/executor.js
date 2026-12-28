@@ -862,6 +862,62 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         await persistTemporaryState();
         return Object.freeze({ position: Object.freeze({ ...entry.position }), expectedState: entry.expectedState });
     };
+    const removeAccessTemporaryBlock = async ({ position, expectedState, supportedPosition } = {}) => {
+        check();
+        const entry = temporaryBlocks.find((candidateEntry) => positionKey(candidateEntry.position) === positionKey(position));
+        if (!entry || entry.status !== 'confirmed_placed' || !temporaryStateMatches(readExact(bot, Vec3Class, position), expectedState)) {
+            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `Temporary vertical support is not owned and confirmed at ${positionKey(position)}`);
+        }
+        const dependentCell = candidate.site.plan.cells.find((cell) => positionKey(cell.position) === positionKey(supportedPosition));
+        const dependentCellIsPresent = () => Boolean(dependentCell &&
+            readExact(bot, Vec3Class, dependentCell.position).name === dependentCell.name);
+        if (!dependentCell || dependentCell.properties?.axis !== 'y' || dependentCell.position.x !== position.x ||
+            dependentCell.position.y !== position.y + 1 || dependentCell.position.z !== position.z ||
+            !dependentCellIsPresent() ||
+            temporaryBlockIsBotFooting(bot, position) || temporaryBlockSupportsOwnedTemporary(position, entry, temporaryBlocks, bot, Vec3Class) ||
+            temporaryBlockSupportsSensitiveFinalCell(bot, position, candidate.site.plan)) {
+            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `Temporary vertical support is unsafe to remove at ${positionKey(position)}`);
+        }
+        if (await hasTemporaryOwnership(Object.freeze({ bot, record: temporaryRecord,
+            entry: Object.freeze({ ...entry }), observed: readExact(bot, Vec3Class, position), recovery: false })) !== true) {
+            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `Temporary vertical support ownership is unverified at ${positionKey(position)}`);
+        }
+        entry.status = 'removal_pending';
+        temporaryRecord = freezeTemporaryRecord(temporaryRecord, temporaryBlocks);
+        if (!await operationMemory.update(memoryIdentity, temporaryRecord)) {
+            throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Removal intent could not be persisted at ${positionKey(position)}`);
+        }
+        check();
+        const validateBeforeDig = async () => {
+            check();
+            const current = readExact(bot, Vec3Class, position);
+            if (!temporaryStateMatches(current, entry.expectedState) || temporaryBlockIsBotFooting(bot, position) ||
+                temporaryBlockSupportsOwnedTemporary(position, entry, temporaryBlocks, bot, Vec3Class) ||
+                !dependentCellIsPresent() ||
+                await hasTemporaryOwnership(Object.freeze({ bot, record: temporaryRecord, entry: Object.freeze({ ...entry }),
+                    observed: current, recovery: false })) !== true) {
+                throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `Temporary vertical support changed before removal at ${positionKey(position)}`);
+            }
+            check();
+        };
+        await validateBeforeDig();
+        await removeTemporaryBlock(Object.freeze({ bot, position: Object.freeze({ ...position }),
+            expectedState: entry.expectedState, sourceIdentity, validateLifecycle: check, validateBeforeDig,
+            reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
+                temporaryBlocks, bot, planOptions) }));
+        check();
+        await settle({ bot, position, temporary: true, phase: 'remove' });
+        check();
+        if (!schematicAirNames.has(readExact(bot, Vec3Class, position).name)) {
+            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `Temporary vertical support removal was not confirmed at ${positionKey(position)}`);
+        }
+        entry.status = 'removed';
+        temporaryRecord = freezeTemporaryRecord(temporaryRecord, temporaryBlocks);
+        if (!await operationMemory.update(memoryIdentity, temporaryRecord)) {
+            throw executionError('SCHEMATIC_PERSISTENCE_FAILED', `Removal confirmation could not be persisted at ${positionKey(position)}`);
+        }
+        check();
+    };
 
     try {
         if (operationMemory) {
@@ -1147,7 +1203,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 ...(typeof ensureAccess === 'function' ? { placeTemporaryBlock: placeAccessTemporaryBlock,
                     temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
                     reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
-                        temporaryBlocks, bot, planOptions) } : {}) }));
+                        temporaryBlocks, bot, planOptions) } : {}),
+                ...(typeof removeTemporaryBlock === 'function' ? { removeAccessTemporaryBlock } : {}) }));
             check();
             await settle({ bot, cell, position: cell.position });
             check();

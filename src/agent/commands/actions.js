@@ -406,7 +406,8 @@ function safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy) 
     }
     return choices.sort((left, right) => {
         const p = bot.entity.position;
-        return Math.hypot(left.x + 0.5 - p.x, left.y - p.y, left.z + 0.5 - p.z) -
+        return Number(left.y < position.y) - Number(right.y < position.y) ||
+            Math.hypot(left.x + 0.5 - p.x, left.y - p.y, left.z + 0.5 - p.z) -
             Math.hypot(right.x + 0.5 - p.x, right.y - p.y, right.z + 0.5 - p.z) ||
             left.y - right.y || left.x - right.x || left.z - right.z;
     });
@@ -429,7 +430,7 @@ function safeScaffoldFlightStandoff(bot, position, Vec3Class, reviewedSpatialPol
         scaffoldFlightPoseClear(bot, { x: feet.x + 0.5, y: feet.y, z: feet.z + 0.5 }, position));
 }
 
-function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatialPolicy) {
+function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatialPolicy, onSearchExpansion) {
     const bounds = reviewedSpatialPolicy?.bounds;
     if (!bounds?.min || !bounds?.maxExclusive || !Array.isArray(reviewedSpatialPolicy.footprint)) return false;
     const start = bot.entity?.position;
@@ -519,23 +520,64 @@ function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatial
     const nodeIsSafe = (node) => nodeWithinBounds(node) && safeAccessAirCell(bot, node, Vec3Class, reviewedSpatialPolicy) &&
         safeAccessAirCell(bot, { ...node, y: node.y + 1 }, Vec3Class, reviewedSpatialPolicy);
     const firstCell = { x: Math.floor(start.x), y: Math.floor(start.y), z: Math.floor(start.z) };
+    const goalCell = { x: Math.floor(destination.x), y: Math.floor(destination.y), z: Math.floor(destination.z) };
+    const heuristic = (node) => Math.abs(node.x - goalCell.x) + Math.abs(node.y - goalCell.y) + Math.abs(node.z - goalCell.z);
     const queue = [];
+    let insertionOrder = 0;
+    const less = (left, right) => left.f < right.f || left.f === right.f &&
+        (left.h < right.h || left.h === right.h && left.order < right.order);
+    const push = (entry) => {
+        let index = queue.length;
+        queue.push(entry);
+        while (index > 0) {
+            const parent = Math.floor((index - 1) / 2);
+            if (!less(queue[index], queue[parent])) break;
+            [queue[index], queue[parent]] = [queue[parent], queue[index]];
+            index = parent;
+        }
+    };
+    const pop = () => {
+        const first = queue[0];
+        const last = queue.pop();
+        if (queue.length) {
+            queue[0] = last;
+            let index = 0;
+            while (true) {
+                const left = index * 2 + 1;
+                const right = left + 1;
+                let best = index;
+                if (left < queue.length && less(queue[left], queue[best])) best = left;
+                if (right < queue.length && less(queue[right], queue[best])) best = right;
+                if (best === index) break;
+                [queue[index], queue[best]] = [queue[best], queue[index]];
+                index = best;
+            }
+        }
+        return first;
+    };
     const parents = new Map();
+    const costs = new Map();
     for (const [dx, dy, dz] of nodeDirections) {
         const node = { x: firstCell.x + dx, y: firstCell.y + dy, z: firstCell.z + dz };
         const key = nodeKey(node);
         const waypoint = nodeWaypoint(node);
         if (parents.has(key) || !nodeIsSafe(node) || !segmentIsSafe(start, waypoint)) continue;
         parents.set(key, null);
-        queue.push(node);
+        costs.set(key, 1);
+        const h = heuristic(node);
+        push({ node, key, g: 1, h, f: 1 + h, order: insertionOrder++ });
     }
-    let visitedNodes = queue.length;
-    for (let cursor = 0; cursor < queue.length && visitedNodes <= 4096; cursor++) {
-        const node = queue[cursor];
+    let expansions = 0;
+    while (queue.length && expansions < 32768) {
+        const entry = pop();
+        if (costs.get(entry.key) !== entry.g) continue;
+        const { node } = entry;
+        expansions++;
+        onSearchExpansion?.(expansions, node);
         const waypoint = nodeWaypoint(node);
         if (segmentIsSafe(waypoint, destination)) {
             const path = [];
-            let key = nodeKey(node);
+            let key = entry.key;
             while (key) {
                 const [x, y, z] = key.split(',').map(Number);
                 path.push(nodeWaypoint({ x, y, z }));
@@ -548,13 +590,14 @@ function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatial
         for (const [dx, dy, dz] of nodeDirections) {
             const next = { x: node.x + dx, y: node.y + dy, z: node.z + dz };
             const key = nodeKey(next);
-            if (parents.has(key) || !nodeIsSafe(next)) continue;
+            const g = entry.g + 1;
+            if ((costs.has(key) && costs.get(key) <= g) || !nodeIsSafe(next)) continue;
             const nextWaypoint = nodeWaypoint(next);
             if (!segmentIsSafe(waypoint, nextWaypoint)) continue;
-            parents.set(key, nodeKey(node));
-            queue.push(next);
-            visitedNodes++;
-            if (visitedNodes >= 4096) break;
+            parents.set(key, entry.key);
+            costs.set(key, g);
+            const h = heuristic(next);
+            push({ node: next, key, g, h, f: g + h, order: insertionOrder++ });
         }
     }
     return null;
@@ -863,8 +906,9 @@ function findSafeScaffoldRetreat(bot, supportPosition, Vec3Class, reviewedSpatia
 }
 
 /** One bounded, fail-closed adapter shared by production builds and eligible continuations. */
-export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAttempts = 1 } = {}) {
-    if (!bot || !Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 3) {
+export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAttempts = 1, onFlightSearchExpansion } = {}) {
+    if (!bot || !Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 3 ||
+        (onFlightSearchExpansion !== undefined && typeof onFlightSearchExpansion !== 'function')) {
         throw new TypeError('schematic access requires a bot and a small positive attempt bound');
     }
     return async ({ position, reviewedSpatialPolicy, validateLifecycle = () => {}, timeoutMs = 30_000,
@@ -889,9 +933,11 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
             if (!standoffs.length) throw new Error('no collision-safe creative flight standoff is available');
             const routeCandidates = [];
             for (const spot of standoffs) {
+                const routeStart = { ...bot.entity.position };
                 const route = safeCreativeFlightCorridor(bot,
-                    { x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5 }, Vec3Class, reviewedSpatialPolicy);
-                if (route) routeCandidates.push(spot);
+                    { x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5 }, Vec3Class, reviewedSpatialPolicy,
+                    onFlightSearchExpansion);
+                if (route) routeCandidates.push({ spot, route, routeStart });
                 if (routeCandidates.length >= maxAttempts) break;
             }
             if (!routeCandidates.length) throw new Error('no collision-safe creative flight route is available inside the reviewed access envelope');
@@ -956,10 +1002,13 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                 const head = bot.blockAt(new Vec3Class(Math.floor(feet.x), Math.floor(feet.y + 1), Math.floor(feet.z)));
                 return Boolean(body && head && schematicAir.has(body.name) && schematicAir.has(head.name));
             };
-            for (const spot of routeCandidates) {
+            for (const { spot, route: initialRoute, routeStart } of routeCandidates) {
                 assertSchematicAccessCurrent(bot, identity, validateLifecycle);
                 const destination = { x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5 };
-                const route = safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatialPolicy);
+                const current = bot.entity.position;
+                const route = current.x === routeStart.x && current.y === routeStart.y && current.z === routeStart.z
+                    ? initialRoute : safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatialPolicy,
+                        onFlightSearchExpansion);
                 if (!route) continue;
                 let routeEstablished = true;
                 for (const waypoint of route.slice(1)) {
@@ -1148,7 +1197,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
 
 async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLifecycle = () => {}, onTemporaryPlaced,
     ensureAccess, placeTemporaryBlock, temporaryBlockLimit = 0, reviewedSpatialPolicy, temporary = false, validateGroundSupport,
-    ensureCreativeScaffoldItem }) {
+    ensureCreativeScaffoldItem, removeAccessTemporaryBlock }) {
     if (bot.interrupt_code) throw new Error('schematic placement interrupted before cell edit');
     if (!bot.modes?.isOn?.('cheat')) {
         await ensureAccess?.({ bot, cell, position, validateLifecycle,
@@ -1197,9 +1246,40 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         ? [...preferredOffsets.map((offset) => supports.find((support) => support.offset.every((value, index) => value === offset[index]))),
             ...supports.filter((support) => !preferredOffsets.some((offset) => support.offset.every((value, index) => value === offset[index])))].filter(Boolean)
         : supports;
-    let support = orderedSupports.map(({ offset, face }) => ({
+    const findSafeSupport = (supportsToCheck) => supportsToCheck.map(({ offset, face }) => ({
         offset, block: bot.blockAt(targetPosition.offset(...offset)), face: new Vec3Class(...face),
-    })).find(({ block }) => block?.boundingBox === 'block' && !schematicAir.has(block.name));
+    })).find(({ offset, block }) => block && solidAccessSupport(bot,
+        { x: position.x + offset[0], y: position.y + offset[1], z: position.z + offset[2] }, Vec3Class) &&
+        !schematicAir.has(block.name));
+    let support;
+    if (cell.properties?.axis === 'y' && !temporary &&
+        !findSafeSupport(orderedSupports.filter(({ offset }) => offset[0] === 0 && offset[2] === 0)) &&
+        typeof placeTemporaryBlock === 'function' && typeof removeAccessTemporaryBlock === 'function' && temporaryBlockLimit > 0) {
+        const below = { x: position.x, y: position.y - 1, z: position.z };
+        const bounds = reviewedSpatialPolicy?.bounds;
+        const inReviewedBounds = bounds?.min && bounds?.maxExclusive && below.x >= bounds.min.x &&
+            below.x < bounds.maxExclusive.x && below.y >= bounds.min.y && below.y < bounds.maxExclusive.y &&
+            below.z >= bounds.min.z && below.z < bounds.maxExclusive.z;
+        const hasPlacementReference = supports.some(({ offset }) => {
+            const referencePosition = { x: below.x + offset[0], y: below.y + offset[1], z: below.z + offset[2] };
+            if (referencePosition.x === position.x && referencePosition.y === position.y && referencePosition.z === position.z) return false;
+            return Boolean(solidAccessSupport(bot, referencePosition, Vec3Class));
+        });
+        if (inReviewedBounds && safeAccessAirCell(bot, below, Vec3Class, reviewedSpatialPolicy) && hasPlacementReference) {
+            const material = resolveTemporaryScaffoldItem(bot);
+            if (material) {
+                await placeTemporaryBlock({ position: below, expectedState: material });
+                validateLifecycle();
+                const temporarySupport = solidAccessSupport(bot, below, Vec3Class);
+                if (!temporarySupport || temporarySupport.name !== material) {
+                    throw new Error(`temporary vertical support was not confirmed at ${below.x},${below.y},${below.z}`);
+                }
+                support = { offset: [0, -1, 0], block: temporarySupport, face: new Vec3Class(0, 1, 0),
+                    temporarySupport: true, position: below };
+            }
+        }
+    }
+    support ??= findSafeSupport(orderedSupports);
     if (!support) {
         if (temporary || typeof placeTemporaryBlock !== 'function' || temporaryBlockLimit < 1) {
             throw new Error(`no solid adjacent placement reference at ${position.x},${position.y},${position.z}; provide a ground-connected anchor or explicitly select authorized cheat behavior`);
@@ -1207,9 +1287,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         await ensureAccess?.({ bot, cell, position, validateLifecycle, purpose: 'placement-reference',
             reviewedSpatialPolicy, placeTemporaryBlock, temporaryBlockLimit });
         validateLifecycle();
-        support = orderedSupports.map(({ offset, face }) => ({
-            offset, block: bot.blockAt(targetPosition.offset(...offset)), face: new Vec3Class(...face),
-        })).find(({ block }) => block?.boundingBox === 'block' && !schematicAir.has(block.name));
+        support = findSafeSupport(orderedSupports);
         if (!support) {
             throw new Error(`no solid ground-connected placement anchor became available at ${position.x},${position.y},${position.z}; provide a ground-connected anchor or explicitly select authorized cheat behavior`);
         }
@@ -1240,6 +1318,12 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
     validateGroundSupport?.();
     await bot.placeBlock(currentSupport, reference.face);
     if (onTemporaryPlaced) onTemporaryPlaced({ position, expectedState: `minecraft:${cell.name}` });
+    if (reference.temporarySupport) {
+        validateLifecycle();
+        await removeAccessTemporaryBlock({ position: reference.position, expectedState: reference.block.name,
+            supportedPosition: position });
+        validateLifecycle();
+    }
     if (!temporary) return Object.freeze({ serverDeterminesState: true });
 }
 

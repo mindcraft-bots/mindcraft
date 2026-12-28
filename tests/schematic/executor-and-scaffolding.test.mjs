@@ -135,6 +135,43 @@ test('axis=y placement prefers top or bottom support before horizontal side face
         'placement uses the corresponding vertical face vector');
 });
 
+test('axis=y mid-air placement journals a temporary bottom support, attaches upward, and removes it immediately', async (t) => {
+    const world = new Map([['-1,64,0', 'stone']]);
+    const f = await productionBuildFixture(t, world, { botPosition: { x: 2.5, y: 64, z: 0.5 },
+        schematicState: 'oak_log[axis=y]', allowTemporaryRemoval: true });
+    useVersion(f.bot.version);
+    f.bot.entity.isFlying = true;
+    const dirtItem = { id: minecraftData(f.bot.version).itemsByName.dirt.id, name: 'dirt' };
+    f.bot.registry.itemsByName.dirt = dirtItem;
+    f.bot.registry.items[dirtItem.id] = dirtItem;
+    f.bot.inventory.items = () => [
+        { type: dirtItem.id, count: 1 },
+        { type: f.bot.registry.itemsByName.oak_log.id, count: 1 },
+    ];
+    const references = [];
+    const placeBlock = f.bot.placeBlock;
+    f.bot.placeBlock = (support, face) => {
+        references.push({ name: support.name, position: { ...support.position }, face: { x: face.x, y: face.y, z: face.z } });
+        return placeBlock(support, face);
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0, elevation: 1,
+    }));
+
+    assert.match(result, /completed/);
+    assert.deepEqual(references.map(({ name, position, face }) => ({ name, position, face })), [
+        { name: 'stone', position: { x: -1, y: 64, z: 0 }, face: { x: 1, y: 0, z: 0 } },
+        { name: 'dirt', position: { x: 0, y: 64, z: 0 }, face: { x: 0, y: 1, z: 0 } },
+    ]);
+    assert.deepEqual(f.events.slice(-3), ['place', 'place', 'dig'], 'the temporary block is removed immediately after attachment');
+    assert.equal(f.world.get('0,65,0'), 'oak_log');
+    assert.equal(f.world.get('0,64,0'), 'air');
+    assert.deepEqual((await f.memory.read()).record.temporaryBlocks.map(({ position, status }) => ({ position, status })), [
+        { position: { x: 0, y: 64, z: 0 }, status: 'removed' },
+    ]);
+});
+
 test('owned execution stops on world identity change and never resumes automatically', async () => {
     const f = executionFixture({ names: ['stone', 'stone'] });
     const writes = [];
@@ -1079,6 +1116,24 @@ test('creative access bounds standoff attempts per action and stops retrying aft
     assert.equal(cancelled.events.filter((event) => event === 'fly').length, 1);
 });
 
+test('creative flight ranks side standoffs at or above the target before nearer lower standoffs', async (t) => {
+    let flown = null;
+    const f = await productionBuildFixture(t, new Map(), { botPosition: { x: 0.5, y: 63, z: 0.5 },
+        onFly: ({ bot, position }) => {
+            flown = { x: position.x, y: position.y, z: position.z };
+            bot.entity.position = { ...flown };
+        } });
+    f.bot.entity.isFlying = true;
+
+    assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: { x: 8, y: 64, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy([], {
+            min: { x: 0, y: 60, z: 0 }, maxExclusive: { x: 13, y: 72, z: 9 },
+        }),
+    }), true);
+    assert.ok(Math.floor(flown.x) !== 8 || Math.floor(flown.z) !== 0, 'the selected standoff remains beside the target');
+    assert.ok(flown.y >= 64, 'a nearer below-target standoff does not outrank the at-or-above group');
+});
+
 test('creative scaffold retreat rejects a stalled flight and an obstructed starting body', async (t) => {
     const target = { x: 32, y: 159, z: 13 };
     const bounds = { min: { x: 30, y: 158, z: 11 }, maxExclusive: { x: 35, y: 164, z: 16 } };
@@ -1616,12 +1671,15 @@ test('creative flight rejects obstructed body/head corridors and permits clear b
     assert.equal(clear.events.filter((event) => event === 'fly').length, 1);
 });
 
-test('creative flight finds a bounded multi-turn 3D route over an obstructing upper tier', async (t) => {
+test('creative flight A* finds an underneath-floor multi-tier detour in fewer than 200 expansions', async (t) => {
     const overhang = new Map();
-    for (let y = 64; y <= 67; y++) {
-        for (let z = 0; z <= 3; z++) overhang.set(`2,${y},${z}`, 'stone');
+    for (let x = 2; x <= 7; x++) {
+        for (let y = 65; y <= 67; y++) {
+            for (let z = 0; z <= 4; z++) overhang.set(`${x},${y},${z}`, 'stone');
+        }
     }
     const flights = [];
+    let expansions = 0;
     const f = await productionBuildFixture(t, overhang, { botPosition: { x: 0.5, y: 64, z: 0.5 },
         onFly: ({ bot, position }) => {
             flights.push({ x: position.x, y: position.y, z: position.z });
@@ -1629,16 +1687,17 @@ test('creative flight finds a bounded multi-turn 3D route over an obstructing up
         } });
     f.bot.entity.isFlying = true;
 
-    assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot })({
-        position: { x: 8, y: 64, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy([], {
-            min: { x: 0, y: 64, z: 0 }, maxExclusive: { x: 9, y: 72, z: 5 },
+    assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot, onFlightSearchExpansion: () => { expansions++; } })({
+        position: { x: 11, y: 64, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy([], {
+            min: { x: 0, y: 64, z: 0 }, maxExclusive: { x: 12, y: 68, z: 7 },
         }),
     }), true, 'the adapter establishes reach using a collision-safe route inside reviewed bounds');
-    assert.ok(flights.length >= 4, 'the route uses multiple intermediate waypoints, not a 2-segment L corridor');
-    assert.ok(flights.some(({ y }) => y >= 68), 'the route rises above the overhanging tier');
+    assert.ok(flights.length >= 4, JSON.stringify({ flights, expansions }));
+    assert.ok(flights.some(({ y }) => y >= 66) || flights.some(({ z }) => z > 4), 'the route clears the broad floor tier');
     assert.ok(flights.some(({ x }) => x > 1.5), 'the route translates across the obstructed tier');
-    assert.ok(flights.every(({ x, y, z }) => x >= 0 && x < 9 && y >= 64 && y < 72 && z >= 0 && z < 5),
+    assert.ok(flights.every(({ x, y, z }) => x >= 0 && x < 12 && y >= 64 && y < 68 && z >= 0 && z < 7),
         'every flight waypoint remains inside the reviewed envelope');
+    assert.ok(expansions < 200, `the A* route is established in ${expansions} node expansions`);
 });
 
 test('creative flight checks fractional standing height for ceiling collisions', async (t) => {
