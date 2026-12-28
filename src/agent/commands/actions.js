@@ -64,6 +64,7 @@ const schematicBuilds = new WeakMap();
 const schematicAir = new Set(['air', 'cave_air', 'void_air']);
 const NON_SOLID_ACCESS_SUPPORT_NAME = /^(?:torch|wall_torch|redstone_torch|redstone_wall_torch|soul_torch|soul_wall_torch|snow|snow_layer|(?:white|orange|magenta|light_blue|yellow|lime|pink|gray|light_gray|cyan|purple|blue|brown|green|red|black)_carpet)$/;
 const SCHEMATIC_EDIT_REACH = 4.5;
+const CREATIVE_FLIGHT_SEGMENT_WATCHDOG_MS = 2500;
 const defaultOperationMemory = createSchematicOperationMemory({ rootDir: process.cwd() });
 const schematicIdentityTokens = new WeakMap();
 
@@ -388,6 +389,16 @@ function safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy) 
     const minZ = Math.max(bounds.min.z, position.z - 5);
     const maxZ = Math.min(bounds.maxExclusive.z, position.z + 6);
     const eyeOffset = schematicEyePosition(bot).y - bot.entity.position.y;
+    const footprintBounds = reviewedSpatialPolicy.footprint.reduce((bounds, cell) => {
+        const point = cell?.position;
+        if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.z)) return bounds;
+        return {
+            minX: Math.min(bounds?.minX ?? point.x, point.x),
+            maxX: Math.max(bounds?.maxX ?? point.x, point.x),
+            minZ: Math.min(bounds?.minZ ?? point.z, point.z),
+            maxZ: Math.max(bounds?.maxZ ?? point.z, point.z),
+        };
+    }, null);
     const choices = [];
     let examined = 0;
     for (let x = minX; x < maxX && examined < 4096; x++) {
@@ -406,7 +417,10 @@ function safeSchematicStandoff(bot, position, Vec3Class, reviewedSpatialPolicy) 
     }
     return choices.sort((left, right) => {
         const p = bot.entity.position;
-        return Number(left.y < position.y) - Number(right.y < position.y) ||
+        const isExterior = (feet) => !footprintBounds || feet.x < footprintBounds.minX || feet.x > footprintBounds.maxX ||
+            feet.z < footprintBounds.minZ || feet.z > footprintBounds.maxZ;
+        return Number(!isExterior(left)) - Number(!isExterior(right)) ||
+            Number(left.y < position.y) - Number(right.y < position.y) ||
             Math.hypot(left.x + 0.5 - p.x, left.y - p.y, left.z + 0.5 - p.z) -
             Math.hypot(right.x + 0.5 - p.x, right.y - p.y, right.z + 0.5 - p.z) ||
             left.y - right.y || left.x - right.x || left.z - right.z;
@@ -955,7 +969,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
             }
             if (!routeCandidates.length) throw new Error('no collision-safe creative flight route is available inside the reviewed access envelope');
             let moved = false;
-            const flyToWaypoint = async (waypoint) => {
+            const flyToWaypoint = async (waypoint, isFinalSegment) => {
                 assertSchematicAccessCurrent(bot, identity, validateLifecycle);
                 const destination = new Vec3Class(waypoint.x, waypoint.y, waypoint.z);
                 let flight;
@@ -965,9 +979,13 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                 const drainedFlight = flight.then(() => ({ error: null }), (error) => ({ error }));
                 let timer;
                 let cancellationPoll;
+                let watchdogExpired = false;
                 try {
                     const interrupted = new Promise((_, reject) => {
-                        timer = setTimeout(() => reject(new Error('creative flight access timed out')), timeoutMs);
+                        timer = setTimeout(() => {
+                            watchdogExpired = true;
+                            reject(new Error('creative flight access timed out'));
+                        }, Math.min(timeoutMs, CREATIVE_FLIGHT_SEGMENT_WATCHDOG_MS));
                         if (signal) {
                             const abortFlight = () => reject(signal.reason instanceof Error
                                 ? signal.reason : new Error('creative flight access cancelled'));
@@ -1002,7 +1020,12 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                         destination.z = current.z;
                     }
                     await drainedFlight;
-                    throw error;
+                    const settled = bot.entity?.position;
+                    const reachedWaypoint = settled && Math.hypot(settled.x - waypoint.x,
+                        settled.y - waypoint.y, settled.z - waypoint.z) <= 1.35;
+                    const reachedFinalTarget = isFinalSegment && schematicReachDistance(bot, position) <= SCHEMATIC_EDIT_REACH;
+                    if (!watchdogExpired || (!reachedWaypoint && !reachedFinalTarget)) throw error;
+                    assertSchematicAccessCurrent(bot, identity, validateLifecycle);
                 } finally {
                     clearTimeout(timer);
                     if (cancellationPoll?.lifecyclePoll) clearInterval(cancellationPoll.lifecyclePoll);
@@ -1024,8 +1047,9 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                         onFlightSearchExpansion);
                 if (!route) continue;
                 let routeEstablished = true;
-                for (const waypoint of route.slice(1)) {
-                    if (!await flyToWaypoint(waypoint)) {
+                const waypoints = route.slice(1);
+                for (let index = 0; index < waypoints.length; index++) {
+                    if (!await flyToWaypoint(waypoints[index], index === waypoints.length - 1)) {
                         routeEstablished = false;
                         break;
                     }
@@ -1357,20 +1381,25 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         validateLifecycle();
         const supportStack = reference.temporarySupportStack;
         if (supportStack) {
-            await removeAccessTemporaryBlock({ position: reference.position, expectedState: reference.block.name,
-                supportedPosition: position });
-            validateLifecycle();
-            const bottomSupport = supportStack[0];
-            if (!scaffoldFlightPoseClear(bot, bot.entity?.position, bottomSupport) && typeof ensureAccess === 'function') {
-                const accepted = await ensureAccess({ bot, position: bottomSupport, validateLifecycle,
-                    purpose: 'scaffold-retreat', reviewedSpatialPolicy });
-                validateLifecycle();
-                if (accepted === false || !scaffoldFlightPoseClear(bot, bot.entity?.position, bottomSupport)) {
-                    throw new Error(`safe scaffold retreat did not clear the bot from ${accessPositionKey(bottomSupport)}`);
+            for (const supportPosition of [...supportStack].reverse()) {
+                const overlapsRemainingSupport = supportStack.some((candidate) =>
+                    !scaffoldFlightPoseClear(bot, bot.entity?.position, candidate));
+                if (overlapsRemainingSupport) {
+                    if (typeof ensureAccess !== 'function') {
+                        throw new Error(`safe scaffold retreat is unavailable before removing ${accessPositionKey(supportPosition)}`);
+                    }
+                    const accepted = await ensureAccess({ bot, position: supportPosition, validateLifecycle,
+                        purpose: 'scaffold-retreat', reviewedSpatialPolicy });
+                    validateLifecycle();
+                    if (accepted === false || supportStack.some((candidate) =>
+                        !scaffoldFlightPoseClear(bot, bot.entity?.position, candidate))) {
+                        throw new Error(`safe scaffold retreat did not clear the bot from ${accessPositionKey(supportPosition)}`);
+                    }
                 }
+                await removeAccessTemporaryBlock({ position: supportPosition, expectedState: reference.block.name,
+                    supportedPosition: position });
+                validateLifecycle();
             }
-            await removeAccessTemporaryBlock({ position: bottomSupport, expectedState: reference.block.name,
-                supportedPosition: position });
         } else {
             await removeAccessTemporaryBlock({ position: reference.position, expectedState: reference.block.name,
                 supportedPosition: position });

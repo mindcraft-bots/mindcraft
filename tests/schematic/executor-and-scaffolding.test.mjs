@@ -205,8 +205,10 @@ test('axis=y placement journals a two-block support stack and retreats off the b
         { type: dirtItem.id, count: 2 },
         { type: f.bot.registry.itemsByName.oak_log.id, count: 1 },
     ];
+    const removedSupports = [];
     const digBlock = f.bot.dig;
     f.bot.dig = (block, ...args) => {
+        removedSupports.push({ ...block.position });
         const result = digBlock(block, ...args);
         if (block.position?.y === 65) {
             f.bot.game.gameMode = 'creative';
@@ -223,8 +225,10 @@ test('axis=y placement journals a two-block support stack and retreats off the b
     assert.match(result, /completed/);
     assert.deepEqual(f.events.filter((event) => ['place', 'dig', 'fly'].includes(event)),
         ['place', 'place', 'place', 'dig', 'dig'], 'both temporary supports and the final cell are placed; both supports are removed');
+    assert.deepEqual(removedSupports, [{ x: 0, y: 65, z: 0 }, { x: 0, y: 64, z: 0 }],
+        'the temporary support stack is removed from y-1 down to y-2');
     assert.ok(f.events.indexOf('retreat') > f.events.indexOf('dig') && f.events.at(-1) === 'dig',
-        'retreat occurs between removing the upper and bottom supports');
+        'the bot retreats before removing the bottom support after the upper support is removed');
     assert.equal(f.world.get('0,66,0'), 'oak_log');
     assert.equal(f.world.get('0,65,0'), 'air');
     assert.equal(f.world.get('0,64,0'), 'air');
@@ -1231,6 +1235,52 @@ test('creative flight ranks side standoffs at or above the target before nearer 
     }), true);
     assert.ok(Math.floor(flown.x) !== 8 || Math.floor(flown.z) !== 0, 'the selected standoff remains beside the target');
     assert.ok(flown.y >= 64, 'a nearer below-target standoff does not outrank the at-or-above group');
+});
+
+test('creative flight prefers exterior standoffs over clear interior cavity positions', async (t) => {
+    let flown = null;
+    const f = await productionBuildFixture(t, new Map(), { botPosition: { x: 7.5, y: 64, z: 1.5 },
+        onFly: ({ bot, position }) => {
+            flown = { x: position.x, y: position.y, z: position.z };
+            bot.entity.position = { ...flown };
+        } });
+    f.bot.entity.isFlying = true;
+    const footprint = Array.from({ length: 3 }, (_, x) => Array.from({ length: 3 }, (_, z) => ({
+        position: { x, y: 64, z }, name: 'air',
+    }))).flat();
+
+    assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: { x: 1, y: 64, z: 1 }, reviewedSpatialPolicy: reviewedFlightPolicy(footprint, {
+            min: { x: -4, y: 60, z: -4 }, maxExclusive: { x: 8, y: 72, z: 8 },
+        }),
+    }), true);
+    assert.ok(flown.x < 0 || flown.x >= 3 || flown.z < 0 || flown.z >= 3,
+        'an exterior column is selected before a closer interior cavity');
+});
+
+test('creative flight watchdog stops a stalled segment that settles within 1.35 blocks', async (t) => {
+    const f = await productionBuildFixture(t, new Map());
+    f.bot.entity.isFlying = true;
+    let settleFlight;
+    let stopCalls = 0;
+    f.bot.creative = {
+        flyTo(destination) {
+            f.events.push('fly');
+            f.bot.entity.position = { x: destination.x - 1, y: destination.y, z: destination.z };
+            return new Promise((resolve) => { settleFlight = resolve; });
+        },
+        stopFlying() {
+            stopCalls++;
+            f.events.push('stopFlying');
+            settleFlight?.();
+        },
+    };
+
+    assert.equal(await createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: { x: 0, y: 80, z: 0 }, reviewedSpatialPolicy: reviewedFlightPolicy(),
+    }), true);
+    assert.equal(stopCalls, 1, 'a stalled segment is physically stopped after its watchdog');
+    assert.deepEqual(f.events.filter((event) => ['fly', 'stopFlying'].includes(event)), ['fly', 'stopFlying']);
 });
 
 test('creative scaffold retreat rejects a stalled flight and an obstructed starting body', async (t) => {
