@@ -273,6 +273,36 @@ test('same-layer jungle log precedes cocoa so cocoa attaches to the supported si
     assert.deepEqual(placements, ['32,160,14:jungle_log', '32,160,13:cocoa']);
 });
 
+test('cell scheduling is bottom-up, structural-first, and favors nearby current materials', async () => {
+    const names = ['stone', 'dirt', 'stone', 'dirt', 'dirt', 'stone', 'air', 'torch'];
+    const f = executionFixture({ names });
+    f.schematic.size = { x: 4, y: 2, z: 1 };
+    f.schematic.cells.forEach((cell, index) => {
+        cell.position = { x: index % 4, y: 64 + Math.floor(index / 4), z: 0 };
+    });
+    for (let x = 1; x < 4; x++) f.world.set(`${x},63,0`, f.block('stone'));
+    f.bot.entity.position = { x: 0.5, y: 64, z: 0.5 };
+    const placements = [];
+    const result = await executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+        placeCell: ({ cell, position }) => {
+            placements.push({ index: cell.index, name: cell.name, y: position.y });
+            f.world.set(pointKey(position), f.block(cell.name));
+            f.bot.entity.position = { x: position.x + 0.5, y: position.y, z: position.z + 0.5 };
+        } });
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(placements, [
+        { index: 0, name: 'stone', y: 64 },
+        { index: 2, name: 'stone', y: 64 },
+        { index: 3, name: 'dirt', y: 64 },
+        { index: 1, name: 'dirt', y: 64 },
+        { index: 4, name: 'dirt', y: 65 },
+        { index: 5, name: 'stone', y: 65 },
+        { index: 7, name: 'torch', y: 65 },
+    ]);
+});
+
 test('axis=y placement prefers top or bottom support before horizontal side faces', async (t) => {
     const world = new Map([
         ['-1,64,0', 'stone'], ['1,64,0', 'stone'], ['0,63,0', 'stone'],
@@ -1672,7 +1702,7 @@ test('creative elevated builds anchor from the ground and clean the temporary sh
 });
 
 test('buildChain scaffold confirmations preserve ownership while the expected temporary material remains', async (t) => {
-    for (const [label, replacement, preserved, confirmBeforeResolve = false] of [
+    for (const [label, replacement, preserved, confirmBeforeResolve = false, incompletePackets = false] of [
         ['redundant dirt echo', (block) => ({ ...block }), true],
         ['same-name changed stateId', (block) => ({ ...block, stateId: block.stateId + 1 }), true],
         ['same-name changed properties', (block) => ({ ...block, properties: { snowy: true },
@@ -1680,6 +1710,7 @@ test('buildChain scaffold confirmations preserve ownership while the expected te
         ['same-name missing state identity', (block) => ({ ...block, stateId: undefined }), true],
         ['different material', (block) => ({ ...block, name: 'stone' }), false],
         ['early dirt confirmation and echo before placement resolves', (block) => ({ ...block, stateId: undefined }), true, true],
+        ['missing and unknown packets preserve repeated dirt ownership', (block) => ({ ...block }), true, true, true],
     ]) await t.test(label, async (t) => {
         const ground = new Map(Array.from({ length: 15 }, (_, index) => [`${index - 2},63,0`, 'stone']));
         const f = await productionBuildFixture(t, ground, {
@@ -1724,14 +1755,28 @@ test('buildChain scaffold confirmations preserve ownership while the expected te
                 scaffoldPlacements++;
                 if (confirmBeforeResolve) {
                     dirtConfirmations++;
+                    if (incompletePackets) {
+                        f.bot.emit('blockUpdate', oldBlock, { position: { ...position } });
+                        f.bot.emit('blockUpdate', oldBlock, { ...newBlock, name: 'unknown' });
+                    }
                     f.bot.emit('blockUpdate', oldBlock, newBlock);
                     f.bot.emit('blockUpdate', newBlock, replacement(newBlock));
+                    if (incompletePackets) {
+                        f.bot.emit('blockUpdate', newBlock, { position: { ...position } });
+                        f.bot.emit('blockUpdate', newBlock, { ...newBlock, name: 'unknown' });
+                        f.bot.emit('blockUpdate', newBlock, newBlock);
+                    }
                     await Promise.resolve();
                 } else {
                     setTimeout(() => {
                         dirtConfirmations++;
                         f.bot.emit('blockUpdate', oldBlock, newBlock);
                         f.bot.emit('blockUpdate', newBlock, replacement(newBlock));
+                        if (incompletePackets) {
+                            f.bot.emit('blockUpdate', newBlock, { position: { ...position } });
+                            f.bot.emit('blockUpdate', newBlock, { ...newBlock, name: 'unknown' });
+                            f.bot.emit('blockUpdate', newBlock, newBlock);
+                        }
                     }, 0);
                 }
             }

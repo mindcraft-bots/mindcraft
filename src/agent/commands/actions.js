@@ -1775,6 +1775,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         } });
         if (typeof bot.on === 'function' && typeof bot.removeListener === 'function') {
             const onBlockUpdate = (oldBlock, newBlock) => {
+                if (!newBlock?.name || newBlock.name === 'unknown') return;
                 const position = newBlock?.position ?? oldBlock?.position;
                 if (position && ['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) {
                     const key = `${position.x},${position.y},${position.z}`;
@@ -1786,7 +1787,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                     const matchesMaterial = (state) => typeof state === 'string' &&
                         state.replace(/^minecraft:/, '') === newName;
                     if (matchesMaterial(expected)) temporaryOwnership.set(key, expected);
-                    else if (!matchesMaterial(owned)) temporaryOwnership.delete(key);
+                    else if (owned !== undefined && !matchesMaterial(owned)) temporaryOwnership.delete(key);
                 }
             };
             bot.on('blockUpdate', onBlockUpdate);

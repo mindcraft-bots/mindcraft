@@ -136,16 +136,26 @@ const dependentSchematicBlock = (name) => name === 'cocoa' || name === 'ladder' 
     /(?:_wall_sign|_wall_banner|_button|_carpet|_pressure_plate|_rail|_door|_bed|_torch|_lantern|_vines?(?:_plant)?|_crop|_stem)$/.test(name) ||
     /^(?:vine|wheat|carrots|potatoes|beetroots?|nether_wart|sweet_berry_bush|torchflower_crop|pitcher_crop|sugar_cane|bamboo|cactus|chorus_(?:flower|plant))$/.test(name);
 
-function orderCellsWithinLayers(cells) {
+function groupCellsWithinLayers(cells) {
     const layers = new Map();
     for (const cell of cells) {
         if (!layers.has(cell.position.y)) layers.set(cell.position.y, []);
         layers.get(cell.position.y).push(cell);
     }
-    return [...layers.values()].flatMap((layer) => [
-        ...layer.filter((cell) => !dependentSchematicBlock(cell.name)),
-        ...layer.filter((cell) => dependentSchematicBlock(cell.name)),
-    ]);
+    return [...layers.entries()].sort(([leftY], [rightY]) => leftY - rightY)
+        .map(([y, layer]) => ({ y, cells: layer }));
+}
+
+function chooseNextCell(cells, bot, currentMaterial) {
+    const position = bot?.entity?.position;
+    if (!position || !['x', 'y', 'z'].every((axis) => Number.isFinite(position[axis]))) {
+        return [...cells].sort((left, right) => left.index - right.index)[0];
+    }
+    return [...cells].sort((left, right) => {
+        const distance = (cell) => Math.hypot(cell.position.x - position.x, cell.position.y - position.y,
+            cell.position.z - position.z) - (cell.name === currentMaterial ? 3.5 : 0);
+        return distance(left) - distance(right) || left.index - right.index;
+    })[0];
 }
 
 function temporaryBlockOccupiesBotBody(bot, position) {
@@ -1127,8 +1137,9 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const placementCells = placementOrder
             ? placementOrder.map((index) => plan.cells[index])
             : plan.cells;
-        const orderedCells = orderCellsWithinLayers(placementCells);
-        const placementPositionByIndex = new Map(orderedCells.map((cell) => [cell.index, cell.position]));
+        const orderedLayers = groupCellsWithinLayers(placementCells);
+        const placementRankByIndex = new Map(placementCells.map((cell, index) => [cell.index, index]));
+        const placementPositionByIndex = new Map(placementCells.map((cell) => [cell.index, cell.position]));
         const refreshServerDefaultedSnapshots = () => {
             for (const index of serverDefaultedCells) {
                 if (!completed.has(index)) continue;
@@ -1144,161 +1155,189 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             }
         };
         let accessCalls = 0;
-        for (const plannedCell of orderedCells) {
-            const cell = candidate.dx === 0 && candidate.dz === 0 ? plannedCell : Object.freeze({ ...plannedCell,
-                position: Object.freeze({ x: plannedCell.position.x + candidate.dx, y: plannedCell.position.y,
-                    z: plannedCell.position.z + candidate.dz }) });
-            check();
-            refreshServerDefaultedSnapshots();
-            let expected = snapshots[cell.index];
-            if (continuationCandidate) {
-                if (schematicCellSatisfied(expected, cell)) { completed.add(cell.index); continue; }
-                if (schematicAirNames.has(cell.name) || !schematicAirNames.has(expected.name)) {
-                    throw executionError('SCHEMATIC_CONTINUATION_CONFLICT', `Continuation found a conflicting cell at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+        let currentMaterial = null;
+        for (const layer of orderedLayers) {
+            const pendingCells = [...layer.cells];
+            while (pendingCells.length) {
+                const structuralCells = pendingCells.filter((cell) => !dependentSchematicBlock(cell.name));
+                const priorityCells = structuralCells.length ? structuralCells : pendingCells;
+                const eligibleCells = [];
+                for (const possibleCell of priorityCells) {
+                    if (mode !== 'delicate' || schematicCellSatisfied(snapshots[possibleCell.index], possibleCell)) {
+                        eligibleCells.push(possibleCell);
+                        continue;
+                    }
+                    try {
+                        await validateDelicatePlacementSupport(bot, candidate, snapshots,
+                            { ...lifecycleOptions, cellIndex: possibleCell.index });
+                        check();
+                        eligibleCells.push(possibleCell);
+                    } catch (error) {
+                        if (error.evidence?.reason !== 'missing_support') throw error;
+                    }
                 }
-                if (typeof validateContinuationSupport !== 'function') {
-                    throw executionError('SCHEMATIC_SITE_UNSAFE', 'Continuation requires a verifier for every missing cell support');
+                if (!eligibleCells.length) {
+                    eligibleCells.push([...priorityCells].sort((left, right) =>
+                        placementRankByIndex.get(left.index) - placementRankByIndex.get(right.index))[0]);
                 }
-                if (await validateContinuationSupport({ bot, cell, candidate, snapshots, identity, phase: 'before-place' }) !== true) {
-                    throw executionError('SCHEMATIC_SITE_CHANGED', `Continuation support changed before placement at ${cell.position.x},${cell.position.y},${cell.position.z}`);
-                }
+                const plannedCell = chooseNextCell(eligibleCells, bot, currentMaterial);
+                pendingCells.splice(pendingCells.indexOf(plannedCell), 1);
+                const cell = candidate.dx === 0 && candidate.dz === 0 ? plannedCell : Object.freeze({ ...plannedCell,
+                    position: Object.freeze({ x: plannedCell.position.x + candidate.dx, y: plannedCell.position.y,
+                        z: plannedCell.position.z + candidate.dz }) });
                 check();
-            } else if (mode === 'raise') {
-                expected = await revalidateRaiseEdit(bot, candidate, { kind: 'schematic', cell, position: cell.position }, lifecycleOptions);
-                check();
-                if (schematicCellSatisfied(expected, cell)) { completed.add(cell.index); continue; }
-            } else {
-                expected = readExact(bot, Vec3Class, cell.position);
-                check();
-                if (!sameSnapshot(expected, snapshots[cell.index])) {
-                    throw executionError('SCHEMATIC_SITE_CHANGED', `Schematic cell changed immediately before edit at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                refreshServerDefaultedSnapshots();
+                let expected = snapshots[cell.index];
+                if (continuationCandidate) {
+                    if (schematicCellSatisfied(expected, cell)) { completed.add(cell.index); continue; }
+                    if (schematicAirNames.has(cell.name) || !schematicAirNames.has(expected.name)) {
+                        throw executionError('SCHEMATIC_CONTINUATION_CONFLICT', `Continuation found a conflicting cell at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    }
+                    if (typeof validateContinuationSupport !== 'function') {
+                        throw executionError('SCHEMATIC_SITE_UNSAFE', 'Continuation requires a verifier for every missing cell support');
+                    }
+                    if (await validateContinuationSupport({ bot, cell, candidate, snapshots, identity, phase: 'before-place' }) !== true) {
+                        throw executionError('SCHEMATIC_SITE_CHANGED', `Continuation support changed before placement at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    }
+                    check();
+                } else if (mode === 'raise') {
+                    expected = await revalidateRaiseEdit(bot, candidate, { kind: 'schematic', cell, position: cell.position }, lifecycleOptions);
+                    check();
+                    if (schematicCellSatisfied(expected, cell)) { completed.add(cell.index); continue; }
+                } else {
+                    expected = readExact(bot, Vec3Class, cell.position);
+                    check();
+                    if (!sameSnapshot(expected, snapshots[cell.index])) {
+                        throw executionError('SCHEMATIC_SITE_CHANGED', `Schematic cell changed immediately before edit at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    }
+                    if (mode === 'delicate' && !schematicCellSatisfied(expected, cell) && !schematicAirNames.has(expected.name)) {
+                        throw executionError('SCHEMATIC_SITE_UNSAFE', 'Delicate placement cannot replace a non-air state');
+                    }
+                    if (mode === 'clearing' && !schematicCellMatches(expected, cell) && !schematicAirNames.has(expected.name) &&
+                        !clearable.some(({ index }) => index === cell.index)) {
+                        throw executionError('SCHEMATIC_SITE_UNSAFE', 'Clearing encountered an unreviewed obstruction');
+                    }
+                    if (schematicCellSatisfied(expected, cell)) { completed.add(cell.index); continue; }
                 }
-                if (mode === 'delicate' && !schematicCellSatisfied(expected, cell) && !schematicAirNames.has(expected.name)) {
-                    throw executionError('SCHEMATIC_SITE_UNSAFE', 'Delicate placement cannot replace a non-air state');
-                }
-                if (mode === 'clearing' && !schematicCellMatches(expected, cell) && !schematicAirNames.has(expected.name) &&
-                    !clearable.some(({ index }) => index === cell.index)) {
-                    throw executionError('SCHEMATIC_SITE_UNSAFE', 'Clearing encountered an unreviewed obstruction');
-                }
-                if (schematicCellSatisfied(expected, cell)) { completed.add(cell.index); continue; }
-            }
 
-            if (mode === 'delicate') {
-                const currentSnapshots = [...snapshots];
-                currentSnapshots[cell.index] = expected;
-                const reconciledPlan = reconcileServerDefaultedCells(plan, currentSnapshots, serverDefaultedCells);
-                const supportCandidate = reconciledPlan === plan ? candidate : Object.freeze({ ...candidate,
-                    site: Object.freeze({ ...candidate.site, plan: reconciledPlan }) });
-                await validateDelicatePlacementSupport(bot, supportCandidate, currentSnapshots,
-                    { ...lifecycleOptions, cellIndex: cell.index });
-                check();
-            }
-            if (mode === 'clearing' && !schematicCellMatches(expected, cell) && !schematicAirNames.has(expected.name)) {
-                const immediate = readExactBlock(bot, Vec3Class, cell.position);
-                check();
-                if (!clearable.some(({ index }) => index === cell.index) || !isClearSiteCurrent() ||
-                    !isClearableSiteObstruction(immediate.snapshot) || !sameSnapshot(immediate.snapshot, expected)) {
-                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Reviewed vegetation changed immediately before clearing');
+                if (mode === 'delicate') {
+                    const currentSnapshots = [...snapshots];
+                    currentSnapshots[cell.index] = expected;
+                    const reconciledPlan = reconcileServerDefaultedCells(plan, currentSnapshots, serverDefaultedCells);
+                    const supportCandidate = reconciledPlan === plan ? candidate : Object.freeze({ ...candidate,
+                        site: Object.freeze({ ...candidate.site, plan: reconciledPlan }) });
+                    await validateDelicatePlacementSupport(bot, supportCandidate, currentSnapshots,
+                        { ...lifecycleOptions, cellIndex: cell.index });
+                    check();
                 }
-                await digObstruction(Object.freeze({ bot, cell, position: cell.position, block: immediate.block, sourceIdentity,
-                    candidate, policy: mode, validateLifecycle: check,
-                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
-                        temporaryBlocks, bot, planOptions) }));
-                check();
-                expected = readExact(bot, Vec3Class, cell.position);
-                if (!schematicAirNames.has(expected.name)) {
-                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Clearing was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                if (mode === 'clearing' && !schematicCellMatches(expected, cell) && !schematicAirNames.has(expected.name)) {
+                    const immediate = readExactBlock(bot, Vec3Class, cell.position);
+                    check();
+                    if (!clearable.some(({ index }) => index === cell.index) || !isClearSiteCurrent() ||
+                        !isClearableSiteObstruction(immediate.snapshot) || !sameSnapshot(immediate.snapshot, expected)) {
+                        throw executionError('SCHEMATIC_SITE_CHANGED', 'Reviewed vegetation changed immediately before clearing');
+                    }
+                    await digObstruction(Object.freeze({ bot, cell, position: cell.position, block: immediate.block, sourceIdentity,
+                        candidate, policy: mode, validateLifecycle: check,
+                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
+                            temporaryBlocks, bot, planOptions) }));
+                    check();
+                    expected = readExact(bot, Vec3Class, cell.position);
+                    if (!schematicAirNames.has(expected.name)) {
+                        throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Clearing was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    }
+                    snapshots[cell.index] = expected;
+                    if (schematicAirNames.has(cell.name)) {
+                        completed.add(cell.index);
+                        continue;
+                    }
                 }
-                snapshots[cell.index] = expected;
-                if (schematicAirNames.has(cell.name)) {
-                    completed.add(cell.index);
-                    continue;
-                }
-            }
 
-            if (typeof ensureAccess === 'function') {
-                if (++accessCalls > plan.cells.length) {
-                    throw executionError('SCHEMATIC_ACCESS_LIMIT', 'Physical-access hook exceeded the bounded cell-attempt limit');
+                if (typeof ensureAccess === 'function') {
+                    if (++accessCalls > plan.cells.length) {
+                        throw executionError('SCHEMATIC_ACCESS_LIMIT', 'Physical-access hook exceeded the bounded cell-attempt limit');
+                    }
+                    const timeoutMs = Math.min(options.accessTimeoutMs ?? 30_000, 30_000);
+                    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
+                        throw new RangeError('accessTimeoutMs must be an integer from 1 through 30000');
+                    }
+                    const accessController = new AbortController();
+                    operation.accessController = accessController;
+                    const accessPromise = Promise.resolve().then(() => ensureAccess(Object.freeze({ bot, cell,
+                        position: cell.position, Vec3Class, timeoutMs,
+                        purpose: 'schematic-placement', policy: mode, candidate,
+                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
+                            temporaryBlocks, bot, planOptions),
+                        temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
+                        placeTemporaryBlock: placeAccessTemporaryBlock, validateLifecycle: check,
+                        signal: accessController.signal })));
+                    const drainedAccess = accessPromise.then((value) => ({ value }), (error) => ({ error }));
+                    let timer;
+                    let access;
+                    try {
+                        const outcome = await Promise.race([drainedAccess,
+                            new Promise((_, reject) => { timer = setTimeout(() => {
+                                const timeoutError = executionError('SCHEMATIC_ACCESS_FAILED',
+                                    `Physical access timed out at ${positionKey(cell.position)}`);
+                                accessController.abort(timeoutError);
+                                reject(timeoutError);
+                            }, timeoutMs); })]);
+                        if (outcome.error) throw outcome.error;
+                        access = outcome.value;
+                    } catch (error) {
+                        accessController.abort(error);
+                        // A timeout/cancellation must not advance into journal cleanup while the movement
+                        // adapter still owns a physical flight promise.
+                        await drainedAccess;
+                        throw error;
+                    } finally {
+                        clearTimeout(timer);
+                        if (operation.accessController === accessController) operation.accessController = null;
+                    }
+                    check();
+                    if (access === false) throw executionError('SCHEMATIC_ACCESS_FAILED',
+                        `Physical access failed at ${positionKey(cell.position)}`);
                 }
-                const timeoutMs = Math.min(options.accessTimeoutMs ?? 30_000, 30_000);
-                if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
-                    throw new RangeError('accessTimeoutMs must be an integer from 1 through 30000');
-                }
-                const accessController = new AbortController();
-                operation.accessController = accessController;
-                const accessPromise = Promise.resolve().then(() => ensureAccess(Object.freeze({ bot, cell,
-                    position: cell.position, Vec3Class, timeoutMs,
-                    purpose: 'schematic-placement', policy: mode, candidate,
-                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
-                        temporaryBlocks, bot, planOptions),
-                    temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
-                    placeTemporaryBlock: placeAccessTemporaryBlock, validateLifecycle: check,
-                    signal: accessController.signal })));
-                const drainedAccess = accessPromise.then((value) => ({ value }), (error) => ({ error }));
-                let timer;
-                let access;
-                try {
-                    const outcome = await Promise.race([drainedAccess,
-                        new Promise((_, reject) => { timer = setTimeout(() => {
-                            const timeoutError = executionError('SCHEMATIC_ACCESS_FAILED',
-                                `Physical access timed out at ${positionKey(cell.position)}`);
-                            accessController.abort(timeoutError);
-                            reject(timeoutError);
-                        }, timeoutMs); })]);
-                    if (outcome.error) throw outcome.error;
-                    access = outcome.value;
-                } catch (error) {
-                    accessController.abort(error);
-                    // A timeout/cancellation must not advance into journal cleanup while the movement
-                    // adapter still owns a physical flight promise.
-                    await drainedAccess;
-                    throw error;
-                } finally {
-                    clearTimeout(timer);
-                    if (operation.accessController === accessController) operation.accessController = null;
-                }
-                check();
-                if (access === false) throw executionError('SCHEMATIC_ACCESS_FAILED',
-                    `Physical access failed at ${positionKey(cell.position)}`);
-            }
 
-            // This exact-state read is deliberately the final world observation before each placement.
-            const beforePlace = mode === 'raise' ? await revalidateRaiseEdit(bot, candidate,
-                { kind: 'schematic', cell, position: cell.position }, lifecycleOptions) : readExact(bot, Vec3Class, cell.position);
-            check();
-            if (mode === 'raise' ? !schematicAirNames.has(beforePlace.name) : !sameSnapshot(beforePlace, expected)) {
-                throw executionError('SCHEMATIC_SITE_CHANGED', `Schematic target changed immediately before placement at ${cell.position.x},${cell.position.y},${cell.position.z}`);
-            }
-            const placementResult = await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class, sourceIdentity,
-                validateLifecycle: check,
-                ...(typeof ensureAccess === 'function' ? { placeTemporaryBlock: placeAccessTemporaryBlock,
-                    temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
-                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
-                        temporaryBlocks, bot, planOptions) } : {}),
-                ...(typeof removeTemporaryBlock === 'function' ? { removeAccessTemporaryBlock } : {}) }));
-            check();
-            await settle({ bot, cell, position: cell.position });
-            check();
-            const placed = readExact(bot, Vec3Class, cell.position);
-            const acceptedServerState = placementResult?.serverDeterminesState === true && placed.name === cell.name;
-            if (!schematicCellMatches(placed, cell) && !acceptedServerState) {
-                throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Placement was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
-            }
-            if (acceptedServerState) {
-                const defaultedProperties = serverDefaultedPropertyKeys(cell, placed);
-                if (cell.name === 'cocoa' && !schematicCellMatches(placed, cell) &&
-                    !matchesServerDefaultedProperties(placed, cell, defaultedProperties)) {
-                    throw executionError('SCHEMATIC_SITE_CHANGED',
-                        `A server-defaulted cell changed an unrelated state at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                // This exact-state read is deliberately the final world observation before each placement.
+                const beforePlace = mode === 'raise' ? await revalidateRaiseEdit(bot, candidate,
+                    { kind: 'schematic', cell, position: cell.position }, lifecycleOptions) : readExact(bot, Vec3Class, cell.position);
+                check();
+                if (mode === 'raise' ? !schematicAirNames.has(beforePlace.name) : !sameSnapshot(beforePlace, expected)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', `Schematic target changed immediately before placement at ${cell.position.x},${cell.position.y},${cell.position.z}`);
                 }
-                if (!schematicCellMatches(placed, cell) || defaultedProperties.size) {
-                    serverDefaultedCells.add(cell.index);
-                    serverDefaultedProperties.set(cell.index, defaultedProperties);
+                const placementResult = await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class, sourceIdentity,
+                    validateLifecycle: check,
+                    ...(typeof ensureAccess === 'function' ? { placeTemporaryBlock: placeAccessTemporaryBlock,
+                        temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
+                        reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
+                            temporaryBlocks, bot, planOptions) } : {}),
+                    ...(typeof removeTemporaryBlock === 'function' ? { removeAccessTemporaryBlock } : {}) }));
+                check();
+                await settle({ bot, cell, position: cell.position });
+                check();
+                const placed = readExact(bot, Vec3Class, cell.position);
+                const acceptedServerState = placementResult?.serverDeterminesState === true && placed.name === cell.name;
+                if (!schematicCellMatches(placed, cell) && !acceptedServerState) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Placement was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
                 }
-            }
-            snapshots[cell.index] = placed;
-            executionSnapshots[cell.index] = placed;
-            completed.add(cell.index);
+                if (acceptedServerState) {
+                    const defaultedProperties = serverDefaultedPropertyKeys(cell, placed);
+                    if (cell.name === 'cocoa' && !schematicCellMatches(placed, cell) &&
+                        !matchesServerDefaultedProperties(placed, cell, defaultedProperties)) {
+                        throw executionError('SCHEMATIC_SITE_CHANGED',
+                            `A server-defaulted cell changed an unrelated state at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    }
+                    if (!schematicCellMatches(placed, cell) || defaultedProperties.size) {
+                        serverDefaultedCells.add(cell.index);
+                        serverDefaultedProperties.set(cell.index, defaultedProperties);
+                    }
+                }
+                snapshots[cell.index] = placed;
+                executionSnapshots[cell.index] = placed;
+                completed.add(cell.index);
+                currentMaterial = cell.name;
+                }
         }
 
         refreshServerDefaultedSnapshots();
