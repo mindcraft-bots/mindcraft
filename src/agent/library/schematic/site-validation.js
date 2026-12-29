@@ -646,7 +646,9 @@ export async function revalidateDelicateSchematicSite(bot, candidate, {
         reads++;
         check();
         if (!sameBlockState(observed, site.snapshots[index])) {
-            throw siteError('SCHEMATIC_SITE_CHANGED', `Delicate fixed site changed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+            const describeState = (state) => `${state.name}[stateId=${state.stateId},properties=${JSON.stringify(state.properties)}]`;
+            throw siteError('SCHEMATIC_SITE_CHANGED',
+                `Delicate fixed site changed at ${cell.position.x},${cell.position.y},${cell.position.z}: expected=${describeState(site.snapshots[index])}, observed=${describeState(observed)}`);
         }
         if (!schematicCellSatisfied(observed, cell) &&
             (schematicAirNames.has(cell.name) || !schematicAirNames.has(observed.name))) {

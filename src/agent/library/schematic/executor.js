@@ -17,6 +17,18 @@ const sameProperties = (left = {}, right = {}) => {
     return keys.length === other.length && keys.every((key, index) => key === other[index] &&
         typeof left[key] === typeof right[key] && left[key] === right[key]);
 };
+function neighborUpdatedPropertyKeys(cell, observed, recordedDefault = false) {
+    const changed = serverDefaultedPropertyKeys(cell, observed);
+    if (cell.name === 'cocoa' && recordedDefault && cell.properties?.facing !== observed.properties?.facing) {
+        changed.add('facing');
+    }
+    if (/stairs$/.test(cell.name)) return new Set([...changed].filter((key) => key === 'shape'));
+    if (cell.name === 'cocoa') return new Set([...changed].filter((key) => key === 'age' || key === 'facing'));
+    if (cell.name === 'candle' || cell.name.endsWith('_campfire')) {
+        return new Set([...changed].filter((key) => key === 'lit' || key === 'waterlogged'));
+    }
+    return new Set();
+}
 
 function executionError(code, message) {
     return Object.assign(new Error(message), { code });
@@ -932,7 +944,10 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             dependentCell.position.y === position.y + 2 && dependentCell.position.z === position.z &&
             temporaryBlocks.some((support) => support.position.x === position.x && support.position.y === position.y + 1 &&
                 support.position.z === position.z && support.status === 'removed');
-        if (!dependentCell || (!directVerticalSupport && !bottomOfVerticalSupportStack) ||
+        const directHorizontalTopStairSupport = /stairs$/.test(dependentCell?.name ?? '') &&
+            dependentCell.properties?.half === 'top' && dependentCell.position.y === position.y &&
+            Math.abs(dependentCell.position.x - position.x) + Math.abs(dependentCell.position.z - position.z) === 1;
+        if (!dependentCell || (!directVerticalSupport && !bottomOfVerticalSupportStack && !directHorizontalTopStairSupport) ||
             !dependentCellIsPresent() ||
             temporaryBlockIsBotFooting(bot, position) || temporaryBlockSupportsOwnedTemporary(position, entry, temporaryBlocks, bot, Vec3Class) ||
             temporaryBlockSupportsSensitiveFinalCell(bot, position, candidate.site.plan)) {
@@ -1143,18 +1158,50 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const placementPositionByIndex = new Map(placementCells.map((cell) => [cell.index, {
             x: cell.position.x + candidate.dx, y: cell.position.y, z: cell.position.z + candidate.dz }]));
         const refreshServerDefaultedSnapshots = () => {
-            for (const index of serverDefaultedCells) {
-                if (!completed.has(index)) continue;
+            for (const index of completed) {
                 check();
                 const position = placementPositionByIndex.get(index) ?? plan.cells[index].position;
+                const cell = plan.cells[index];
                 const live = readExact(bot, Vec3Class, position);
-                if (neighborUpdatedGates.has(index) ? !sameSnapshot(snapshots[index], live) :
-                    !sameServerDefaultedSnapshot(snapshots[index], live, plan.cells[index])) {
+                if (live.name !== cell.name) continue;
+                if (serverDefaultedCells.has(index)) {
+                    if (neighborUpdatedGates.has(index) ? !sameSnapshot(snapshots[index], live) :
+                        !sameServerDefaultedSnapshot(snapshots[index], live, cell)) {
+                        throw executionError('SCHEMATIC_SITE_CHANGED',
+                            `A server-defaulted cell changed an unrelated state at ${position.x},${position.y},${position.z}`);
+                    }
+                    const knownProperties = new Set(serverDefaultedProperties.get(index) ?? []);
+                    const neighborUpdated = neighborUpdatedPropertyKeys(cell, live, true);
+                    for (const key of new Set([...Object.keys(snapshots[index].properties), ...Object.keys(live.properties)])) {
+                        if (typeof snapshots[index].properties[key] !== typeof live.properties[key] ||
+                            snapshots[index].properties[key] !== live.properties[key]) {
+                            if (!knownProperties.has(key) && !neighborUpdated.has(key)) {
+                                throw executionError('SCHEMATIC_SITE_CHANGED',
+                                    `A server-defaulted cell changed ${key} at ${position.x},${position.y},${position.z}: expected=${snapshots[index].properties[key]} actual=${live.properties[key]}`);
+                            }
+                            knownProperties.add(key);
+                        }
+                    }
+                    serverDefaultedProperties.set(index, knownProperties);
+                    snapshots[index] = live;
+                    executionSnapshots[index] = live;
+                    continue;
+                }
+                if (!sameServerDefaultedSnapshot(snapshots[index], live, cell)) {
                     throw executionError('SCHEMATIC_SITE_CHANGED',
                         `A server-defaulted cell changed an unrelated state at ${position.x},${position.y},${position.z}`);
                 }
+                let allowedProperties = serverDefaultedProperties.get(index) ?? new Set();
+                if (!schematicCellSatisfiedWithDefaults(live, cell, serverDefaultedProperties)) {
+                    const neighborUpdated = neighborUpdatedPropertyKeys(cell, live);
+                    if (!neighborUpdated.size) continue;
+                    allowedProperties = new Set([...allowedProperties, ...neighborUpdated]);
+                    serverDefaultedProperties.set(index, allowedProperties);
+                    if (!schematicCellSatisfiedWithDefaults(live, cell, serverDefaultedProperties)) continue;
+                }
                 snapshots[index] = live;
                 executionSnapshots[index] = live;
+                if (allowedProperties.size) serverDefaultedCells.add(index);
             }
         };
         const indexByPosition = new Map([...placementPositionByIndex].map(([index, position]) =>

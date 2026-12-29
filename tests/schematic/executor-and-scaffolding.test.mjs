@@ -149,6 +149,63 @@ test('adjacent server-defaulted stairs retain shape recomputed by the neighbor p
         'a same-name neighbor update may recompute a recorded server-defaulted stair shape');
 });
 
+test('recorded stair defaults allow shape updates but reject unrelated property drift', async (t) => {
+    for (const drift of [null, 'new shape', 'waterlogged', 'facing', 'half', 'extra']) {
+        await t.test(drift ?? 'recorded shape', async () => {
+            const f = executionFixture({ names: ['jungle_stairs', 'jungle_stairs'] });
+            const expected = { facing: 'north', half: 'bottom', shape: 'outer_left', waterlogged: 'false' };
+            f.schematic.cells.forEach((cell) => { cell.properties = { ...expected }; });
+            const stairs = (properties) => ({ ...f.block('jungle_stairs'), properties,
+                getProperties: () => properties });
+            const initial = drift === 'new shape' ? { ...expected, facing: 'south' } : { ...expected, shape: 'straight' };
+            const updated = { ...initial, shape: 'inner_right' };
+            if (drift && drift !== 'new shape') {
+                updated[drift] = { waterlogged: 'true', facing: 'east', half: 'top', extra: 'true' }[drift];
+            }
+            const execution = executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+                yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+                placeCell: ({ cell, position }) => {
+                    if (cell.index === 0) {
+                        f.world.set(pointKey(position), stairs(initial));
+                    } else {
+                        f.world.set('0,64,0', stairs(updated));
+                        f.world.set(pointKey(position), stairs(initial));
+                    }
+                    return { serverDeterminesState: true };
+                } });
+            if (drift && drift !== 'new shape') {
+                await assert.rejects(execution, { code: 'SCHEMATIC_SITE_CHANGED' });
+            } else {
+                assert.equal((await execution).status, 'completed');
+                assert.equal(f.world.get('0,64,0').properties.shape, 'inner_right');
+            }
+        });
+    }
+});
+
+test('completed neighbor-updated stair properties refresh before final validation', async () => {
+    const f = executionFixture({ names: ['jungle_stairs', 'jungle_stairs'] });
+    const properties = { facing: 'north', half: 'bottom', shape: 'straight', waterlogged: 'false' };
+    f.schematic.cells.forEach((cell) => { cell.properties = { ...properties }; });
+    const stairs = (shape) => {
+        const observed = { ...properties, shape };
+        return { ...f.block('jungle_stairs'), properties: observed, getProperties: () => observed };
+    };
+
+    const result = await executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+        placeCell: ({ cell, position }) => {
+            if (cell.index === 0) f.world.set(pointKey(position), stairs('straight'));
+            else {
+                f.world.set('0,64,0', stairs('inner_left'));
+                f.world.set(pointKey(position), stairs('straight'));
+            }
+        } });
+
+    assert.equal(result.status, 'completed');
+    assert.equal(f.world.get('0,64,0').properties.shape, 'inner_left');
+});
+
 test('a completed jungle fence gate accepts its server-updated in_wall after the adjacent wall is placed', async () => {
     const f = executionFixture({ names: ['jungle_fence_gate', 'cobblestone_wall'] });
     const gateDefinition = f.bot.registry.blocksByName.jungle_fence_gate;
@@ -2242,6 +2299,64 @@ test('placement retry is limited to the target blockUpdate timeout and one attem
     }
 });
 
+test('late temporary placement timeout accepts already-present dirt and records ownership', async (t) => {
+    for (const scenario of ['matching block', 'different block', 'different event']) await t.test(scenario, async (subtest) => {
+        const terrain = new Map([['0,63,0', 'stone'], ['-1,63,0', 'stone'], ['-2,63,0', 'stone']]);
+        const f = await productionBuildFixture(subtest, terrain, {
+            schematicState: 'jungle_stairs[facing=east,half=top]', allowTemporaryRemoval: true,
+        });
+        const stairs = f.bot.registry.blocksByName.jungle_stairs;
+        stairs.states = [{ name: 'facing', type: 'enum', values: ['north', 'east', 'south', 'west'] },
+            { name: 'half', type: 'enum', values: ['top', 'bottom'] }];
+        stairs.schematicStates = [{ stateId: stairs.stateId, properties: { facing: 'east', half: 'top' } }];
+        useVersion(f.bot.version);
+        const registry = minecraftData(f.bot.version);
+        for (const name of ['dirt', 'jungle_stairs']) {
+            const item = registry.itemsByName[name];
+            f.bot.registry.itemsByName[name] = item;
+            f.bot.registry.items[item.id] = item;
+        }
+        f.bot.inventory.items = () => [
+            { type: registry.itemsByName.dirt.id, count: 1 },
+            { type: registry.itemsByName.jungle_stairs.id, count: 1 },
+        ];
+        f.bot.inventory.findInventoryItem = (name) => ['dirt', 'jungle_stairs'].includes(name) ? { name } : null;
+        const placeBlock = f.bot.placeBlock.bind(f.bot);
+        let temporaryAttempts = 0;
+        f.bot.placeBlock = (support, face) => {
+            const result = placeBlock(support, face);
+            if (f.bot.equippedName === 'dirt' && `${support.position.x + face.x},${support.position.y + face.y},${support.position.z + face.z}` !== '0,64,0') {
+                temporaryAttempts++;
+                const target = `${support.position.x + face.x},${support.position.y + face.y},${support.position.z + face.z}`;
+                if (scenario === 'different block') f.world.set(target, 'stone');
+                const eventPosition = scenario === 'different event' ? '(99, 64, 0)' :
+                    `(${support.position.x + face.x}, ${support.position.y + face.y}, ${support.position.z + face.z})`;
+                throw new Error(`Event blockUpdate:${eventPosition} did not fire within timeout of 5000ms`);
+            }
+            return result;
+        };
+
+        const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+            pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+        }));
+
+        assert.equal(temporaryAttempts, 1, 'the late temporary edit does not receive a duplicate placement retry');
+        if (scenario !== 'matching block') {
+            assert.match(result, /failed/i);
+            assert.equal(f.world.get('-1,64,0'), scenario === 'different block' ? 'stone' : 'dirt',
+                'an unconfirmed or unrelated edit is not removed');
+            assert.notEqual(f.world.get('0,64,0'), 'jungle_stairs');
+            return;
+        }
+        assert.match(result, /completed/);
+        assert.equal(f.world.get('0,64,0'), 'jungle_stairs');
+        const record = (await f.memory.read()).record;
+        assert.ok(record.temporaryBlocks.length > 0);
+        assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'),
+            'the late confirmation invokes the ownership callback needed for safe journal cleanup');
+    });
+});
+
 test('placement retry revalidates target and lifecycle after retreat', async (t) => {
     for (const change of ['target', 'interruption']) {
         await t.test(change, async (subtest) => {
@@ -2355,7 +2470,7 @@ test('non-cheat east-facing top jungle stairs use east yaw and ceiling support',
     }));
 
     assert.match(result, /completed/);
-    assert.equal(events[0].yaw, -Math.PI / 2, 'east-facing stairs use the direct east-facing yaw');
+    assert.equal(events[0].yaw, Math.PI / 2, 'east-facing stairs use west look yaw');
     assert.deepEqual(events[1], { type: 'genericPlace', reference: { x: 0, y: 65, z: 0 },
         face: { x: 0, y: -1, z: 0 }, options: { forceLook: 'ignore' } },
     'top-half stairs attach to the ceiling block using its downward face');
@@ -2392,6 +2507,54 @@ test('non-cheat east-facing top jungle stairs prefer a horizontal support with a
     assert.deepEqual({ ...events[0].options.cursorPos }, { x: 0.5, y: 0.85, z: 0.5 });
     assert.ok(events[0].options.cursorPos.y > 0.5, 'horizontal top-half placement aims at the upper part of the support face');
     assert.equal(events[0].options.forceLook, 'ignore');
+    assert.equal(f.world.get('0,64,0'), 'jungle_stairs');
+});
+
+test('first-layer top stairs journal a temporary horizontal dirt support when only floor support is available', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone'], ['-1,63,0', 'stone'], ['-2,63,0', 'stone']]), {
+        schematicState: 'jungle_stairs[facing=east,half=top]', allowTemporaryRemoval: true,
+    });
+    const stairs = f.bot.registry.blocksByName.jungle_stairs;
+    stairs.states = [{ name: 'facing', type: 'enum', values: ['north', 'east', 'south', 'west'] },
+        { name: 'half', type: 'enum', values: ['top', 'bottom'] }];
+    stairs.schematicStates = [{ stateId: stairs.stateId, properties: { facing: 'east', half: 'top' } }];
+    useVersion(f.bot.version);
+    const registry = minecraftData(f.bot.version);
+    for (const name of ['dirt', 'jungle_stairs']) {
+        const item = registry.itemsByName[name];
+        f.bot.registry.itemsByName[name] = item;
+        f.bot.registry.items[item.id] = item;
+    }
+    f.bot.inventory.items = () => [
+        { type: registry.itemsByName.dirt.id, count: 1 },
+        { type: registry.itemsByName.jungle_stairs.id, count: 1 },
+    ];
+    f.bot.inventory.findInventoryItem = (name) => ['dirt', 'jungle_stairs'].includes(name) ? { name } : null;
+    const placements = [];
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    f.bot.placeBlock = (reference, face) => {
+        placements.push({ name: f.bot.equippedName, position: { ...reference.position },
+            face: { x: face.x, y: face.y, z: face.z } });
+        return placeBlock(reference, face);
+    };
+    f.bot._genericPlace = (reference, face, options) => {
+        placements.push({ name: f.bot.equippedName, position: { ...reference.position },
+            face: { x: face.x, y: face.y, z: face.z }, options });
+        return placeBlock(reference, face);
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.deepEqual(placements.map(({ name, position, face }) => ({ name, position, face })), [
+        { name: 'dirt', position: { x: -1, y: 63, z: 0 }, face: { x: 0, y: 1, z: 0 } },
+        { name: 'jungle_stairs', position: { x: -1, y: 64, z: 0 }, face: { x: 1, y: 0, z: 0 } },
+    ]);
+    assert.deepEqual({ ...placements[1].options.cursorPos }, { x: 0.5, y: 0.85, z: 0.5 });
+    assert.deepEqual(f.events.slice(-3), ['place', 'place', 'dig']);
+    assert.equal(f.world.get('-1,64,0'), 'air', 'the temporary side support is removed after stair placement');
     assert.equal(f.world.get('0,64,0'), 'jungle_stairs');
 });
 

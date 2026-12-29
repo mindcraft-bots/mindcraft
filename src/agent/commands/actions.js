@@ -648,7 +648,7 @@ async function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedS
     return null;
 }
 
-function resolveTemporaryScaffoldItem(bot) {
+function resolveTemporaryScaffoldItem(bot, preferredName = null) {
     const stacks = bot.inventory?.items?.();
     const available = new Set((Array.isArray(stacks) ? stacks : []).filter((stack) => Number.isSafeInteger(stack?.count) && stack.count > 0)
         .map((stack) => bot.registry?.items?.[stack.type]?.name)
@@ -659,6 +659,7 @@ function resolveTemporaryScaffoldItem(bot) {
         block.blockEntity == null && block.blockEntityType == null && block.interactive !== true &&
         !/(?:water|lava)/i.test(block.name) && (available.has(resolveSchematicPlacementItemName(block.name, bot.registry)) ||
             (creativeInventory && resolveSchematicPlacementItemName(block.name, bot.registry))));
+    if (preferredName) return eligible.some((block) => block.name === preferredName) ? preferredName : null;
     if (creativeInventory) {
         const creativeBlock = ['dirt', 'cobblestone'].find((name) => eligible.some((block) => block.name === name));
         return creativeBlock ?? null;
@@ -1319,6 +1320,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
             ...supports.filter((support) => !preferredOffsets.some((offset) => support.offset.every((value, index) => value === offset[index])))].filter(Boolean)
         : supports;
     const topHalfPlacement = cell.properties?.half === 'top' && /(?:stairs|slab|trapdoor)$/.test(cell.name);
+    const topHalfStairPlacement = topHalfPlacement && /stairs$/.test(cell.name);
     const placementSupports = topHalfPlacement
         ? [...orderedSupports.filter(({ face }) => face[1] === -1),
             ...orderedSupports.filter(({ face }) => face[1] === 0),
@@ -1384,6 +1386,39 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
                 }
                 support = { offset: [0, -1, 0], block: temporarySupport, face: new Vec3Class(0, 1, 0),
                     temporarySupport: true, position: below, temporarySupportStack: useStack ? [bottom, below] : null };
+            }
+        }
+    }
+    if (topHalfStairPlacement && !temporary && !support &&
+        !findSafeSupport(placementSupports.filter(({ face }) => face[1] === -1 || face[1] === 0)) &&
+        typeof placeTemporaryBlock === 'function' && typeof removeAccessTemporaryBlock === 'function' && temporaryBlockLimit > 0) {
+        const material = resolveTemporaryScaffoldItem(bot, 'dirt');
+        const bounds = reviewedSpatialPolicy?.bounds;
+        const withinReviewedBounds = (candidate) => Boolean(bounds?.min && bounds?.maxExclusive &&
+            candidate.x >= bounds.min.x && candidate.x < bounds.maxExclusive.x &&
+            candidate.y >= bounds.min.y && candidate.y < bounds.maxExclusive.y &&
+            candidate.z >= bounds.min.z && candidate.z < bounds.maxExclusive.z);
+        if (material) {
+            for (const { offset, face } of placementSupports.filter(({ face: supportFace }) => supportFace[1] === 0)) {
+                const sidePosition = { x: position.x + offset[0], y: position.y, z: position.z + offset[2] };
+                if (!withinReviewedBounds(sidePosition) ||
+                    !safeAccessAirCell(bot, sidePosition, Vec3Class, reviewedSpatialPolicy) ||
+                    !hasGroundConnectedAdjacentSupport(bot, sidePosition, Vec3Class, reviewedSpatialPolicy)) continue;
+                const validateSupport = () => {
+                    if (!hasGroundConnectedAdjacentSupport(bot, sidePosition, Vec3Class, reviewedSpatialPolicy)) {
+                        throw new Error(`ground-connected temporary stair support changed at ${accessPositionKey(sidePosition)}`);
+                    }
+                };
+                await placeTemporaryBlock({ position: sidePosition, expectedState: material,
+                    validateGroundSupport: validateSupport });
+                validateLifecycle();
+                const temporarySupport = solidAccessSupport(bot, sidePosition, Vec3Class);
+                if (!temporarySupport || temporarySupport.name !== material) {
+                    throw new Error(`temporary horizontal stair support was not confirmed at ${accessPositionKey(sidePosition)}`);
+                }
+                support = { offset, block: temporarySupport, face: new Vec3Class(...face),
+                    temporarySupport: true, position: sidePosition };
+                break;
             }
         }
     }
@@ -1481,8 +1516,16 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
             const message = String(error?.message ?? error);
             const unwrapped = message.startsWith(`Server did not answer the placement at ${targetPosition}: `)
                 ? message.slice(`Server did not answer the placement at ${targetPosition}: `.length) : message;
-            if (bot.modes?.isOn?.('cheat') || retried || !unwrapped.startsWith(eventPrefix) ||
-                !/^\d+ms$/.test(unwrapped.slice(eventPrefix.length))) throw error;
+            const targetTimedOut = unwrapped.startsWith(eventPrefix) && /^\d+ms$/.test(unwrapped.slice(eventPrefix.length));
+            if (temporary && targetTimedOut) {
+                const latePlacement = bot.blockAt(targetPosition);
+                if (latePlacement?.name?.replace(/^minecraft:/, '') === cell.name.replace(/^minecraft:/, '')) {
+                    pendingTemporaryConfirmations.delete(temporaryKey);
+                    onTemporaryPlaced?.({ position, expectedState: expectedStateName });
+                    return;
+                }
+            }
+            if (bot.modes?.isOn?.('cheat') || retried || !targetTimedOut) throw error;
             if (temporary) pendingTemporaryConfirmations.delete(temporaryKey);
             retried = true;
             await retreatToStandoff();
@@ -1611,7 +1654,7 @@ function schematicPlacementYaw(cell) {
     const facing = cell.properties?.facing;
     const yaw = minecraftYawForFacing(facing);
     if (yaw === undefined) return undefined;
-    const towardPlayerFamily = /(?:_trapdoor|_glazed_terracotta|(?:furnace|smoker|observer|repeater|comparator))$/.test(cell.name);
+    const towardPlayerFamily = /(?:_trapdoor|_glazed_terracotta|stairs|(?:furnace|smoker|observer|repeater|comparator))$/.test(cell.name);
     return towardPlayerFamily ? minecraftYawForFacing({ north: 'south', east: 'west', south: 'north', west: 'east' }[facing]) : yaw;
 }
 
