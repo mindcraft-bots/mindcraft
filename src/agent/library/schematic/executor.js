@@ -148,6 +148,12 @@ const dependentSchematicBlock = (name) => name === 'cocoa' || name === 'ladder' 
     /(?:_wall_sign|_wall_banner|_button|_carpet|_pressure_plate|_rail|_door|_bed|_torch|_lantern|_vines?(?:_plant)?|_crop|_stem)$/.test(name) ||
     /^(?:vine|wheat|carrots|potatoes|beetroots?|nether_wart|sweet_berry_bush|torchflower_crop|pitcher_crop|sugar_cane|bamboo|cactus|chorus_(?:flower|plant))$/.test(name);
 
+const topHalfPerimeterSchematicBlock = (cell) => {
+    const name = cell.name.replace(/^minecraft:/, '');
+    return /(?:stairs|slab)$/.test(name) && (cell.properties?.half === 'top' ||
+        (/slab$/.test(name) && cell.properties?.type === 'top'));
+};
+
 function groupCellsWithinLayers(cells) {
     const layers = new Map();
     for (const cell of cells) {
@@ -957,10 +963,13 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             dependentCell.position.y === position.y + 2 && dependentCell.position.z === position.z &&
             temporaryBlocks.some((support) => support.position.x === position.x && support.position.y === position.y + 1 &&
                 support.position.z === position.z && support.status === 'removed');
-        const directHorizontalTopStairSupport = /stairs$/.test(dependentCell?.name ?? '') &&
-            dependentCell.properties?.half === 'top' && dependentCell.position.y === position.y &&
+        const dependentName = dependentCell?.name.replace(/^minecraft:/, '') ?? '';
+        const directHorizontalTopPerimeterSupport = /(?:stairs|slab)$/.test(dependentName) &&
+            (dependentCell.properties?.half === 'top' ||
+                (/slab$/.test(dependentName) && dependentCell.properties?.type === 'top')) &&
+            dependentCell.position.y === position.y &&
             Math.abs(dependentCell.position.x - position.x) + Math.abs(dependentCell.position.z - position.z) === 1;
-        if (!dependentCell || (!directVerticalSupport && !bottomOfVerticalSupportStack && !directHorizontalTopStairSupport) ||
+        if (!dependentCell || (!directVerticalSupport && !bottomOfVerticalSupportStack && !directHorizontalTopPerimeterSupport) ||
             !dependentCellIsPresent() ||
             temporaryBlockIsBotFooting(bot, position) || temporaryBlockSupportsOwnedTemporary(position, entry, temporaryBlocks, bot, Vec3Class) ||
             temporaryBlockSupportsSensitiveFinalCell(bot, position, candidate.site.plan)) {
@@ -1286,7 +1295,9 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     eligibleCells.push([...priorityCells].sort((left, right) =>
                         placementRankByIndex.get(left.index) - placementRankByIndex.get(right.index))[0]);
                 }
-                const plannedCell = chooseNextCell(eligibleCells, bot, currentMaterial);
+                const preferredSolids = eligibleCells.filter((cell) => !topHalfPerimeterSchematicBlock(cell));
+                const plannedCell = chooseNextCell(preferredSolids.length ? preferredSolids : eligibleCells,
+                    bot, currentMaterial);
                 pendingCells.splice(pendingCells.indexOf(plannedCell), 1);
                 const cell = candidate.dx === 0 && candidate.dz === 0 ? plannedCell : Object.freeze({ ...plannedCell,
                     position: Object.freeze({ x: plannedCell.position.x + candidate.dx, y: plannedCell.position.y,

@@ -413,6 +413,29 @@ test('same-layer jungle log precedes cocoa so cocoa attaches to the supported si
     assert.deepEqual(placements, ['32,160,14:jungle_log', '32,160,13:cocoa']);
 });
 
+test('same-layer non-attached solids precede nearby top-half perimeter stairs', async () => {
+    const f = executionFixture({ names: ['jungle_stairs', 'stone'] });
+    f.schematic.cells[0].properties = { facing: 'east', half: 'top' };
+    f.schematic.cells[1].position = { x: 1, y: 64, z: 0 };
+    f.schematic.size = { x: 2, y: 1, z: 1 };
+    f.world.set('1,63,0', f.block('stone'));
+    f.bot.entity.position = { x: 0.5, y: 64, z: 0.5 };
+    const placements = [];
+    const result = await executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class,
+        config: {}, now: () => 0, yieldControl: async () => {}, cleanup: () => {},
+        placementOptions: { mode: 'delicate' }, placeCell: ({ cell, position }) => {
+            if (cell.name === 'jungle_stairs') {
+                assert.equal(f.world.get('1,64,0')?.name, 'stone', 'the nearby solid side reference is already placed');
+            }
+            placements.push(cell.name);
+            f.world.set(pointKey(position), f.block(cell.name));
+            if (cell.name === 'jungle_stairs') return { serverDeterminesState: true };
+        } });
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(placements, ['stone', 'jungle_stairs']);
+});
+
 test('cell scheduling is bottom-up, structural-first, and favors nearby current materials', async () => {
     const names = ['stone', 'dirt', 'stone', 'dirt', 'dirt', 'stone', 'air', 'torch'];
     const f = executionFixture({ names });
@@ -1485,7 +1508,7 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge(schematicState, schematicWidth));
 
     const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava', 'oak_log', 'oxidized_copper_grate',
-        'jungle_stairs', 'jungle_fence_gate', 'jungle_trapdoor'];
+        'jungle_stairs', 'jungle_slab', 'jungle_fence_gate', 'jungle_trapdoor'];
     const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
         name, stateId, defaultState: stateId,
         states: name === 'oak_log' ? [{ name: 'axis', type: 'enum', values: ['x', 'y', 'z'] }] : [],
@@ -2458,37 +2481,64 @@ test('non-cheat east-facing jungle fence gate holds east yaw through generic pla
         'generic placement ignores Mineflayer look changes after the explicit aim');
 });
 
-test('non-cheat east-facing top jungle stairs use east yaw and ceiling support', async (t) => {
-    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone'], ['0,65,0', 'stone']]), {
-        schematicState: 'jungle_stairs[facing=east,half=top]',
-    });
-    const stairs = f.bot.registry.blocksByName.jungle_stairs;
-    stairs.states = [{ name: 'facing', type: 'enum', values: ['north', 'east', 'south', 'west'] },
-        { name: 'half', type: 'enum', values: ['top', 'bottom'] }];
-    stairs.schematicStates = [{ stateId: stairs.stateId, properties: { facing: 'east', half: 'top' } }];
-    useVersion(f.bot.version);
-    const stairsItem = minecraftData(f.bot.version).itemsByName.jungle_stairs;
-    f.bot.registry.itemsByName.jungle_stairs = stairsItem;
-    f.bot.registry.items[stairsItem.id] = stairsItem;
-    f.bot.inventory.findInventoryItem = (name) => name === 'jungle_stairs' ? { name } : null;
-    const events = [];
-    f.bot.look = (yaw, pitch, force) => { events.push({ type: 'look', yaw, pitch, force }); return Promise.resolve(); };
-    const placeBlock = f.bot.placeBlock.bind(f.bot);
-    f.bot._genericPlace = (reference, face, options) => {
-        events.push({ type: 'genericPlace', reference: { ...reference.position }, face: { x: face.x, y: face.y, z: face.z }, options });
-        return placeBlock(reference, face);
-    };
+test('non-cheat top jungle stairs use horizontal upper-half placement and all cardinal server facings', async (t) => {
+    const yawCases = [
+        { facing: 'north', yaw: Math.PI }, { facing: 'east', yaw: Math.PI / 2 },
+        { facing: 'south', yaw: 0 }, { facing: 'west', yaw: -Math.PI / 2 },
+    ];
+    const facingByYaw = new Map(yawCases.map(({ facing, yaw }) => [yaw, facing]));
+    for (const { facing, yaw } of yawCases) {
+        await t.test(facing, async (subtest) => {
+            const f = await productionBuildFixture(subtest, new Map([
+                ['-1,64,0', 'stone'], ['0,63,0', 'stone'], ['0,65,0', 'stone'],
+            ]), { schematicState: `jungle_stairs[facing=${facing},half=top]` });
+            const stairs = f.bot.registry.blocksByName.jungle_stairs;
+            stairs.states = [{ name: 'facing', type: 'enum', values: ['north', 'east', 'south', 'west'] },
+                { name: 'half', type: 'enum', values: ['top', 'bottom'] }];
+            stairs.schematicStates = [{ stateId: stairs.stateId, properties: { facing, half: 'top' } }];
+            useVersion(f.bot.version);
+            const stairsItem = minecraftData(f.bot.version).itemsByName.jungle_stairs;
+            f.bot.registry.itemsByName.jungle_stairs = stairsItem;
+            f.bot.registry.items[stairsItem.id] = stairsItem;
+            f.bot.inventory.findInventoryItem = (name) => name === 'jungle_stairs' ? { name } : null;
+            let currentYaw;
+            const events = [];
+            f.bot.look = (value, pitch, force) => {
+                currentYaw = value;
+                events.push({ type: 'look', yaw: value, pitch, force });
+                return Promise.resolve();
+            };
+            const readBlock = f.bot.blockAt.bind(f.bot);
+            f.bot.blockAt = (position) => {
+                const block = readBlock(position);
+                if (position.x !== 0 || position.y !== 64 || position.z !== 0 || block.name !== 'jungle_stairs') {
+                    return block;
+                }
+                const properties = { facing: facingByYaw.get(currentYaw), half: 'top' };
+                return { ...block, properties, getProperties: () => properties };
+            };
+            const placeBlock = f.bot.placeBlock.bind(f.bot);
+            f.bot._genericPlace = (reference, face, options) => {
+                events.push({ type: 'genericPlace', reference: { ...reference.position },
+                    face: { x: face.x, y: face.y, z: face.z }, options });
+                return placeBlock(reference, face);
+            };
 
-    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
-        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
-    }));
+            const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+                pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+            }));
 
-    assert.match(result, /completed/);
-    assert.equal(events[0].yaw, Math.PI / 2, 'east-facing stairs use west look yaw');
-    assert.deepEqual(events[1], { type: 'genericPlace', reference: { x: 0, y: 65, z: 0 },
-        face: { x: 0, y: -1, z: 0 }, options: { forceLook: 'ignore' } },
-    'top-half stairs attach to the ceiling block using its downward face');
-    assert.equal(f.world.get('0,64,0'), 'jungle_stairs');
+            assert.match(result, /completed/);
+            assert.equal(events[0].yaw, yaw, `${facing}-facing stairs use their family-specific look yaw`);
+            assert.equal(events[1].type, 'genericPlace');
+            assert.deepEqual(events[1].reference, { x: -1, y: 64, z: 0 });
+            assert.deepEqual(events[1].face, { x: 1, y: 0, z: 0 });
+            assert.deepEqual({ ...events[1].options.cursorPos }, { x: 0.5, y: 0.85, z: 0.5 });
+            assert.equal(events[1].options.forceLook, 'ignore');
+            const observed = f.bot.blockAt({ x: 0, y: 64, z: 0 }).getProperties();
+            assert.deepEqual(observed, { facing, half: 'top' }, 'fresh server state matches the transformed cardinal target');
+        });
+    }
 });
 
 test('non-cheat east-facing top jungle stairs prefer a horizontal support with an upper cursor over floor support', async (t) => {
@@ -2570,6 +2620,53 @@ test('first-layer top stairs journal a temporary horizontal dirt support when on
     assert.deepEqual(f.events.slice(-3), ['place', 'place', 'dig']);
     assert.equal(f.world.get('-1,64,0'), 'air', 'the temporary side support is removed after stair placement');
     assert.equal(f.world.get('0,64,0'), 'jungle_stairs');
+});
+
+test('isolated top-half slabs use and remove a journaled temporary horizontal support', async (t) => {
+    const f = await productionBuildFixture(t, new Map([
+        ['0,63,0', 'stone'], ['-1,63,0', 'stone'], ['-2,63,0', 'stone'],
+    ]), { schematicState: 'jungle_slab[type=top]', allowTemporaryRemoval: true });
+    const slab = f.bot.registry.blocksByName.jungle_slab;
+    slab.states = [{ name: 'type', type: 'enum', values: ['bottom', 'top', 'double'] }];
+    slab.schematicStates = [{ stateId: slab.stateId, properties: { type: 'top' } }];
+    useVersion(f.bot.version);
+    const registry = minecraftData(f.bot.version);
+    for (const name of ['dirt', 'jungle_slab']) {
+        const item = registry.itemsByName[name];
+        f.bot.registry.itemsByName[name] = item;
+        f.bot.registry.items[item.id] = item;
+    }
+    f.bot.inventory.items = () => [
+        { type: registry.itemsByName.dirt.id, count: 1 },
+        { type: registry.itemsByName.jungle_slab.id, count: 1 },
+    ];
+    f.bot.inventory.findInventoryItem = (name) => ['dirt', 'jungle_slab'].includes(name) ? { name } : null;
+    const placements = [];
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    f.bot.placeBlock = (reference, face) => {
+        placements.push({ name: f.bot.equippedName, position: { ...reference.position },
+            face: { x: face.x, y: face.y, z: face.z } });
+        return placeBlock(reference, face);
+    };
+    f.bot._genericPlace = (reference, face, options) => {
+        placements.push({ name: f.bot.equippedName, position: { ...reference.position },
+            face: { x: face.x, y: face.y, z: face.z }, options });
+        return placeBlock(reference, face);
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.deepEqual(placements.map(({ name, position, face }) => ({ name, position, face })), [
+        { name: 'dirt', position: { x: -1, y: 63, z: 0 }, face: { x: 0, y: 1, z: 0 } },
+        { name: 'jungle_slab', position: { x: -1, y: 64, z: 0 }, face: { x: 1, y: 0, z: 0 } },
+    ]);
+    assert.deepEqual({ ...placements[1].options.cursorPos }, { x: 0.5, y: 0.85, z: 0.5 });
+    assert.deepEqual(f.events.slice(-3), ['place', 'place', 'dig']);
+    assert.equal(f.world.get('-1,64,0'), 'air', 'the owned temporary support is removed after slab placement');
+    assert.equal(f.world.get('0,64,0'), 'jungle_slab');
 });
 
 test('non-cheat open jungle trapdoor activates once after placement', async (t) => {

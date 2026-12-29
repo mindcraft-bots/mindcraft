@@ -1319,9 +1319,15 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         ? [...preferredOffsets.map((offset) => supports.find((support) => support.offset.every((value, index) => value === offset[index]))),
             ...supports.filter((support) => !preferredOffsets.some((offset) => support.offset.every((value, index) => value === offset[index])))].filter(Boolean)
         : supports;
-    const topHalfPlacement = cell.properties?.half === 'top' && /(?:stairs|slab|trapdoor)$/.test(cell.name);
-    const topHalfStairPlacement = topHalfPlacement && /stairs$/.test(cell.name);
-    const placementSupports = topHalfPlacement
+    const normalizedCellName = cell.name.replace(/^minecraft:/, '');
+    const topHalfCell = cell.properties?.half === 'top' ||
+        (/slab$/.test(normalizedCellName) && cell.properties?.type === 'top');
+    const topHalfPlacement = topHalfCell && /(?:stairs|slab|trapdoor)$/.test(normalizedCellName);
+    const topHalfStairOrSlabPlacement = topHalfPlacement && /(?:stairs|slab)$/.test(normalizedCellName);
+    const topHalfSlabPlacement = topHalfStairOrSlabPlacement && /slab$/.test(normalizedCellName);
+    const placementSupports = topHalfStairOrSlabPlacement
+        ? orderedSupports.filter(({ face }) => face[1] === 0)
+        : topHalfPlacement
         ? [...orderedSupports.filter(({ face }) => face[1] === -1),
             ...orderedSupports.filter(({ face }) => face[1] === 0),
             ...orderedSupports.filter(({ face }) => face[1] === 1)]
@@ -1389,8 +1395,8 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
             }
         }
     }
-    if (topHalfStairPlacement && !temporary && !support &&
-        !findSafeSupport(placementSupports.filter(({ face }) => face[1] === -1 || face[1] === 0)) &&
+    if (topHalfStairOrSlabPlacement && !temporary && !support &&
+        !findSafeSupport(placementSupports) &&
         typeof placeTemporaryBlock === 'function' && typeof removeAccessTemporaryBlock === 'function' && temporaryBlockLimit > 0) {
         const material = resolveTemporaryScaffoldItem(bot, 'dirt');
         const bounds = reviewedSpatialPolicy?.bounds;
@@ -1414,7 +1420,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
                 validateLifecycle();
                 const temporarySupport = solidAccessSupport(bot, sidePosition, Vec3Class);
                 if (!temporarySupport || temporarySupport.name !== material) {
-                    throw new Error(`temporary horizontal stair support was not confirmed at ${accessPositionKey(sidePosition)}`);
+                    throw new Error(`temporary horizontal ${topHalfSlabPlacement ? 'slab' : 'stair'} support was not confirmed at ${accessPositionKey(sidePosition)}`);
                 }
                 support = { offset, block: temporarySupport, face: new Vec3Class(...face),
                     temporarySupport: true, position: sidePosition };
@@ -1488,6 +1494,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
             feet.y + bodyHeight > position.y && feet.y < position.y + 1 &&
             feet.z + halfWidth > position.z && feet.z - halfWidth < position.z + 1;
     };
+    // A horizontal reference with an upper cursor selects the vanilla top half.
     const placementOptions = topHalfPlacement && reference.face.y === 0
         ? { cursorPos: new Vec3Class(0.5, 0.85, 0.5) }
         : {};
