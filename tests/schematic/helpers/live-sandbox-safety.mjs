@@ -58,6 +58,93 @@ export function validateSandboxMutationPlan({
     });
 }
 
+export function validateSandboxRuntimeAccess(bot, position) {
+    const accessLocations = [position];
+    const botPosition = bot?.entity?.position;
+    if (botPosition) {
+        accessLocations.push({
+            x: Math.round(botPosition.x),
+            y: Math.round(botPosition.y),
+            z: Math.round(botPosition.z),
+        });
+    }
+    return validateSandboxMutationPlan({ accessLocations });
+}
+
+export function validateSandboxRuntimePlacement(position, temporary = false) {
+    return validateSandboxMutationPlan(temporary ? { supportLocations: [position] } : { buildCells: [position] });
+}
+
+export function isBlockedCalibrationError(error) {
+    return error?.blocked === true || ['LIVE_SANDBOX_FORBIDDEN_IDENTITY', 'LIVE_SANDBOX_OPERATOR_OR_UNKNOWN']
+        .includes(error?.code);
+}
+
+/** Compare executor journal ownership with fresh world reads before blanket cleanup. */
+export async function verifyTemporaryBlockOutcomes({ buildResult, journalRecord, readBlock } = {}) {
+    if (typeof readBlock !== 'function') fail('LIVE_SANDBOX_TEMPORARY_STATE_UNAVAILABLE', 'fresh temporary-block reader is required');
+    if (!journalRecord || typeof journalRecord !== 'object' || Array.isArray(journalRecord)) {
+        fail('LIVE_SANDBOX_INVALID_TEMPORARY_JOURNAL', 'temporary-block journal record is required');
+    }
+    if (!Array.isArray(journalRecord.temporaryBlocks)) {
+        fail('LIVE_SANDBOX_INVALID_TEMPORARY_JOURNAL', 'temporary-block journal entries must be an array');
+    }
+    const temporaryBlocks = journalRecord.temporaryBlocks;
+    for (const entry of temporaryBlocks) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            fail('LIVE_SANDBOX_INVALID_TEMPORARY_JOURNAL', 'temporary-block journal entries must be objects');
+        }
+        if (!entry.position || typeof entry.position !== 'object' || Array.isArray(entry.position) ||
+            !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(entry.position[axis]))) {
+            fail('LIVE_SANDBOX_INVALID_TEMPORARY_JOURNAL', 'temporary-block journal entry position is required');
+        }
+        if (typeof entry.expectedState !== 'string' || !entry.expectedState ||
+            typeof entry.status !== 'string' || !entry.status) {
+            fail('LIVE_SANDBOX_INVALID_TEMPORARY_JOURNAL', 'temporary-block journal state and status are required');
+        }
+    }
+    validateSandboxMutationPlan({ supportLocations: temporaryBlocks.map((entry) => entry.position) });
+
+    let unresolvedTemporaryCount = 0;
+    let remainingOwnedTemporaryCount = 0;
+    for (const entry of temporaryBlocks) {
+        if (entry.status !== 'removed') unresolvedTemporaryCount++;
+        const observed = await readBlock(entry.position);
+        if (!observed || typeof observed.name !== 'string') {
+            fail('LIVE_SANDBOX_TEMPORARY_STATE_UNAVAILABLE',
+                `fresh temporary-block state is unavailable at ${entry.position.x},${entry.position.y},${entry.position.z}`);
+        }
+        const actualName = observed.name.replace(/^minecraft:/, '');
+        const expectedName = entry.expectedState.replace(/^minecraft:/, '');
+        if (actualName === expectedName) {
+            remainingOwnedTemporaryCount++;
+        } else if (!['air', 'cave_air', 'void_air'].includes(actualName)) {
+            fail('LIVE_SANDBOX_TEMPORARY_STATE_MISMATCH',
+                `temporary block expected=${expectedName} or air actual=${actualName} at ${entry.position.x},${entry.position.y},${entry.position.z}`);
+        }
+    }
+    const executorUnresolved = buildResult?.unresolvedTemporaryCount ?? 0;
+    const executorRemainingOwned = buildResult?.remainingOwnedTemporaryCount ?? 0;
+    if (executorUnresolved !== unresolvedTemporaryCount) {
+        fail('LIVE_SANDBOX_TEMPORARY_COUNT_MISMATCH',
+            `executor unresolved temporary count expected=${unresolvedTemporaryCount} actual=${executorUnresolved}`);
+    }
+    if (executorRemainingOwned !== remainingOwnedTemporaryCount) {
+        fail('LIVE_SANDBOX_TEMPORARY_COUNT_MISMATCH',
+            `executor remaining owned temporary count expected=${remainingOwnedTemporaryCount} actual=${executorRemainingOwned}`);
+    }
+    return Object.freeze({ unresolvedTemporaryCount, remainingOwnedTemporaryCount });
+}
+
+export function sanitizeSandboxCleanupOutcomes(outcomes, sanitize) {
+    if (!Array.isArray(outcomes) || typeof sanitize !== 'function') {
+        fail('LIVE_SANDBOX_CLEANUP_UNAVAILABLE', 'cleanup outcomes and a sanitizer are required');
+    }
+    return Object.freeze(outcomes.map(({ command, status, error }) => Object.freeze({
+        command, status, ...(error ? { error: sanitize(error.message) } : {}),
+    })));
+}
+
 function span(from, to, axis) {
     return to[axis] - from[axis] + 1;
 }
@@ -127,6 +214,98 @@ export function validateSandboxRconCommand(command) {
     fail('LIVE_SANDBOX_FORBIDDEN_COMMAND', 'RCON command is outside the authorized ProbeBuilder allowlist');
 }
 
+/** Bind RCON dispatch to the validated command allowlist instead of exposing the raw client. */
+export function createSandboxRconExecutor({ sendCommand } = {}) {
+    if (typeof sendCommand !== 'function') fail('LIVE_SANDBOX_RCON_UNAVAILABLE', 'authenticated RCON command callback is required');
+    return async (command) => await sendCommand(validateSandboxRconCommand(command));
+}
+
+const HORIZONTAL_DIRECTIONS = Object.freeze([
+    { facing: 'north', dx: 0, dz: -1 }, { facing: 'east', dx: 1, dz: 0 },
+    { facing: 'south', dx: 0, dz: 1 }, { facing: 'west', dx: -1, dz: 0 },
+]);
+
+/** Derive bottom-perimeter outward stair expectations from transformed footprint geometry. */
+export function deriveBottomPerimeterStairMap(schematic) {
+    if (!schematic || !Array.isArray(schematic.cells) || schematic.cells.length === 0) {
+        fail('LIVE_SANDBOX_INVALID_SCHEMATIC', 'transformed schematic cells are required');
+    }
+    const cells = schematic.cells.filter((cell) => cell && cell.name && cell.position &&
+        !/^(?:minecraft:)?(?:air|cave_air|void_air)$/.test(cell.name));
+    if (cells.length === 0) fail('LIVE_SANDBOX_EMPTY_SCHEMATIC', 'transformed schematic has no occupied cells');
+    const bottomY = Math.min(...cells.map(({ position }) => position.y));
+    const bottom = cells.filter(({ position }) => position.y === bottomY);
+    const minX = Math.min(...bottom.map(({ position }) => position.x));
+    const maxX = Math.max(...bottom.map(({ position }) => position.x));
+    const minZ = Math.min(...bottom.map(({ position }) => position.z));
+    const maxZ = Math.max(...bottom.map(({ position }) => position.z));
+    const centerX = (minX + maxX) / 2;
+    const centerZ = (minZ + maxZ) / 2;
+    const occupied = new Set(bottom.map(({ position }) => `${position.x},${position.z}`));
+    const stairs = bottom.filter(({ name }) => /(?:^|:)[a-z0-9_]*stairs$/.test(name));
+    if (stairs.length === 0) fail('LIVE_SANDBOX_EMPTY_STAIR_MAP', 'transformed bottom layer has no perimeter stairs');
+
+    const expected = stairs.filter(({ position }) => position.x === minX || position.x === maxX ||
+        position.z === minZ || position.z === maxZ).map((cell) => {
+        const { x, y, z } = cell.position;
+        const dx = x - centerX;
+        const dz = z - centerZ;
+        const xEdge = minX !== maxX && (x === minX || x === maxX);
+        const zEdge = minZ !== maxZ && (z === minZ || z === maxZ);
+        if ((xEdge && zEdge) || (!xEdge && !zEdge && Math.abs(dx) === Math.abs(dz))) {
+            fail('LIVE_SANDBOX_AMBIGUOUS_STAIR_OUTWARD', `stair outward direction is geometrically ambiguous at ${x},${y},${z}`);
+        }
+        const outward = xEdge ? (x === maxX ? 'east' : 'west')
+            : zEdge ? (z === maxZ ? 'south' : 'north')
+                : Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? 'east' : 'west')
+                    : (dz > 0 ? 'south' : 'north');
+        if (cell.properties?.half !== 'top') {
+            fail('LIVE_SANDBOX_EXPECTED_BOTTOM_STAIR_NOT_TOP', `expected transformed top-half stair at ${x},${y},${z}`);
+        }
+        if (!HORIZONTAL_DIRECTIONS.some(({ facing }) => facing === outward)) {
+            fail('LIVE_SANDBOX_INVALID_STAIR_FACING', `invalid outward cardinal at ${x},${y},${z}`);
+        }
+        const expectedNeighbor = `${x + HORIZONTAL_DIRECTIONS.find(({ facing }) => facing === outward).dx},${z + HORIZONTAL_DIRECTIONS.find(({ facing }) => facing === outward).dz}`;
+        if (occupied.has(expectedNeighbor)) {
+            fail('LIVE_SANDBOX_STAIR_NOT_OUTWARD', `geometric outward side is occupied at ${x},${y},${z}`);
+        }
+        return Object.freeze({ position: Object.freeze({ x, y, z }), name: cell.name,
+            half: 'top', facing: outward });
+    });
+    if (expected.length === 0) fail('LIVE_SANDBOX_EMPTY_STAIR_MAP', 'transformed bottom perimeter stair map is empty');
+    return Object.freeze(expected);
+}
+
+/** Read fresh block state until every independently expected stair matches or the deadline expires. */
+export async function observeExpectedStairs({ expected, readBlock, timeoutMs = 5000, pollMs = 100 } = {}) {
+    if (!Array.isArray(expected) || expected.length === 0 || typeof readBlock !== 'function' ||
+        !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || !Number.isSafeInteger(pollMs) || pollMs < 1) {
+        fail('LIVE_SANDBOX_INVALID_STAIR_OBSERVATION', 'nonempty expectations, fresh block reader, and bounded polling are required');
+    }
+    const deadline = Date.now() + timeoutMs;
+    let observed = [];
+    while (true) {
+        observed = [];
+        let matches = true;
+        for (const target of expected) {
+            const block = await readBlock(target.position);
+            const properties = typeof block?.getProperties === 'function' ? block.getProperties() : block?.properties ?? {};
+            const actual = { position: target.position, name: block?.name ?? null,
+                half: properties.half ?? null, facing: properties.facing ?? null };
+            observed.push(actual);
+            if (!block || block.name?.replace(/^minecraft:/, '') !== target.name.replace(/^minecraft:/, '') ||
+                actual.half !== 'top' || actual.facing !== target.facing) matches = false;
+        }
+        if (matches) return Object.freeze(observed.map((item) => Object.freeze(item)));
+        if (Date.now() >= deadline) {
+            const error = new LiveSandboxSafetyError('LIVE_SANDBOX_STAIR_STATE_MISMATCH', 'fresh server stair state differs from the expected bottom-perimeter map');
+            error.observed = observed;
+            throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, Math.max(1, deadline - Date.now()))));
+    }
+}
+
 /** Require a positively identified, non-operator disposable bot before any live session. */
 export function assertProbeBuilderIdentity(client) {
     const username = client?.username ?? client?.player?.username;
@@ -165,7 +344,9 @@ export async function executeSandboxAirCleanup({ executeCommand, boxes }) {
             outcomes.push({ command, status: 'failed', error });
         }
     }
-    if (errors.length) throw new AggregateError(errors, `sandbox cleanup failed for ${errors.length} fill command(s)`);
+    if (errors.length) {
+        throw Object.assign(new AggregateError(errors, `sandbox cleanup failed for ${errors.length} fill command(s)`), { outcomes });
+    }
     return outcomes;
 }
 

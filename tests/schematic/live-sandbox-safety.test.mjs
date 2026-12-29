@@ -2,16 +2,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     assertProbeBuilderIdentity,
+    createSandboxRconExecutor,
     createAirCleanupBoxes,
+    deriveBottomPerimeterStairMap,
     executeSandboxAirCleanup,
     LIVE_SANDBOX_BOUNDS,
     LIVE_SANDBOX_IDENTITY,
     LIVE_SANDBOX_MAX_FILL_VOLUME,
     LiveSandboxSafetyError,
+    observeExpectedStairs,
+    isBlockedCalibrationError,
     quiesceSandboxBuild,
     runWithSandboxCleanup,
+    sanitizeSandboxCleanupOutcomes,
     validateSandboxMutationPlan,
     validateSandboxRconCommand,
+    validateSandboxRuntimeAccess,
+    validateSandboxRuntimePlacement,
+    verifyTemporaryBlockOutcomes,
 } from './helpers/live-sandbox-safety.mjs';
 
 const sandboxCells = [
@@ -51,6 +59,64 @@ test('mutation preflight rejects out-of-bounds build, access, support, and clean
         'LIVE_SANDBOX_INVALID_COORDINATE');
 });
 
+test('runtime placement and reach bounds reject unsafe build, support, target, and rounded bot coordinates', () => {
+    const bot = { entity: { position: { x: -64.4, y: 156, z: 90 } } };
+    assertSafetyCode(() => validateSandboxRuntimeAccess(bot, { x: -115, y: 156, z: 90 }), 'LIVE_SANDBOX_OUT_OF_BOUNDS');
+    bot.entity.position = { x: -13.4, y: 156, z: 90 };
+    assertSafetyCode(() => validateSandboxRuntimeAccess(bot, { x: -64, y: 156, z: 90 }), 'LIVE_SANDBOX_OUT_OF_BOUNDS');
+    assertSafetyCode(() => validateSandboxRuntimePlacement({ x: -64, y: 155, z: 90 }), 'LIVE_SANDBOX_OUT_OF_BOUNDS');
+    assertSafetyCode(() => validateSandboxRuntimePlacement({ x: -64, y: 155, z: 90 }, true), 'LIVE_SANDBOX_OUT_OF_BOUNDS');
+});
+
+test('unavailable service/auth and disposable identity failures classify as blocked only', () => {
+    assert.equal(isBlockedCalibrationError({ blocked: true }), true);
+    assert.equal(isBlockedCalibrationError({ code: 'LIVE_SANDBOX_FORBIDDEN_IDENTITY' }), true);
+    assert.equal(isBlockedCalibrationError({ code: 'LIVE_SANDBOX_OPERATOR_OR_UNKNOWN' }), true);
+    assert.equal(isBlockedCalibrationError({ code: 'LIVE_SANDBOX_OUT_OF_BOUNDS' }), false);
+    assert.equal(isBlockedCalibrationError(new Error('placement failed')), false);
+});
+
+test('temporary journal outcomes are reconciled against fresh normalized world state', async () => {
+    const position = { x: -64, y: 156, z: 90 };
+    const removed = await verifyTemporaryBlockOutcomes({ buildResult: { unresolvedTemporaryCount: 0, remainingOwnedTemporaryCount: 0 },
+        journalRecord: { temporaryBlocks: [{ position, expectedState: 'minecraft:stone', status: 'removed' }] },
+        readBlock: () => ({ name: 'minecraft:air' }) });
+    assert.deepEqual(removed, { unresolvedTemporaryCount: 0, remainingOwnedTemporaryCount: 0 });
+
+    await assert.rejects(verifyTemporaryBlockOutcomes({ buildResult: { unresolvedTemporaryCount: 0 },
+        journalRecord: { temporaryBlocks: [{ position, expectedState: 'minecraft:stone', status: 'confirmed_placed' }] },
+        readBlock: () => ({ name: 'stone' }) }), (error) => error.code === 'LIVE_SANDBOX_TEMPORARY_COUNT_MISMATCH');
+    await assert.rejects(verifyTemporaryBlockOutcomes({ journalRecord: { temporaryBlocks: [
+        { position, expectedState: 'stone', status: 'removed' },
+    ] }, readBlock: () => ({ name: 'chest' }) }), (error) => error.code === 'LIVE_SANDBOX_TEMPORARY_STATE_MISMATCH');
+});
+
+test('temporary journal verification rejects missing or malformed records and entries', async () => {
+    const position = { x: -64, y: 156, z: 90 };
+    const zeroCounters = { unresolvedTemporaryCount: 0, remainingOwnedTemporaryCount: 0 };
+    const readBlock = () => ({ name: 'air' });
+    const invalidRecords = [
+        { buildResult: zeroCounters },
+        { buildResult: zeroCounters, journalRecord: null },
+        { buildResult: zeroCounters, journalRecord: {} },
+        { buildResult: zeroCounters, journalRecord: { temporaryBlocks: 'invalid' } },
+        { buildResult: zeroCounters, journalRecord: { temporaryBlocks: [null] } },
+        { buildResult: zeroCounters, journalRecord: { temporaryBlocks: [{ position, expectedState: 'stone' }] } },
+    ];
+
+    for (const input of invalidRecords) {
+        await assert.rejects(verifyTemporaryBlockOutcomes({ ...input, readBlock }),
+            (error) => error.code === 'LIVE_SANDBOX_INVALID_TEMPORARY_JOURNAL');
+    }
+});
+
+test('cleanup outcomes retain per-fill failures with sanitized error messages', () => {
+    const outcomes = sanitizeSandboxCleanupOutcomes([
+        { command: 'fill -64 156 90 -64 156 90 air', status: 'failed', error: new Error('secret=hidden') },
+    ], (message) => message.replace('secret=hidden', 'secret=[redacted]'));
+    assert.deepEqual(outcomes, [{ command: 'fill -64 156 90 -64 156 90 air', status: 'failed', error: 'secret=[redacted]' }]);
+});
+
 test('only a permission-level-zero ProbeBuilder identity is accepted', () => {
     assert.equal(assertProbeBuilderIdentity({ username: LIVE_SANDBOX_IDENTITY, permissionLevel: 0 }), true);
     for (const client of [
@@ -83,6 +149,58 @@ test('RCON allowlist permits only ProbeBuilder setup and bounded air fills', () 
             command.startsWith('fill') && command.includes('155') || command.includes('-115')
                 ? 'LIVE_SANDBOX_OUT_OF_BOUNDS' : 'LIVE_SANDBOX_FORBIDDEN_COMMAND');
     }
+});
+
+test('RCON executor validates every command before dispatch and never exposes a raw bypass', async () => {
+    const dispatched = [];
+    const execute = createSandboxRconExecutor({ sendCommand: (command) => {
+        dispatched.push(command);
+        return 'ok';
+    } });
+    assert.equal(await execute('/gamemode creative ProbeBuilder'), 'ok');
+    assert.deepEqual(dispatched, ['gamemode creative ProbeBuilder']);
+    await assert.rejects(execute('op ProbeBuilder'), (error) => error.code === 'LIVE_SANDBOX_FORBIDDEN_COMMAND');
+    await assert.rejects(execute('fill -64 155 90 -64 156 90 air'), (error) => error.code === 'LIVE_SANDBOX_OUT_OF_BOUNDS');
+    assert.deepEqual(dispatched, ['gamemode creative ProbeBuilder'], 'rejected commands never reach the authenticated client');
+});
+
+test('bottom perimeter stair map derives outward facing from geometry and refuses empty or ambiguous maps', () => {
+    const cells = [
+        { name: 'minecraft:stone', position: { x: -2, y: 156, z: 0 }, properties: {} },
+        { name: 'minecraft:stone', position: { x: 0, y: 156, z: 0 }, properties: {} },
+        { name: 'minecraft:oak_stairs', position: { x: 2, y: 156, z: 0 }, properties: { half: 'top', facing: 'east' } },
+        { name: 'minecraft:oak_stairs', position: { x: 0, y: 157, z: 0 }, properties: { half: 'bottom', facing: 'north' } },
+    ];
+    assert.deepEqual(deriveBottomPerimeterStairMap({ cells }), [{
+        position: { x: 2, y: 156, z: 0 }, name: 'minecraft:oak_stairs', half: 'top', facing: 'east',
+    }]);
+    assert.throws(() => deriveBottomPerimeterStairMap({ cells: cells.slice(0, 2) }),
+        (error) => error.code === 'LIVE_SANDBOX_EMPTY_STAIR_MAP');
+    assert.throws(() => deriveBottomPerimeterStairMap({ cells: [
+        ...cells.slice(0, 2), { name: 'minecraft:oak_stairs', position: { x: 1, y: 156, z: 2 },
+            properties: { half: 'top', facing: 'east' } },
+    ] }), (error) => error.code === 'LIVE_SANDBOX_AMBIGUOUS_STAIR_OUTWARD');
+});
+
+test('rectangular perimeter stairs use their edge and reject ambiguous corners', () => {
+    const stone = (x, z) => ({ name: 'stone', position: { x, y: 156, z }, properties: {} });
+    const stair = (x, z) => ({ name: 'oak_stairs', position: { x, y: 156, z }, properties: { half: 'top' } });
+    const bounds = [stone(-10, -2), stone(10, 2)];
+    const targets = [stair(9, -2), stair(9, 2), stair(-10, 1), stair(10, 1)];
+    assert.deepEqual(deriveBottomPerimeterStairMap({ cells: [...bounds, ...targets] })
+        .map(({ facing }) => facing), ['north', 'south', 'west', 'east']);
+    assert.throws(() => deriveBottomPerimeterStairMap({ cells: [...bounds, stair(10, -2)] }),
+        (error) => error.code === 'LIVE_SANDBOX_AMBIGUOUS_STAIR_OUTWARD' && /10,156,-2/.test(error.message));
+});
+
+test('fresh stair observation requires all expected coordinates and correct top-half outward state', async () => {
+    const expected = [{ position: { x: -14, y: 156, z: 40 }, name: 'minecraft:oak_stairs', half: 'top', facing: 'east' }];
+    const observed = await observeExpectedStairs({ expected, timeoutMs: 100, pollMs: 1,
+        readBlock: () => Promise.resolve({ name: 'oak_stairs', getProperties: () => ({ half: 'top', facing: 'east' }) }) });
+    assert.equal(observed[0].facing, 'east');
+    await assert.rejects(observeExpectedStairs({ expected, timeoutMs: 5, pollMs: 1,
+        readBlock: () => Promise.resolve({ name: 'oak_stairs', properties: { half: 'bottom', facing: 'west' } }) }),
+    (error) => error.code === 'LIVE_SANDBOX_STAIR_STATE_MISMATCH' && error.observed[0].half === 'bottom');
 });
 
 test('cleanup boxes stay above y=155 and under the server fill-volume limit', () => {
@@ -157,6 +275,12 @@ test('air cleanup attempts every validated fill and reports all failures', async
         assert.ok(error instanceof AggregateError);
         assert.equal(error.errors.length, 1);
         assert.match(error.errors[0].message, /first fill unavailable/);
+        assert.deepEqual(error.outcomes.map(({ command, status, error: outcomeError }) => ({
+            command, status, error: outcomeError?.message,
+        })), [
+            { command: attempted[0], status: 'failed', error: 'first fill unavailable' },
+            { command: attempted[1], status: 'completed', error: undefined },
+        ]);
         return true;
     });
     assert.deepEqual(attempted, [
@@ -194,9 +318,9 @@ test('finally cleanup never clears while a build has not reached quiescence', as
         cleanupBoxes: [],
         run: () => 'built',
         stopBuild: () => { events.push('stop'); },
-        waitForIdle: async () => { events.push('idle'); throw new Error('build is still active'); },
-        cleanup: async () => { events.push('cleanup'); },
-        disconnect: async () => { events.push('disconnect'); },
+        waitForIdle: () => { events.push('idle'); throw new Error('build is still active'); },
+        cleanup: () => { events.push('cleanup'); },
+        disconnect: () => { events.push('disconnect'); },
     }), (error) => error instanceof AggregateError && /cleanup failed/.test(error.message));
     assert.deepEqual(events, ['stop', 'idle', 'disconnect']);
 });
