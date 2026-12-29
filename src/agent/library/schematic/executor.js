@@ -591,12 +591,23 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     let candidate = continuationCandidate;
     let temporaryBlocks = [];
     const invalidatedTemporaryOwnership = new Set();
+    const confirmedTemporaryStates = new Map();
     const onTemporaryBlockUpdate = (oldBlock, newBlock) => {
         const position = newBlock?.position ?? oldBlock?.position;
         if (!position || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) return;
         const key = positionKey(position);
-        if (temporaryBlocks.some((entry) => positionKey(entry.position) === key &&
-            ['confirmed_placed', 'removal_pending'].includes(entry.status))) {
+        const entry = temporaryBlocks.find((candidateEntry) => positionKey(candidateEntry.position) === key &&
+            ['confirmed_placed', 'removal_pending'].includes(candidateEntry.status));
+        const updatedName = typeof newBlock?.name === 'string' ? newBlock.name.replace(/^minecraft:/, '') : '';
+        if (!entry || !updatedName || updatedName === 'unknown') return;
+        const confirmed = confirmedTemporaryStates.get(key);
+        let properties;
+        try { properties = typeof newBlock.getProperties === 'function' ? newBlock.getProperties() :
+            (newBlock._properties ?? newBlock.properties); } catch { properties = null; }
+        if (updatedName !== entry.expectedState.replace(/^minecraft:/, '') ||
+            (confirmed && Number.isSafeInteger(newBlock.stateId) && newBlock.stateId !== confirmed.stateId) ||
+            (confirmed && properties && typeof properties === 'object' && !Array.isArray(properties) &&
+                !sameProperties(properties, confirmed.properties))) {
             invalidatedTemporaryOwnership.add(key);
         }
     };
@@ -922,9 +933,11 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         check();
         await settle({ bot, cell, position: entry.position, temporary: true, access: true, phase: 'place' });
         check();
-        if (!temporaryStateMatches(readExact(bot, Vec3Class, entry.position), entry.expectedState)) {
+        const confirmedState = readExact(bot, Vec3Class, entry.position);
+        if (!temporaryStateMatches(confirmedState, entry.expectedState)) {
             throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Access scaffolding placement was not confirmed at ${key}`);
         }
+        confirmedTemporaryStates.set(key, confirmedState);
         entry.status = 'confirmed_placed';
         await persistTemporaryState();
         return Object.freeze({ position: Object.freeze({ ...entry.position }), expectedState: entry.expectedState });
@@ -1084,9 +1097,11 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 check();
                 await settle({ bot, cell, position: entry.position, temporary: true, phase: 'place' });
                 check();
-                if (!temporaryStateMatches(readExact(bot, Vec3Class, entry.position), entry.expectedState)) {
+                const confirmedState = readExact(bot, Vec3Class, entry.position);
+                if (!temporaryStateMatches(confirmedState, entry.expectedState)) {
                     throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Pillar placement was not confirmed at ${positionKey(entry.position)}`);
                 }
+                confirmedTemporaryStates.set(positionKey(entry.position), confirmedState);
                 entry.status = 'confirmed_placed';
                 temporaryRecord = operationRecordWithTemporaryBlocks(temporaryRecord, candidate, mode,
                     memoryIdentity, temporaryBlocks);

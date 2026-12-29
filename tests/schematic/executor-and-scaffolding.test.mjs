@@ -1842,7 +1842,8 @@ test('creative elevated builds anchor from the ground and clean the temporary sh
 });
 
 test('buildChain scaffold confirmations preserve ownership while the expected temporary material remains', async (t) => {
-    for (const [label, replacement, preserved, confirmBeforeResolve = false, incompletePackets = false] of [
+    for (const [label, replacement, preserved, confirmBeforeResolve = false, incompletePackets = false,
+        subsequentConfirmedEcho = false] of [
         ['redundant dirt echo', (block) => ({ ...block }), true],
         ['same-name changed stateId', (block) => ({ ...block, stateId: block.stateId + 1 }), true],
         ['same-name changed properties', (block) => ({ ...block, properties: { snowy: true },
@@ -1851,6 +1852,7 @@ test('buildChain scaffold confirmations preserve ownership while the expected te
         ['different material', (block) => ({ ...block, name: 'stone' }), false],
         ['early dirt confirmation and echo before placement resolves', (block) => ({ ...block, stateId: undefined }), true, true],
         ['missing and unknown packets preserve repeated dirt ownership', (block) => ({ ...block }), true, true, true],
+        ['confirmed dirt echo during build execution', (block) => ({ ...block }), true, false, false, true],
     ]) await t.test(label, async (t) => {
         const ground = new Map(Array.from({ length: 15 }, (_, index) => [`${index - 2},63,0`, 'stone']));
         const f = await productionBuildFixture(t, ground, {
@@ -1882,6 +1884,7 @@ test('buildChain scaffold confirmations preserve ownership while the expected te
             name === 'jungle_stairs' ? { name: 'jungle_stairs' } : null;
         let scaffoldPlacements = 0;
         let dirtConfirmations = 0;
+        let subsequentEchoEmitted = false;
         const placeBlock = f.bot.placeBlock.bind(f.bot);
         f.bot.placeBlock = async (support, face) => {
             const position = { x: support.position.x + face.x, y: support.position.y + face.y,
@@ -1924,13 +1927,21 @@ test('buildChain scaffold confirmations preserve ownership while the expected te
         };
         f.bot.pathfinder = {
             setMovements() {}, setGoal() {},
-            goto(goal) {
+            async goto(goal) {
                 if (scaffoldPlacements === 0) return Promise.reject(new Error('direct path is unavailable'));
+                if (subsequentConfirmedEcho && !subsequentEchoEmitted) {
+                    const record = (await f.memory.read()).record;
+                    const confirmed = record.temporaryBlocks.find(({ status }) => status === 'confirmed_placed');
+                    assert.ok(confirmed, 'the dirt echo follows a persisted temporary placement confirmation');
+                    const block = f.bot.blockAt(confirmed.position);
+                    assert.equal(block.name, 'dirt');
+                    f.bot.emit('blockUpdate', block, { ...block });
+                    subsequentEchoEmitted = true;
+                }
                 const goalBlock = f.bot.blockAt({ x: goal.x, y: goal.y, z: goal.z });
                 const x = goalBlock.name === 'air' ? goal.x : goal.x - 1;
                 assert.ok((x - goal.x) ** 2 <= goal.rangeSq, 'mock pathfinder must arrive within the requested goal radius');
                 f.bot.entity.position = { x: x + 0.5, y: goal.y, z: goal.z + 0.5 };
-                return Promise.resolve();
             },
         };
 
@@ -1943,6 +1954,9 @@ test('buildChain scaffold confirmations preserve ownership while the expected te
         assert.equal(scaffoldPlacements, record.temporaryBlocks.length);
         assert.equal(dirtConfirmations, record.temporaryBlocks.length,
             'each server air-to-dirt confirmation is consumed as its own pending placement');
+        if (subsequentConfirmedEcho) {
+            assert.equal(subsequentEchoEmitted, true, 'a same-material update arrives after confirmed_placed during build execution');
+        }
         if (preserved) {
             assert.match(result, /completed/);
             assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'),

@@ -1059,6 +1059,8 @@ test('eligible continuation journals newly placed access under its live operatio
                 const position = { x: 9, y: 63, z: 20 };
                 await placeTemporaryBlock({ position, expectedState: 'minecraft:cobblestone' });
                 accessPlaced = true;
+                const placed = { ...fixture.block('cobblestone'), position };
+                fixture.bot.emit('blockUpdate', placed, { ...placed, name: 'minecraft:cobblestone' });
             }
             return true;
         },
@@ -1082,47 +1084,66 @@ test('eligible continuation journals newly placed access under its live operatio
 });
 
 test('continuation preserves a same-material temporary-block replacement after a tracked update', async (t) => {
-    const fixture = continuationFixture();
-    equipContinuationAccessMaterial(fixture);
-    fixture.world.set('10,63,20', fixture.block('stone'));
-    const root = await temporaryRoot(t);
-    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
-    await seedOperationMemory(memory, continuationIdentityRecord(fixture));
-    const newlyOwned = new Set();
-    let accessPlaced = false;
-    let removals = 0;
+    for (const [label, changedId, changedProperties] of [
+        ['changed state ID and properties', true, true],
+        ['changed state ID', true, false],
+        ['changed properties', false, true],
+    ]) await t.test(label, async (t) => {
+        const fixture = continuationFixture();
+        equipContinuationAccessMaterial(fixture);
+        const log = { name: 'oak_log', stateId: 21, defaultState: 21, boundingBox: 'block', diggable: true };
+        fixture.bot.registry.blocksByName.oak_log = log;
+        fixture.bot.registry.blocksByStateId[21] = log;
+        fixture.bot.registry.blocksByStateId[22] = log;
+        fixture.bot.registry.items[41] = { id: 41, name: 'oak_log' };
+        fixture.bot.registry.itemsByName.oak_log = fixture.bot.registry.items[41];
+        fixture.bot.inventory.items = () => [{ type: 41, count: 8 }];
+        const block = fixture.block;
+        fixture.block = (name) => name === 'oak_log' ? { ...log, getProperties: () => ({ axis: 'y' }),
+            entity: null, blockEntity: null, nbt: null } : block(name);
+        fixture.world.set('10,63,20', fixture.block('stone'));
+        const root = await temporaryRoot(t);
+        const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+        await seedOperationMemory(memory, continuationIdentityRecord(fixture));
+        const newlyOwned = new Set();
+        let accessPlaced = false;
+        let removals = 0;
 
-    await assert.rejects(continueRememberedSchematic({ bot: fixture.bot, memory, explicitRequest: true,
-        explicitPolicy: 'allow', loadSchematic: () => fixture.loaded, Vec3Class: Vec3,
-        validateContinuationSupport: () => true,
-        ensureAccess: async ({ placeTemporaryBlock }) => {
-            if (accessPlaced) return true;
-            const position = { x: 9, y: 63, z: 20 };
-            await placeTemporaryBlock({ position, expectedState: 'minecraft:cobblestone' });
-            accessPlaced = true;
-            const oldBlock = { ...fixture.block('cobblestone'), position };
-            const replacement = { ...fixture.block('cobblestone'), position: { ...position } };
-            fixture.world.set(pointKey(position), replacement);
-            fixture.bot.emit('blockUpdate', oldBlock, replacement);
-            return true;
-        },
-        placeCell: ({ bot, cell, position, temporary }) => {
-            fixture.world.set(pointKey(position), fixture.block(cell.name));
-            if (temporary) newlyOwned.add(pointKey(position));
-        },
-        removeTemporaryBlock: ({ position }) => {
-            removals++;
-            fixture.world.set(pointKey(position), fixture.block('air'));
-        },
-        verifyTemporaryOwnership: ({ entry, recovery }) => recovery !== true && newlyOwned.has(pointKey(entry.position)),
-        settle: async () => {}, cleanup: async () => {}, now: () => 0, yieldControl: async () => {} }),
-    (error) => error.code === 'SCHEMATIC_CLEANUP_UNRESOLVED' && /ownership is unverified/.test(error.message));
+        await assert.rejects(continueRememberedSchematic({ bot: fixture.bot, memory, explicitRequest: true,
+            explicitPolicy: 'allow', loadSchematic: () => fixture.loaded, Vec3Class: Vec3,
+            validateContinuationSupport: () => true,
+            ensureAccess: async ({ placeTemporaryBlock }) => {
+                if (accessPlaced) return true;
+                const position = { x: 9, y: 63, z: 20 };
+                await placeTemporaryBlock({ position, expectedState: 'minecraft:oak_log' });
+                accessPlaced = true;
+                const oldBlock = { ...fixture.block('oak_log'), position };
+                const replacement = { ...fixture.block('oak_log'), stateId: changedId ? 22 : 21,
+                    getProperties: () => ({ axis: changedProperties ? 'x' : 'y' }), position: { ...position } };
+                fixture.world.set(pointKey(position), replacement);
+                fixture.bot.emit('blockUpdate', oldBlock, replacement);
+                fixture.world.set(pointKey(position), oldBlock);
+                fixture.bot.emit('blockUpdate', replacement, oldBlock);
+                return true;
+            },
+            placeCell: ({ bot, cell, position, temporary }) => {
+                fixture.world.set(pointKey(position), fixture.block(cell.name));
+                if (temporary) newlyOwned.add(pointKey(position));
+            },
+            removeTemporaryBlock: ({ position }) => {
+                removals++;
+                fixture.world.set(pointKey(position), fixture.block('air'));
+            },
+            verifyTemporaryOwnership: ({ entry, recovery }) => recovery !== true && newlyOwned.has(pointKey(entry.position)),
+            settle: async () => {}, cleanup: async () => {}, now: () => 0, yieldControl: async () => {} }),
+        (error) => error.code === 'SCHEMATIC_CLEANUP_UNRESOLVED' && /ownership is unverified/.test(error.message));
 
-    const saved = await memory.read();
-    assert.equal(removals, 0, 'same-material replacement is never sent to temporary cleanup');
-    assert.equal(fixture.world.get('9,63,20').name, 'cobblestone', 'replacement remains untouched');
-    assert.equal(saved.record.phase, 'cleanup');
-    assert.equal(saved.record.temporaryBlocks[0].status, 'confirmed_placed', 'unresolved journal entry remains available');
+        const saved = await memory.read();
+        assert.equal(removals, 0, 'same-material replacement is never sent to temporary cleanup');
+        assert.equal(fixture.world.get('9,63,20').name, 'oak_log', 'replacement remains untouched');
+        assert.equal(saved.record.phase, 'cleanup');
+        assert.equal(saved.record.temporaryBlocks[0].status, 'confirmed_placed', 'unresolved journal entry remains available');
+    });
 });
 
 test('restored continuation access with no process-local ownership proof is preserved and refused', async (t) => {
