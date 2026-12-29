@@ -2003,11 +2003,11 @@ function fixture({ mode = 'delicate', world = new Map(), cells = ['stone'] } = {
         now: () => 0, yieldControl: async () => {} } };
 }
 
-test('the evaluator boundary exposes only the three core policies', async () => {
+test('the evaluator boundary exposes all executable policies and rejects unknown policies', async () => {
     const f = fixture();
-    assert.deepEqual(schematicSiteEvaluatorPolicies, ['delicate', 'clearing', 'raise']);
+    assert.deepEqual(schematicSiteEvaluatorPolicies, ['delicate', 'clearing', 'raise', 'grading', 'destructive']);
     await assert.rejects(evaluateSchematicSite(f.bot, f.schematic,
-        { ...f.options, policy: 'destructive' }), /unsupported schematic evaluation policy/);
+        { ...f.options, policy: 'unsupported' }), /unsupported schematic evaluation policy/);
     assert.deepEqual(f.reads, []);
 });
 

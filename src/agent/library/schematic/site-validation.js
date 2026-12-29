@@ -656,6 +656,7 @@ export async function planDelicateSchematicSite(bot, schematic, {
 export async function revalidateDelicateSchematicSite(bot, candidate, {
     Vec3Class, isInterrupted = () => Boolean(bot?.interrupt_code), now = () => performance.now(),
     yieldControl = yieldToEvents, maxWorldReads = MAX_READS, maxDurationMs = MAX_DURATION_MS, scanContext = null,
+    ignorePositions = [],
 } = {}) {
     if (typeof Vec3Class !== 'function') throw new TypeError('vector implementation required for site validation');
     if (!Number.isSafeInteger(maxWorldReads) || maxWorldReads < 1 || maxWorldReads > MAX_READS ||
@@ -663,6 +664,11 @@ export async function revalidateDelicateSchematicSite(bot, candidate, {
         throw new RangeError('site validation budgets may only be reduced from the runtime maximums');
     }
     if (typeof now !== 'function' || typeof yieldControl !== 'function') throw new TypeError('clock and yield functions required');
+    if (!Array.isArray(ignorePositions) || ignorePositions.some((position) => !position ||
+        !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis])))) {
+        throw new TypeError('ignored site positions must be exact integer coordinates');
+    }
+    const ignoredPositionKeys = new Set(ignorePositions.map(({ x, y, z }) => `${x},${y},${z}`));
     const site = candidate?.site;
     if (!site?.plan || !site?.attemptIdentity || candidate.dx !== 0 || candidate.dz !== 0 ||
         !Array.isArray(site.snapshots) || site.snapshots.length !== site.plan.cells.length) {
@@ -682,12 +688,14 @@ export async function revalidateDelicateSchematicSite(bot, candidate, {
         const observed = await readSchematicBlockSnapshot(bot, Vec3Class, cell.position, scanContext);
         reads++;
         check();
-        if (!sameBlockState(observed, site.snapshots[index])) {
+        const ignored = schematicAirNames.has(cell.name) &&
+            ignoredPositionKeys.has(`${cell.position.x},${cell.position.y},${cell.position.z}`);
+        if (!ignored && !sameBlockState(observed, site.snapshots[index])) {
             const describeState = (state) => `${state.name}[stateId=${state.stateId},properties=${JSON.stringify(state.properties)}]`;
             throw siteError('SCHEMATIC_SITE_CHANGED',
                 `Delicate fixed site changed at ${cell.position.x},${cell.position.y},${cell.position.z}: expected=${describeState(site.snapshots[index])}, observed=${describeState(observed)}`);
         }
-        if (!schematicCellSatisfied(observed, cell) &&
+        if (!ignored && !schematicCellSatisfied(observed, cell) &&
             (schematicAirNames.has(cell.name) || !schematicAirNames.has(observed.name))) {
             throw siteError('SCHEMATIC_SITE_UNSAFE',
                 `Delicate placement requires air or the exact target state at ${cell.position.x},${cell.position.y},${cell.position.z}`);

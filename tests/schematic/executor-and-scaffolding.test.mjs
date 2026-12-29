@@ -615,11 +615,12 @@ test('axis=y mid-air placement journals a temporary bottom support, attaches upw
 
     assert.match(result, /completed/);
     assert.deepEqual(references.map(({ name, position, face }) => ({ name, position, face })), [
-        { name: 'stone', position: { x: 0, y: 63, z: 0 }, face: { x: 0, y: 1, z: 0 } },
         { name: 'stone', position: { x: 0, y: 63, z: 0 }, face: { x: 1, y: 0, z: 0 } },
         { name: 'stone', position: { x: 1, y: 63, z: 0 }, face: { x: 0, y: 1, z: 0 } },
+        { name: 'stone', position: { x: 0, y: 63, z: 0 }, face: { x: 0, y: 1, z: 0 } },
     ]);
-    assert.deepEqual(f.events.slice(-3), ['place', 'place', 'dig'], 'the temporary block is removed immediately after attachment');
+    assert.deepEqual(f.events, ['place', 'place', 'dig', 'place'], 'the temporary block is removed immediately after attachment');
+    assert.equal(f.world.get('0,64,0'), 'oak_log');
     assert.equal(f.world.get('1,64,0'), 'oak_log');
     assert.equal(f.world.get('1,63,0'), 'air');
     assert.deepEqual((await f.memory.read()).record.temporaryBlocks.map(({ position, status }) => ({ position, status })), [

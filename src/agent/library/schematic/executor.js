@@ -800,6 +800,10 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     };
     const hasTemporaryOwnership = async (context) => !invalidatedTemporaryOwnership.has(positionKey(context.entry.position)) &&
         await verifyTemporaryOwnership(context);
+    const activeTemporaryPositions = () => temporaryBlocks
+        .filter((entry) => ['confirmed_placed', 'removal_pending'].includes(entry.status) &&
+            !invalidatedTemporaryOwnership.has(positionKey(entry.position)))
+        .map((entry) => entry.position);
     const cleanupOnce = async () => {
         if (operation.cleaned) return;
         operation.cleaned = true;
@@ -2180,11 +2184,16 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         if (mode === 'grading') {
             for (const snapshot of gradingExpected.values()) readGradingExact(snapshot.position, 'completion validation');
         }
+        const authoredAirPositionKeys = new Set(finalPlan.cells.filter((cell) => schematicAirNames.has(cell.name))
+            .map((cell) => positionKey(cell.position)));
+        const ignoredTemporaryPositions = mode === 'delicate' ? activeTemporaryPositions()
+            .filter((position) => authoredAirPositionKeys.has(positionKey(position))) : [];
+        const ignoredTemporaryPositionKeys = new Set(ignoredTemporaryPositions.map(positionKey));
         const finalValidation = mode === 'raise' ? revalidateRaiseCompletedSite(bot, finalCandidate, lifecycleOptions) :
             await (mode === 'clearing' ? revalidateClearingSchematicSite : revalidateDelicateSchematicSite)(bot,
-                finalCandidate, lifecycleOptions);
+                finalCandidate, mode === 'delicate' ? { ...lifecycleOptions, ignorePositions: ignoredTemporaryPositions } : lifecycleOptions);
         check();
-        if (finalValidation.snapshots.some((snapshot, index) =>
+        if (finalValidation.snapshots.some((snapshot, index) => !ignoredTemporaryPositionKeys.has(positionKey(finalPlan.cells[index].position)) &&
             !schematicCellSatisfiedWithDefaults(snapshot, finalPlan.cells[index], serverDefaultedProperties))) {
             throw executionError('SCHEMATIC_SITE_CHANGED', 'Final build-volume validation found an unexpected state');
         }

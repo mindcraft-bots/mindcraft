@@ -3452,6 +3452,40 @@ test('owned execution stops before a later edit when its exact world state chang
     assert.deepEqual(writes, [0]);
 });
 
+test('delicate execution cleans a temporary scaffold placed in an authored cutout-air cell', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), {
+        inventoryItems: [{ type: 1, count: 2 }], allowTemporaryRemoval: true,
+    });
+    const schematic = { version: '1.21.6', origin: { x: 0, y: 64, z: 0 },
+        size: { x: 2, y: 1, z: 1 }, cells: [
+            { index: 0, position: { x: 0, y: 64, z: 0 }, name: 'stone', stateId: 1, properties: {} },
+            { index: 1, position: { x: 1, y: 64, z: 0 }, name: 'air', stateId: 0, properties: {} },
+        ] };
+    const operationRecord = { schemaVersion: 1, pack: 'pack', name: 'cutout', release: '1.21.6', format: 'sponge-v2',
+        origin: { x: 0, y: 64, z: 0 }, orientation: 'north', mode: 'delicate', owner: 'Builder',
+        worldIdentity: 'a'.repeat(64), dimension: 'overworld', contentFingerprint: 'b'.repeat(64) };
+    const result = await executeSchematic(f.bot, schematic, {
+        Vec3Class: Vec3, config: {}, now: () => 0, yieldControl: async () => {},
+        operationMemory: f.memory, operationRecord, placementOptions: { mode: 'delicate' },
+        ensureAccess: async ({ placeTemporaryBlock }) => {
+            await placeTemporaryBlock({ position: { x: 1, y: 64, z: 0 }, expectedState: 'stone' });
+            return true;
+        },
+        verifyTemporaryOwnership: ({ entry, observed }) => observed?.name === 'stone' &&
+            pointKey(entry.position) === '1,64,0',
+        placeCell: ({ cell, position, temporary }) => {
+            f.world.set(pointKey(position), temporary ? 'stone' : cell.name);
+            if (!temporary) assert.equal(f.world.get('1,64,0'), 'stone', 'the scaffold occupies authored cutout air through placement');
+        },
+        removeTemporaryBlock: ({ position }) => { f.world.set(pointKey(position), 'air'); },
+    });
+
+    assert.equal(result.status, 'completed');
+    assert.equal(f.world.get('0,64,0'), 'stone');
+    assert.equal(f.world.get('1,64,0'), 'air', 'cleanup removes the owned scaffold from authored cutout air');
+    assert.equal((await f.memory.read()).record.temporaryBlocks[0].status, 'removed');
+});
+
 test('owned execution stops on world identity change and never resumes automatically', async () => {
     const f = executionFixture({ names: ['stone', 'stone'] });
     const writes = [];
