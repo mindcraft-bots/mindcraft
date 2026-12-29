@@ -2135,6 +2135,9 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         return false;
     }
     let blocktypes = [blockType];
+    const isChanceDrop = blockType === 'flint';
+    if (blockType === 'flint')
+        blocktypes = ['gravel'];
     if (blockType === 'coal' || blockType === 'diamond' || blockType === 'emerald' || blockType === 'iron' || blockType === 'gold' || blockType === 'lapis_lazuli' || blockType === 'redstone')
         blocktypes.push(blockType+'_ore');
     if (blockType.endsWith('ore'))
@@ -2152,7 +2155,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
     const crop = CROPS[blockType];
     let unripe = 0; // (y1b) young plants of the crop that were seen and left to grow
     const drop_names = new Set([crop ? crop[1] : blockType]);
-    for (const name of crop ? [] : blocktypes) {
+    for (const name of (crop || isChanceDrop) ? [] : blocktypes) {
         for (const drop of bot.registry.blocksByName[name]?.drops ?? []) {
             const id = typeof drop === 'number' ? drop : (drop.drop?.id ?? drop.drop);
             if (bot.registry.items[id]) drop_names.add(bot.registry.items[id].name);
@@ -2161,6 +2164,11 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
     const have = () => {
         const counts = world.getInventoryCounts(bot);
         return [...drop_names].reduce((sum, name) => sum + (counts[name] || 0), 0);
+    };
+    const settle_names = isChanceDrop ? new Set([...drop_names, ...blocktypes]) : drop_names;
+    const haveSettled = () => {
+        const counts = world.getInventoryCounts(bot);
+        return [...settle_names].reduce((sum, name) => sum + (counts[name] || 0), 0);
     };
     const have_before = have();
     // the pathfinder is not to build with what is being collected (see reservedItem in its movements)
@@ -2269,7 +2277,14 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
     // (16 logs: 8 s of 30; 16 sand: 7 s of 12.5). A drop that will lie on dry ground is left lying and
     // fetched with the others: when six lie, when the next block is somewhere else, and at the end
     let pending = [];
-    const lying = () => (pending = pending.filter(entity => entity.isValid)).length;
+    const lying = () => {
+        pending = pending.filter(entity => entity.isValid);
+        if (!isChanceDrop) return pending.length;
+        return pending.filter(entity => {
+            const name = entity.getDroppedItem?.()?.name;
+            return !name || drop_names.has(name);
+        }).length;
+    };
     const liesSafe = (block) => {
         const p = block.position;
         let floor = 0;
@@ -2403,11 +2418,12 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         headFor(bot, block.position);
         const must_plug = !isLiquid && danger(block) > 0;
         const had = have();
+        const had_settled = haveSettled();
         // counts a block that is gone as mined, and as lost if nothing came of it
         const lay = pending.length;
         const settle = () => {
             if (bot.blockAt(block.position)?.name === block.name) return false; // still there: it was never mined
-            if (have() > had || pending.length > lay) return true;
+            if (haveSettled() > had_settled || pending.length > lay) return true;
             lost++;
             log(bot, `Mined ${block.name} at ${block.position} but lost what it dropped.`);
             return false;
@@ -2472,7 +2488,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             }
             if (bot.targetDigBlock?.position.toString() === block.position.toString() ||
                 bot.blockAt(block.position)?.name !== block.name ||
-                toBlock() < nearest - 0.75 || have() !== had) {
+                toBlock() < nearest - 0.75 || haveSettled() !== had_settled) {
                 nearest = Math.min(nearest, toBlock());
                 nearer_since = Date.now();
             }
