@@ -337,6 +337,22 @@ function samePlacementState(left, right) {
         JSON.stringify(Object.entries(properties(left)).sort()) === JSON.stringify(Object.entries(properties(right)).sort()));
 }
 
+function unqualifiedTemporaryState(state) {
+    if (typeof state !== 'string') return null;
+    const unqualified = state.replace(/^minecraft:/, '');
+    return /^[a-z0-9_]+$/.test(unqualified) ? unqualified : null;
+}
+
+export function verifyTemporaryOwnership(temporaryOwnership, { entry, recovery = false } = {}) {
+    const position = entry?.position;
+    if (recovery === true || !(temporaryOwnership instanceof Map) || !position ||
+        !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) return false;
+    const key = `${position.x},${position.y},${position.z}`;
+    const ownedState = unqualifiedTemporaryState(temporaryOwnership.get(key));
+    const expectedState = unqualifiedTemporaryState(entry.expectedState);
+    return ownedState !== null && expectedState !== null && ownedState === expectedState;
+}
+
 function schematicEyePosition(bot) {
     const feet = bot?.entity?.position;
     const eyeHeight = Number.isFinite(bot?.entity?.eyeHeight) && bot.entity.eyeHeight > 0
@@ -1824,8 +1840,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
             settle: settleSchematicCell,
             removeTemporaryBlock: (options) => removeTemporarySchematicBlock({ ...options, ensureAccess }),
             ensureAccess,
-            verifyTemporaryOwnership: ({ entry, recovery = false }) => recovery !== true &&
-                temporaryOwnership.get(`${entry.position.x},${entry.position.y},${entry.position.z}`) === entry.expectedState,
+            verifyTemporaryOwnership: (context) => verifyTemporaryOwnership(temporaryOwnership, context),
             requestClearConsent: ({ identity }) => agent.requestSchematicClearConsent?.({
                 source: build.requestSource,
                 isCurrent: () => schematicBuilds.get(agent) === build && agent.bot?.interrupt_code !== true &&

@@ -1134,24 +1134,68 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const completed = new Set();
         const serverDefaultedCells = new Set();
         const serverDefaultedProperties = new Map();
+        const neighborUpdatedGates = new Set();
         const placementCells = placementOrder
             ? placementOrder.map((index) => plan.cells[index])
             : plan.cells;
         const orderedLayers = groupCellsWithinLayers(placementCells);
         const placementRankByIndex = new Map(placementCells.map((cell, index) => [cell.index, index]));
-        const placementPositionByIndex = new Map(placementCells.map((cell) => [cell.index, cell.position]));
+        const placementPositionByIndex = new Map(placementCells.map((cell) => [cell.index, {
+            x: cell.position.x + candidate.dx, y: cell.position.y, z: cell.position.z + candidate.dz }]));
         const refreshServerDefaultedSnapshots = () => {
             for (const index of serverDefaultedCells) {
                 if (!completed.has(index)) continue;
                 check();
                 const position = placementPositionByIndex.get(index) ?? plan.cells[index].position;
                 const live = readExact(bot, Vec3Class, position);
-                if (!sameServerDefaultedSnapshot(snapshots[index], live, plan.cells[index])) {
+                if (neighborUpdatedGates.has(index) ? !sameSnapshot(snapshots[index], live) :
+                    !sameServerDefaultedSnapshot(snapshots[index], live, plan.cells[index])) {
                     throw executionError('SCHEMATIC_SITE_CHANGED',
                         `A server-defaulted cell changed an unrelated state at ${position.x},${position.y},${position.z}`);
                 }
                 snapshots[index] = live;
                 executionSnapshots[index] = live;
+            }
+        };
+        const indexByPosition = new Map([...placementPositionByIndex].map(([index, position]) =>
+            [positionKey(position), index]));
+        const adjacentGatesBeforeWallPlacement = (cell) => {
+            if (!cell.name.endsWith('_wall')) return [];
+            const gates = [];
+            for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                const position = { x: cell.position.x + dx, y: cell.position.y, z: cell.position.z + dz };
+                const index = indexByPosition.get(positionKey(position));
+                if (!completed.has(index)) continue;
+                const previous = snapshots[index];
+                const facing = previous.properties?.facing;
+                if (!previous.name.endsWith('_fence_gate') || previous.properties?.in_wall !== 'false' ||
+                    !(dx !== 0 ? ['north', 'south'] : ['east', 'west']).includes(facing)) continue;
+                check();
+                if (!sameSnapshot(previous, readExact(bot, Vec3Class, position))) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED',
+                        `Completed gate changed before adjacent wall placement at ${positionKey(position)}`);
+                }
+                gates.push({ index, position, previous });
+            }
+            return gates;
+        };
+        const refreshGatesAfterWallPlacement = (gates) => {
+            for (const { index, position, previous } of gates) {
+                check();
+                const live = readExact(bot, Vec3Class, position);
+                if (sameSnapshot(previous, live)) continue;
+                if (live.properties?.in_wall !== 'true' || !sameSnapshot(previous, { ...live,
+                    stateId: previous.stateId, properties: { ...live.properties, in_wall: previous.properties.in_wall } })) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED',
+                        `Completed gate changed an unrelated state at ${positionKey(position)}`);
+                }
+                snapshots[index] = live;
+                executionSnapshots[index] = live;
+                serverDefaultedCells.add(index);
+                neighborUpdatedGates.add(index);
+                const knownProperties = serverDefaultedProperties.get(index) ?? new Set();
+                knownProperties.add('in_wall');
+                serverDefaultedProperties.set(index, knownProperties);
             }
         };
         let accessCalls = 0;
@@ -1306,6 +1350,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 if (mode === 'raise' ? !schematicAirNames.has(beforePlace.name) : !sameSnapshot(beforePlace, expected)) {
                     throw executionError('SCHEMATIC_SITE_CHANGED', `Schematic target changed immediately before placement at ${cell.position.x},${cell.position.y},${cell.position.z}`);
                 }
+                const adjacentGates = adjacentGatesBeforeWallPlacement(cell);
                 const placementResult = await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class, sourceIdentity,
                     validateLifecycle: check,
                     ...(typeof ensureAccess === 'function' ? { placeTemporaryBlock: placeAccessTemporaryBlock,
@@ -1336,6 +1381,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 snapshots[cell.index] = placed;
                 executionSnapshots[cell.index] = placed;
                 completed.add(cell.index);
+                refreshGatesAfterWallPlacement(adjacentGates);
                 currentMaterial = cell.name;
                 }
         }

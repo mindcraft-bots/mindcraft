@@ -9,7 +9,7 @@ import process from 'node:process';
 import minecraftData from 'minecraft-data';
 import pathfinderPlugin from 'mineflayer-pathfinder';
 import { buildCommand, executeCommand } from '../../src/agent/commands/index.js';
-import { createSchematicReachAccessAdapter } from '../../src/agent/commands/actions.js';
+import { createSchematicReachAccessAdapter, verifyTemporaryOwnership } from '../../src/agent/commands/actions.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 import { resolveSchematicPlacementItemName } from '../../src/agent/library/schematic/placement-item.js';
 import { cancelSchematicExecution, executeSchematic } from '../../src/agent/library/schematic/executor.js';
@@ -37,6 +37,17 @@ test('schematic block placement items resolve through active registry-backed map
     assert.equal(resolveSchematicPlacementItemName('oak_wall_sign', { itemsByName: {
         oak_wall_sign: {}, oak_sign: {},
     } }), 'oak_wall_sign', 'a registered raw block item takes precedence over normalization');
+});
+
+test('temporary scaffold ownership accepts optional minecraft namespace without changing position or recovery checks', () => {
+    const ownership = new Map([['2,64,3', 'minecraft:dirt']]);
+    const entry = { position: { x: 2, y: 64, z: 3 }, expectedState: 'dirt' };
+
+    assert.equal(verifyTemporaryOwnership(ownership, { entry }), true);
+    assert.equal(verifyTemporaryOwnership(ownership, { entry: { ...entry,
+        position: { ...entry.position, x: 3 } } }), false, 'ownership remains bound to the exact position');
+    assert.equal(verifyTemporaryOwnership(ownership, { entry, recovery: true }), false,
+        'process-local ownership does not authorize recovery');
 });
 
 
@@ -136,6 +147,78 @@ test('adjacent server-defaulted stairs retain shape recomputed by the neighbor p
     assert.equal(result.status, 'completed');
     assert.equal(f.world.get('0,64,0').properties.shape, 'inner_right',
         'a same-name neighbor update may recompute a recorded server-defaulted stair shape');
+});
+
+test('a completed jungle fence gate accepts its server-updated in_wall after the adjacent wall is placed', async () => {
+    const f = executionFixture({ names: ['jungle_fence_gate', 'cobblestone_wall'] });
+    const gateDefinition = f.bot.registry.blocksByName.jungle_fence_gate;
+    const gateStates = { facing: 'north', in_wall: 'false', open: 'false', powered: 'false' };
+    const gateStateId = gateDefinition.stateId + 100;
+    f.bot.registry.blocksByStateId[gateStateId] = gateDefinition;
+    f.schematic.cells[0].properties = { ...gateStates };
+    f.schematic.cells[1].position = { x: 1, y: 64, z: 0 };
+    const ordinaryBlockAt = f.bot.blockAt.bind(f.bot);
+    f.bot.blockAt = (position) => {
+        const block = ordinaryBlockAt(position);
+        if (block.name !== 'jungle_fence_gate') return block;
+        const connectedToWall = f.world.get('1,64,0')?.name === 'cobblestone_wall';
+        const properties = { ...gateStates, in_wall: String(connectedToWall) };
+        return { ...block, stateId: connectedToWall ? gateStateId : gateDefinition.stateId,
+            properties, getProperties: () => properties };
+    };
+
+    const result = await executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, cleanup: () => {}, placementOptions: { mode: 'delicate' },
+        placeCell: ({ cell, position }) => { f.world.set(pointKey(position), f.block(cell.name)); } });
+
+    assert.equal(result.status, 'completed');
+    assert.equal(f.bot.blockAt(new f.Vec3Class(0, 64, 0)).getProperties().in_wall, 'true',
+        'placing the adjacent wall updates the completed gate state');
+});
+
+test('neighbor gate reconciliation rejects unrelated or mistimed changes', async (t) => {
+    for (const change of ['attached', 'facing', 'later', 'before-wall', 'wrong-side']) {
+        await t.test(change, async () => {
+            const f = executionFixture({ names: ['jungle_fence_gate', 'cobblestone_wall', 'torch'] });
+            const definition = f.bot.registry.blocksByName.jungle_fence_gate;
+            const gateStateId = definition.stateId + 100;
+            f.bot.registry.blocksByStateId[gateStateId] = definition;
+            const initial = { facing: change === 'wrong-side' ? 'east' : 'north',
+                in_wall: 'false', open: 'false', powered: 'false' };
+            f.schematic.cells[0].properties = { ...initial };
+            f.world.set('2,63,0', f.block('stone'));
+            let properties = { ...initial };
+            let entity = null;
+            const ordinaryBlockAt = f.bot.blockAt.bind(f.bot);
+            f.bot.blockAt = (position) => {
+                const block = ordinaryBlockAt(position);
+                if (block.name !== 'jungle_fence_gate') return block;
+                return { ...block, stateId: properties.in_wall === 'true' ? gateStateId : definition.stateId,
+                    properties, entity, getProperties: () => properties };
+            };
+            const placements = [];
+            await assert.rejects(executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class,
+                config: {}, now: () => 0, yieldControl: async () => {}, cleanup: () => {},
+                ensureAccess: ({ cell }) => {
+                    if (cell.name === 'cobblestone_wall' && change === 'before-wall') {
+                        properties = { ...initial, in_wall: 'true' };
+                    }
+                    return true;
+                },
+                placementOptions: { mode: 'delicate' }, placeCell: ({ cell, position }) => {
+                    placements.push(cell.name);
+                    f.world.set(pointKey(position), f.block(cell.name));
+                    if (cell.name === 'cobblestone_wall') {
+                        properties = { ...initial, in_wall: 'true', facing: change === 'facing' ? 'east' : initial.facing };
+                        if (change === 'attached') entity = { data: 1 };
+                    }
+                    if (cell.name === 'torch' && change === 'later') properties = { ...properties, open: 'true' };
+                } }), { code: 'SCHEMATIC_SITE_CHANGED' });
+            assert.deepEqual(placements, change === 'before-wall' ? ['jungle_fence_gate'] : change === 'later'
+                ? ['jungle_fence_gate', 'cobblestone_wall', 'torch'] : change === 'wrong-side'
+                    ? ['jungle_fence_gate', 'cobblestone_wall', 'torch'] : ['jungle_fence_gate', 'cobblestone_wall']);
+        });
+    }
 });
 
 test('cocoa age advances after placement without relaxing unrelated schematic properties', async () => {
