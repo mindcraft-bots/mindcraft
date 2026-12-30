@@ -1,8 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldToEvents } from 'node:timers/promises';
 import { assertRaiseEntitiesClear, assertSchematicAttemptCurrent, captureSchematicBlockState,
-    createSchematicRejectionEvidence, isClearableSiteObstruction, isStableRaiseGround,
-    sameSchematicBlockState, schematicAirNames, schematicCellMatches,
+    createSchematicRejectionEvidence, isClearableSiteObstruction, isSchematicSupportSurface, isStableRaiseGround,
+    registeredBlockTags, sameSchematicBlockState, schematicAirNames, schematicCellMatches,
     schematicCellSatisfied, snapshotSchematicPlan, verifiedSchematicDimensionBounds } from './site-validation.js';
 
 const MAX_FOOTPRINT = 256;
@@ -131,7 +131,10 @@ function supportSnapshotFromCell(bot, cell) {
     }
     return Object.freeze({ position: cell.position, name: cell.name, stateId: cell.stateId,
         properties: cell.properties, attached: '[null,null,null,null]', diggable: definition.diggable,
-        boundingBox: definition.boundingBox });
+        boundingBox: definition.boundingBox, blockEntity: definition.blockEntity,
+        blockEntityType: definition.blockEntityType, interactive: definition.interactive,
+        gravity: definition.gravity, falling: definition.falling, replaceable: definition.replaceable,
+        tags: registeredBlockTags(bot, { name: cell.name, stateId: cell.stateId }) });
 }
 
 async function proveOrderedSupport(bot, plan, snapshots, foundation, dirt, inspection) {
@@ -152,7 +155,7 @@ async function proveOrderedSupport(bot, plan, snapshots, foundation, dirt, inspe
             const key = pointKey(neighbor);
             let snapshot = simulated.get(key);
             if (!snapshot) snapshot = await inspection.read(neighbor);
-            if (!schematicAirNames.has(snapshot.name) && snapshot.boundingBox === 'block') {
+            if (isSchematicSupportSurface(snapshot, snapshot, { requireStable: true })) {
                 support = snapshot;
                 break;
             }
@@ -435,7 +438,7 @@ export async function revalidateRaiseEdit(bot, candidate, edit, options = {}) {
         const position = { x: edit.position.x + direction.dx, y: edit.position.y + direction.dy,
             z: edit.position.z + direction.dz };
         const observed = await inspection.read(position, { fresh: true });
-        if (!schematicAirNames.has(observed.name) && observed.boundingBox === 'block') {
+        if (isSchematicSupportSurface(observed, observed, { requireStable: true })) {
             support = observed;
             break;
         }

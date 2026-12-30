@@ -21,7 +21,7 @@ import { transformSchematic } from '../library/schematic/transforms.js';
 import { cancelSchematicExecution, executeSchematic } from '../library/schematic/executor.js';
 import { resolveSchematicPlacementOptions } from '../library/schematic/placement-options.js';
 import { evaluateSchematicSite } from '../library/schematic/site-evaluators.js';
-import { isClearableSiteObstruction, resolveSchematicCapabilities } from '../library/schematic/site-validation.js';
+import { isClearableSiteObstruction, isRegisteredSchematicSupportSurface, resolveSchematicCapabilities } from '../library/schematic/site-validation.js';
 import { continueRememberedSchematic } from '../library/schematic/continuation.js';
 import { createSchematicOperationMemory, SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from '../library/schematic/operation-memory.js';
 import { Vec3 } from 'vec3';
@@ -62,7 +62,6 @@ async function forEachItem(agent, items, fn) {
 
 const schematicBuilds = new WeakMap();
 const schematicAir = new Set(['air', 'cave_air', 'void_air']);
-const NON_SOLID_ACCESS_SUPPORT_NAME = /^(?:torch|wall_torch|redstone_torch|redstone_wall_torch|soul_torch|soul_wall_torch|snow|snow_layer|(?:white|orange|magenta|light_blue|yellow|lime|pink|gray|light_gray|cyan|purple|blue|brown|green|red|black)_carpet)$/;
 const SCHEMATIC_EDIT_REACH = 4.5;
 const CREATIVE_FLIGHT_SEGMENT_WATCHDOG_MS = 2500;
 const defaultOperationMemory = createSchematicOperationMemory({ rootDir: process.cwd() });
@@ -668,9 +667,8 @@ function resolveTemporaryScaffoldItem(bot, preferredName = null) {
         .filter(Boolean));
     const creativeInventory = bot.game?.gameMode === 'creative' && typeof bot.creative?.setInventorySlot === 'function';
     const eligible = Object.values(bot.registry?.blocksByName ?? {}).filter((block) => block &&
-        block.boundingBox === 'block' && block.gravity !== true && block.falling !== true &&
-        block.blockEntity == null && block.blockEntityType == null && block.interactive !== true &&
-        !/(?:water|lava)/i.test(block.name) && (available.has(resolveSchematicPlacementItemName(block.name, bot.registry)) ||
+        isRegisteredSchematicSupportSurface(bot, block, { requireStable: true }) &&
+        (available.has(resolveSchematicPlacementItemName(block.name, bot.registry)) ||
             (creativeInventory && resolveSchematicPlacementItemName(block.name, bot.registry))));
     if (preferredName) return eligible.some((block) => block.name === preferredName) ? preferredName : null;
     if (creativeInventory) {
@@ -727,30 +725,23 @@ function safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy,
     return Boolean(block && schematicAir.has(block.name) && block.attached?.every?.((value) => value == null) !== false);
 }
 
-function solidAccessSupport(bot, position, Vec3Class) {
-    const block = bot.blockAt(new Vec3Class(position.x, position.y, position.z));
-    const definition = bot.registry?.blocksByName?.[block?.name];
-    const protectedName = /(?:chest|barrel|furnace|dispenser|dropper|hopper|shulker|spawner|command_block|beacon|lectern|brewing_stand|ender_chest)/i;
+function isSafeSupportReference(bot, block) {
     const properties = typeof block?.getProperties === 'function' ? block.getProperties() : block?.properties ?? {};
     const clearable = isClearableSiteObstruction({ name: block?.name, attached: '[null,null,null,null]',
         diggable: block?.diggable, boundingBox: block?.boundingBox, properties });
-    return block?.boundingBox === 'block' && !schematicAir.has(block.name) && !/(?:water|lava)/i.test(block.name) &&
-        block.entity == null && block.blockEntity == null && block.blockEntityType == null && block.nbt == null &&
-        definition && definition.gravity !== true && definition.falling !== true && definition.replaceable !== true &&
-        (definition.boundingBox === undefined || definition.boundingBox === 'block') && definition.interactive !== true &&
-        (definition.blockEntity === null || definition.blockEntity === undefined) &&
-        (definition.blockEntityType === null || definition.blockEntityType === undefined) && !protectedName.test(block.name) &&
-        !NON_SOLID_ACCESS_SUPPORT_NAME.test(block.name) && !clearable
-        ? block : null;
+    return isRegisteredSchematicSupportSurface(bot, block, { requireStable: true }) && !clearable;
+}
+
+function solidAccessSupport(bot, position, Vec3Class) {
+    const block = bot.blockAt(new Vec3Class(position.x, position.y, position.z));
+    return isSafeSupportReference(bot, block) ? block : null;
 }
 
 function accessPositionKey(position) { return `${position.x},${position.y},${position.z}`; }
 
 // Stable schematic, temporary, or natural terrain supports may seed bounded access.
-function isTerrainAccessMaterial(block) {
-    return Boolean(block?.boundingBox === 'block' && !schematicAir.has(block.name) &&
-        !/(?:water|lava)/i.test(block.name) && block.entity == null && block.blockEntity == null &&
-        block.blockEntityType == null && block.nbt == null && !NON_SOLID_ACCESS_SUPPORT_NAME.test(block.name) &&
+function isTerrainAccessMaterial(bot, block) {
+    return Boolean(isRegisteredSchematicSupportSurface(bot, block, { requireStable: true }) &&
         !isClearableSiteObstruction({ name: block.name, attached: '[null,null,null,null]', diggable: block.diggable,
             boundingBox: block.boundingBox, properties: typeof block.getProperties === 'function'
                 ? block.getProperties() : block.properties ?? {} }));
@@ -772,11 +763,11 @@ function hasGroundConnectedAccessSupport(bot, position, Vec3Class, reviewedSpati
     if (!dimension || dimension.name !== bot.game?.dimension || !Number.isSafeInteger(dimension.minY) ||
         !Number.isSafeInteger(dimension.height) || dimension.height <= 0 ||
         bot.game?.minY !== dimension.minY || bot.game?.height !== dimension.height) return false;
-    if (!isTerrainAccessMaterial(current)) return false;
+    if (!isTerrainAccessMaterial(bot, current)) return false;
     return [[0, -1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]]
         .some(([x, y, z]) => {
             const neighbor = solidAccessSupport(bot, { x: position.x + x, y: position.y + y, z: position.z + z }, Vec3Class);
-            return isTerrainAccessMaterial(neighbor);
+            return isTerrainAccessMaterial(bot, neighbor);
         });
 }
 
@@ -1478,7 +1469,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         if (!samePlacementState(target, currentTarget) || !schematicAir.has(currentTarget?.name)) {
             throw new Error(`refusing to place into a changed target at ${position.x},${position.y},${position.z}`);
         }
-        if (!samePlacementState(reference.block, currentSupport) || currentSupport?.boundingBox !== 'block' || schematicAir.has(currentSupport.name)) {
+        if (!samePlacementState(reference.block, currentSupport) || !isSafeSupportReference(bot, currentSupport)) {
             throw new Error(`refusing to place against changed support at ${position.x},${position.y},${position.z}`);
         }
         validateLifecycle();

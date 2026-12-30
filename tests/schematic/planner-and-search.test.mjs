@@ -10,12 +10,51 @@ import { clearingCandidateOffsets, clearingPlannerLimits, createSchematicScanCon
 import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS, resolveSchematicPlacementOptions }
     from '../../src/agent/library/schematic/placement-options.js';
 import { applySchematicElevation, createSchematicRejectionEvidence, revalidateClearingSchematicSite,
-    planDelicateSchematicSite, resolveSchematicCapabilities, validateDelicatePlacementSupport }
+    isRegisteredSchematicSupportSurface, isSchematicSupportSurface, isStableRaiseGround, planDelicateSchematicSite,
+    resolveSchematicCapabilities,
+    validateDelicatePlacementSupport }
     from '../../src/agent/library/schematic/site-validation.js';
 import { evaluateSchematicSite, schematicSiteEvaluatorPolicies } from '../../src/agent/library/schematic/site-evaluators.js';
 import { executeSchematic } from '../../src/agent/library/schematic/executor.js';
 import { createRaiseSiteEvaluator, raisePlannerLimits, revalidateRaiseSchematicSite }
     from '../../src/agent/library/schematic/raise-planner.js';
+
+test('support eligibility follows registry capabilities instead of material-name allowlists', () => {
+    const fullSolids = ['white_wool', 'terracotta', 'oak_planks', 'bricks', 'stone', 'oak_log'];
+    for (const name of fullSolids) {
+        const definition = { name, boundingBox: 'block', gravity: false, falling: false,
+            blockEntity: null, blockEntityType: null, interactive: false, replaceable: false,
+            properties: {}, tags: [] };
+        assert.equal(isSchematicSupportSurface(definition, definition, { requireStable: true }), true, name);
+        assert.equal(isStableRaiseGround({ ...definition, attached: '[null,null,null,null]' }), true, name);
+    }
+
+    const unsafe = [
+        { name: 'air', boundingBox: 'empty' },
+        { name: 'water', boundingBox: 'block' },
+        { name: 'oak_slab', boundingBox: 'empty' },
+        { name: 'chest', boundingBox: 'block', blockEntity: true },
+        { name: 'polished_andesite', boundingBox: 'block', interactive: true },
+        { name: 'nether_portal', boundingBox: 'block' },
+        { name: 'red_bed', boundingBox: 'block' },
+        { name: 'oak_sign', boundingBox: 'block' },
+        { name: 'observer', boundingBox: 'block' },
+        { name: 'falling_stone', boundingBox: 'block', gravity: true },
+        { name: 'tagged_falling_solid', boundingBox: 'block', tags: ['minecraft:falling_blocks'] },
+    ];
+    for (const definition of unsafe) {
+        const block = { gravity: false, falling: false, blockEntity: null, blockEntityType: null,
+            interactive: false, replaceable: false, properties: {}, tags: [], ...definition };
+        assert.equal(isSchematicSupportSurface(block, block, { requireStable: true }), false, block.name);
+        assert.equal(isStableRaiseGround({ ...block, attached: '[null,null,null,null]' }), false, block.name);
+    }
+
+    const taggedFalling = { name: 'tagged_falling_solid', id: 90, stateId: 12, boundingBox: 'block' };
+    const bot = { registry: { blocksByName: { [taggedFalling.name]: taggedFalling },
+        blocksByStateId: { [taggedFalling.stateId]: taggedFalling }, tags: { blocks: { falling_blocks: [taggedFalling.id] } } } };
+    assert.equal(isRegisteredSchematicSupportSurface(bot, taggedFalling, { requireStable: true }), false,
+        'registry falling tags reject a stable-support candidate without a name-specific rule');
+});
 
 // Consolidated from candidate-generator.test.mjs; local declarations preserve fixture isolation.
 {
@@ -1422,7 +1461,7 @@ function elevationPillarFixture({ inventory = [], shaft = new Map(), ground = tr
             states: [], material: special ? 'default' : 'mineable/pickaxe',
             boundingBox: special ? 'empty' : 'block' };
         if (name === 'chest') definition.blockEntity = true;
-        if (name === 'falling_stone') definition.gravity = true;
+        if (['sand', 'gravel', 'falling_stone'].includes(name)) definition.gravity = true;
         return [name, definition];
     }));
     const inventoryCounts = inventory.reduce((counts, name) => counts.set(name, (counts.get(name) ?? 0) + 1), new Map());
@@ -1433,7 +1472,8 @@ function elevationPillarFixture({ inventory = [], shaft = new Map(), ground = tr
     const blocksByName = { ...definitions, ...materialDefinitions };
     const blocksByStateId = Object.fromEntries(Object.values(blocksByName).map((definition) => [definition.stateId, definition]));
     f.bot.registry = { ...registry, blocksByName, blocksByStateId, items,
-        itemsByName, tags: { blocks: { falling_blocks: [materialDefinitions.falling_stone.id] } } };
+        itemsByName, tags: { blocks: { falling_blocks: ['sand', 'gravel', 'falling_stone']
+            .map((name) => materialDefinitions[name].id) } } };
     f.bot.inventory = { items: () => inventoryNames.map((name, index) => ({ type: 300 + index,
         count: inventoryCounts.get(name) })) };
     if (flying) f.bot.entity = { isFlying: true };

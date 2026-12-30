@@ -214,6 +214,7 @@ test('a completed jungle fence gate accepts its server-updated in_wall after the
     f.bot.registry.blocksByStateId[gateStateId] = gateDefinition;
     f.schematic.cells[0].properties = { ...gateStates };
     f.schematic.cells[1].position = { x: 1, y: 64, z: 0 };
+    f.world.set('1,63,0', f.block('stone'));
     const ordinaryBlockAt = f.bot.blockAt.bind(f.bot);
     f.bot.blockAt = (position) => {
         const block = ordinaryBlockAt(position);
@@ -244,6 +245,7 @@ test('neighbor gate reconciliation rejects unrelated or mistimed changes', async
                 in_wall: 'false', open: 'false', powered: 'false' };
             f.schematic.cells[0].properties = { ...initial };
             f.world.set('2,63,0', f.block('stone'));
+            f.world.set('1,63,0', f.block('stone'));
             let properties = { ...initial };
             let entity = null;
             const ordinaryBlockAt = f.bot.blockAt.bind(f.bot);

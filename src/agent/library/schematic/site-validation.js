@@ -12,14 +12,6 @@ const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
 const PLACEMENT_SUPPORT_OFFSETS = Object.freeze([
     [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1],
 ]);
-const STABLE_RAISE_GROUND = new Set([
-    'stone', 'cobblestone', 'mossy_cobblestone', 'andesite', 'diorite', 'granite',
-    'deepslate', 'cobbled_deepslate', 'tuff', 'calcite', 'basalt', 'smooth_basalt',
-    'blackstone', 'netherrack', 'end_stone', 'bedrock', 'dirt', 'coarse_dirt',
-    'rooted_dirt', 'grass_block', 'podzol', 'mycelium', 'clay', 'mud', 'packed_mud',
-    'sandstone', 'red_sandstone', 'terracotta', 'obsidian', 'crying_obsidian',
-    'prismarine', 'dark_prismarine',
-]);
 const CLEARABLE_SITE_OBSTRUCTIONS = new Set([
     'grass', 'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush',
     'dandelion', 'poppy', 'blue_orchid', 'allium', 'azure_bluet', 'red_tulip',
@@ -27,6 +19,7 @@ const CLEARABLE_SITE_OBSTRUCTIONS = new Set([
     'lily_of_the_valley',
 ]);
 const PROTECTED_NAME = /(?:chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|beacon|ore|ancient_debris|diamond_block|emerald_block|netherite_block|gold_block|iron_block|copper_block|amethyst|structure|command_block|bedrock|obsidian|planks|bricks|stone|deepslate|concrete|terracotta|glass|wool|banner|sign|door|trapdoor|fence|wall|stairs|slab|anvil|enchanting_table|brewing_stand|crafting_table|bookshelf|lectern|bell|jukebox|note_block|redstone|rail|torch|lantern|campfire|candle|pot|decorated_pot|head|skull|bed|button|lever|pressure_plate)/;
+const SUPPORT_PROTECTED_NAME = /(?:^|_)(?:chest|trapped_chest|ender_chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|beacon|ore|ancient_debris|diamond_block|emerald_block|netherite_block|gold_block|iron_block|copper_block|amethyst|structure_block|command_block|jigsaw|portal|bed|sign|banner|door|trapdoor|fence_gate|button|lever|pressure_plate|redstone|rail|torch|lantern|campfire|candle|pot|lectern|bell|jukebox|note_block|brewing_stand|anvil|head|skull|piston|observer|repeater|comparator|tripwire|target|crafter|lightning_rod|tnt|cake|crafting_table|enchanting_table|bookshelf|conduit|composter|daylight_detector)(?:_|$)/i;
 
 function siteError(code, message, evidence = null) {
     return Object.assign(new Error(message), { code, ...(evidence ? { evidence } : {}) });
@@ -306,7 +299,7 @@ function tagNames(value) {
     return [];
 }
 
-function registeredBlockTags(bot, block) {
+export function registeredBlockTags(bot, block) {
     const definition = bot.registry.blocksByName[block.name];
     const tags = new Set([...tagNames(block.tags), ...tagNames(definition.tags)]);
     const memberIds = new Set([block.stateId, definition.id].filter(Number.isSafeInteger));
@@ -338,11 +331,15 @@ export function captureSchematicBlockState(bot, block, position) {
         throw siteError('SCHEMATIC_SITE_UNSAFE', `Attached block data is unreadable at ${position.x},${position.y},${position.z}`,
             unavailableEvidence(position));
     }
+    const definition = bot.registry.blocksByName[block.name];
     return Object.freeze({ position: frozenPosition(position, 'world block position'), name: block.name,
         stateId: block.stateId, properties: blockProperties(block, position), attached,
         diggable: block.diggable, boundingBox: block.boundingBox,
         hardness: Number.isFinite(block.hardness) ? block.hardness : null,
-        tags: registeredBlockTags(bot, block) });
+        tags: registeredBlockTags(bot, block), registryBlockEntity: definition.blockEntity,
+        registryBlockEntityType: definition.blockEntityType, registryInteractive: definition.interactive,
+        registryGravity: definition.gravity, registryFalling: definition.falling,
+        registryReplaceable: definition.replaceable });
 }
 
 /** Read a world snapshot only through the request context when one is supplied. */
@@ -391,12 +388,8 @@ export function assertSchematicGridWithinDimensionBounds(bot, schematic) {
     return bounds;
 }
 
-/** Ground support is intentionally an allowlist, not an inference from arbitrary collision shapes. */
 export function isStableRaiseGround(snapshot) {
-    return Boolean(snapshot && STABLE_RAISE_GROUND.has(snapshot.name) && snapshot.boundingBox === 'block' &&
-        snapshot.attached === '[null,null,null,null]' &&
-        !Object.entries(snapshot.properties).some(([key, value]) => /(?:water|fluid)/i.test(key) &&
-            value !== false && !['false', 'none', 'empty', 'dry'].includes(String(value).toLowerCase())));
+    return isSchematicSupportSurface(snapshot, snapshot, { requireStable: true });
 }
 
 export function sameSchematicBlockState(left, right) {
@@ -676,18 +669,43 @@ function isLiquidSnapshot(snapshot) {
 }
 
 function isSolidNonLiquid(snapshot) {
-    return Boolean(snapshot && snapshot.boundingBox === 'block' && !AIR_NAMES.has(snapshot.name) && !isLiquidSnapshot(snapshot));
+    return isSchematicSupportSurface(snapshot, snapshot, { requireStable: true });
 }
 
-const FALLING_BLOCK_NAMES = new Set([
-    'sand', 'red_sand', 'gravel', 'suspicious_sand', 'suspicious_gravel', 'dragon_egg',
-    'anvil', 'chipped_anvil', 'damaged_anvil', 'pointed_dripstone',
-]);
-const SPECIAL_PILLAR_MATERIAL = /(?:^|_)(?:chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|beacon|command_block|structure_block|jigsaw|door|trapdoor|fence|gate|wall|stairs|slab|button|lever|pressure_plate|sign|banner|bed|rail|torch|lantern|campfire|candle|pot|lectern|bell|jukebox|note_block|brewing_stand|anvil|head|skull|redstone|tnt|cake|flower_pot|concrete_powder|crafting_table|enchanting_table|bookshelf|conduit|composter|daylight_detector|tripwire_hook|piston|observer|repeater|comparator)(?:_|$)/;
-
 function blockIsFalling(definition, tags) {
-    return definition?.gravity === true || definition?.falling === true || FALLING_BLOCK_NAMES.has(definition?.name) ||
+    return definition?.gravity === true || definition?.falling === true ||
         tags.some((tag) => /(?:^|:)(?:falling|gravity)(?:_|$)/i.test(tag));
+}
+
+/** Validate support surfaces from registry capabilities while retaining semantic world protections. */
+export function isSchematicSupportSurface(block, definition = block, { requireStable = false, registryTags = [] } = {}) {
+    const name = typeof block?.name === 'string' ? block.name.replace(/^minecraft:/, '') : '';
+    const blockEntity = definition?.registryBlockEntity ?? definition?.blockEntity;
+    const blockEntityType = definition?.registryBlockEntityType ?? definition?.blockEntityType;
+    const interactive = definition?.registryInteractive ?? definition?.interactive;
+    const gravity = definition?.registryGravity ?? definition?.gravity;
+    const falling = definition?.registryFalling ?? definition?.falling;
+    const replaceable = definition?.registryReplaceable ?? definition?.replaceable;
+    const tags = [...tagNames(block?.tags), ...tagNames(definition?.tags), ...tagNames(registryTags)];
+    const properties = typeof block?.getProperties === 'function' ? block.getProperties() : block?.properties ?? {};
+    const attached = block?.attached;
+    const hasAttachedData = attached !== undefined && attached !== null && attached !== '[null,null,null,null]' &&
+        !(Array.isArray(attached) && attached.every((value) => value == null));
+    return Boolean(name && definition && definition.name?.replace(/^minecraft:/, '') === name &&
+        block.boundingBox === 'block' && definition.boundingBox === 'block' && !AIR_NAMES.has(name) &&
+        !isLiquidSnapshot({ ...block, name, tags, properties }) && !hasAttachedData && block.entity == null &&
+        block.blockEntity == null && block.blockEntityType == null && block.nbt == null && blockEntity == null && blockEntityType == null &&
+        interactive !== true && replaceable !== true && !SUPPORT_PROTECTED_NAME.test(name) &&
+        !tags.some((tag) => /(?:interactive|block.?entity|portal|container|mechanism|protected)/i.test(tag)) &&
+        (!requireStable || (gravity !== true && falling !== true && !blockIsFalling({ gravity, falling }, tags))));
+}
+
+export function isRegisteredSchematicSupportSurface(bot, block, options = {}) {
+    const name = typeof block?.name === 'string' ? block.name.replace(/^minecraft:/, '') : '';
+    const definition = bot?.registry?.blocksByName?.[name];
+    if (!name || !definition || definition.name !== name) return false;
+    const tags = registeredBlockTags(bot, { ...block, name });
+    return isSchematicSupportSurface(block, definition, { ...options, registryTags: tags });
 }
 
 function isEligiblePillarMaterial(bot, definition) {
@@ -702,9 +720,8 @@ function isEligiblePillarMaterial(bot, definition) {
         Array.isArray(states) && states.length === 0 && Number.isSafeInteger(definition.defaultState) &&
         bot.registry?.blocksByStateId?.[definition.defaultState] === definition &&
         Number.isSafeInteger(itemId) && item.id === itemId && bot.registry?.items?.[itemId] === item &&
-        !isLiquidSnapshot({ name, properties: {}, tags }) && !blockIsFalling(definition, tags) &&
-        definition.blockEntity == null && definition.blockEntityType == null && definition.interactive !== true &&
-        !SPECIAL_PILLAR_MATERIAL.test(name) && !tags.some((tag) => /(?:interactive|block.?entity|falling)/i.test(tag));
+        isSchematicSupportSurface(definition, definition, { requireStable: true, registryTags: tags }) &&
+        !tags.some((tag) => /(?:interactive|block.?entity|falling)/i.test(tag));
 }
 
 function inventoryCounts(bot) {
@@ -924,9 +941,9 @@ export async function validateDelicatePlacementSupport(bot, candidate, snapshots
         if (!definition || definition !== bot.registry?.blocksByName?.[cell.name] || definition.name !== cell.name) {
             throw siteError('SCHEMATIC_SITE_UNSAFE', `Active registry does not support ${cell.name} for delicate placement`);
         }
-        traversable.set(cell.index, definition.boundingBox === 'block' && !isLiquidSnapshot({
-            name: cell.name, properties: cell.properties, tags: definition.tags,
-        }));
+        traversable.set(cell.index, isSchematicSupportSurface({ ...definition, name: cell.name,
+            stateId: cell.stateId, properties: cell.properties, tags: definition.tags }, definition,
+        { requireStable: true, registryTags: registeredBlockTags(bot, { name: cell.name, stateId: cell.stateId }) }));
     }
 
     const isAnchored = async (cell) => {

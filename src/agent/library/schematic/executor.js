@@ -1,7 +1,8 @@
 import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchematicAttemptIdentityCurrent,
     assertSchematicAttemptCurrent, isClearableSiteObstruction, schematicAirNames, schematicCellMatches,
     schematicCellSatisfied, validateDelicatePlacementSupport, revalidateClearingSchematicSite,
-    revalidateDelicateSchematicSite, verifiedSchematicDimensionBounds, resolveSchematicCapabilities } from './site-validation.js';
+    revalidateDelicateSchematicSite, verifiedSchematicDimensionBounds, resolveSchematicCapabilities,
+    isRegisteredSchematicSupportSurface } from './site-validation.js';
 import { revalidateRaiseCompletedSite, revalidateRaiseEdit, revalidateRaiseSchematicSite } from './raise-planner.js';
 import { evaluateSchematicSite } from './site-evaluators.js';
 import { MAX_SCHEMATIC_ELEVATION, resolveSchematicPlacementOptions } from './placement-options.js';
@@ -527,9 +528,8 @@ function validatePillarInventory(bot, candidate) {
         const placementItemName = resolveSchematicPlacementItemName(itemName, bot.registry);
         const available = placementItemName ? inventory.get(placementItemName) ?? 0 : 0;
         const required = count + (placementItemName ? schematicNeeds.get(placementItemName) ?? 0 : 0);
-        if (!definition || definition.name !== itemName || definition.boundingBox !== 'block' ||
-            definition.gravity === true || definition.falling === true || definition.blockEntity != null ||
-            definition.blockEntityType != null || definition.interactive === true || !placementItemName || available < required) {
+        if (!isRegisteredSchematicSupportSurface(bot, definition, { requireStable: true }) ||
+            !placementItemName || available < required) {
             throw executionError('SCHEMATIC_INVENTORY_CHANGED',
                 `Pillar inventory changed: ${itemName} requires ${required} eligible placement items including schematic reservations; ${available} are available`);
         }
@@ -876,9 +876,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const material = bot.registry?.blocksByName?.[materialName];
         const materialItemName = resolveSchematicPlacementItemName(materialName, bot.registry);
         const inventory = freshInventoryCounts(bot);
-        if (!material || material.name !== materialName || material.boundingBox !== 'block' || material.gravity === true ||
-            material.falling === true || material.blockEntity != null || material.blockEntityType != null ||
-            material.interactive === true || /(?:water|lava)/i.test(materialName) || !materialItemName || !inventory) {
+        if (!isRegisteredSchematicSupportSurface(bot, material, { requireStable: true }) || !materialItemName || !inventory) {
             throw executionError('SCHEMATIC_INVENTORY_CHANGED', `Access material ${materialName} is not verified as an eligible disposable inventory block`);
         }
         const finalNeeds = new Map();
