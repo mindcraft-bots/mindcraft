@@ -460,10 +460,10 @@ function safeScaffoldFlightStandoff(bot, position, Vec3Class, reviewedSpatialPol
         scaffoldFlightPoseClear(bot, { x: feet.x + 0.5, y: feet.y, z: feet.z + 0.5 }, position));
 }
 
-async function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatialPolicy, onSearchExpansion) {
+async function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatialPolicy, onSearchExpansion, startOverride) {
     const bounds = reviewedSpatialPolicy?.bounds;
     if (!bounds?.min || !bounds?.maxExclusive || !Array.isArray(reviewedSpatialPolicy.footprint)) return false;
-    const start = bot.entity?.position;
+    const start = startOverride ?? bot.entity?.position;
     if (!start || ![start.x, start.y, start.z, destination.x, destination.y, destination.z].every(Number.isFinite)) return false;
     const halfWidth = Number.isFinite(bot.entity.width) && bot.entity.width > 0 ? bot.entity.width / 2 : 0.3;
     const bodyHeight = Number.isFinite(bot.entity.height) && bot.entity.height > 0 ? bot.entity.height : 1.8;
@@ -472,7 +472,7 @@ async function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedS
     const sampleStep = Math.min(0.25, halfWidth * 2, bodyHeight);
     const occupied = new Set(reviewedSpatialPolicy.footprint.filter((cell) => cell && !schematicAir.has(cell.name))
         .map((cell) => `${cell.position.x},${cell.position.y},${cell.position.z}`));
-    const segmentIsSafe = (from, to, getBlock = (cell) => bot.blockAt(new Vec3Class(cell.x, cell.y, cell.z))) => {
+    const segmentIsSafe = (from, to, getBlock = (cell) => bot.blockAt(new Vec3Class(cell.x, cell.y, cell.z)), escape = null) => {
         const distance = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
         const samples = Math.ceil(distance / sampleStep);
         if (!Number.isSafeInteger(samples) || samples > 8192) return false;
@@ -511,6 +511,9 @@ async function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedS
                         const bodyCell = { x: blockX, y: blockY, z: blockZ };
                         if (occupied.has(accessPositionKey(bodyCell))) return false;
                         const bodyBlock = getBlock(bodyCell);
+                        if (escape && blockX === escape.position.x && blockY === escape.position.y &&
+                            blockZ === escape.position.z && bodyBlock?.name === escape.name &&
+                            bodyBlock.stateId === escape.stateId && bodyBlock.boundingBox === 'block') continue;
                         if (!bodyBlock || !schematicAir.has(bodyBlock.name)) return false;
                     }
                 }
@@ -525,6 +528,16 @@ async function safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedS
     }, []);
     const routeIsSafe = (waypoints) => waypoints.slice(1).every((waypoint, index) =>
         segmentIsSafe(waypoints[index], waypoint));
+    const escape = !startOverride && reviewedSpatialPolicy.occupiedStartEscape;
+    if (escape && Number.isSafeInteger(escape.stateId) && start.x === escape.position?.x + 0.5 &&
+        start.y === escape.position?.y && start.z === escape.position?.z + 0.5 && halfWidth <= 0.5) {
+        const above = { x: start.x, y: start.y + 1, z: start.z };
+        if (segmentIsSafe(start, above, undefined, escape)) {
+            const remainder = await safeCreativeFlightCorridor(bot, destination, Vec3Class, reviewedSpatialPolicy,
+                onSearchExpansion, above);
+            if (remainder) return compactRoute([start, ...remainder]);
+        }
+    }
     if (routeIsSafe([start, destination])) return compactRoute([start, destination]);
 
     // When the direct diagonal grazes a platform or a schematic corner, climb clear first,
@@ -1587,7 +1600,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
     if (!temporary) return Object.freeze({ serverDeterminesState: true });
 }
 
-async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec3Class,
+export async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec3Class,
     validateLifecycle = () => {}, validateBeforeDig, ensureAccess, reviewedSpatialPolicy }) {
     validateLifecycle();
     Vec3Class ??= Vec3;
@@ -1599,7 +1612,7 @@ async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec
     const expectedName = typeof expectedState === 'string' ? expectedState.replace(/^minecraft:/, '') : null;
     const targetPosition = new Vec3Class(position.x, position.y, position.z);
     const target = bot.blockAt(targetPosition);
-    if (!target || target.name !== expectedName) {
+    if (!target || target.name?.replace(/^minecraft:/, '') !== expectedName) {
         throw new Error(`refusing to remove a changed temporary block at ${position.x},${position.y},${position.z}`);
     }
     validateLifecycle();
@@ -1616,7 +1629,7 @@ async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec
         throw new Error(`refusing to remove a non-diggable temporary block at ${position.x},${position.y},${position.z}`);
     }
     const current = bot.blockAt(targetPosition);
-    if (!samePlacementState(target, current) || current?.name !== expectedName || current?.diggable !== true) {
+    if (!samePlacementState(target, current) || current?.name?.replace(/^minecraft:/, '') !== expectedName || current?.diggable !== true) {
         throw new Error(`temporary block changed before removal at ${position.x},${position.y},${position.z}`);
     }
     await validateBeforeDig?.();
@@ -1625,7 +1638,7 @@ async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec
         throw new Error(`temporary removal target moved outside the 4.5-block eye reach at ${position.x},${position.y},${position.z}`);
     }
     const finalTarget = bot.blockAt(targetPosition);
-    if (!samePlacementState(current, finalTarget) || finalTarget?.name !== expectedName || finalTarget?.diggable !== true) {
+    if (!samePlacementState(current, finalTarget) || finalTarget?.name?.replace(/^minecraft:/, '') !== expectedName || finalTarget?.diggable !== true) {
         throw new Error(`temporary block changed immediately before removal at ${position.x},${position.y},${position.z}`);
     }
     await bot.dig(finalTarget, true);
