@@ -2534,6 +2534,7 @@ test('non-cheat top jungle stairs use horizontal upper-half placement and all ca
             assert.deepEqual(events[1].reference, { x: -1, y: 64, z: 0 });
             assert.deepEqual(events[1].face, { x: 1, y: 0, z: 0 });
             assert.deepEqual({ ...events[1].options.cursorPos }, { x: 0.5, y: 0.85, z: 0.5 });
+            assert.deepEqual({ ...events[1].options.delta }, { x: 0.5, y: 0.85, z: 0.5 });
             assert.equal(events[1].options.forceLook, 'ignore');
             const observed = f.bot.blockAt({ x: 0, y: 64, z: 0 }).getProperties();
             assert.deepEqual(observed, { facing, half: 'top' }, 'fresh server state matches the transformed cardinal target');
@@ -2569,6 +2570,7 @@ test('non-cheat east-facing top jungle stairs prefer a horizontal support with a
     assert.deepEqual(events[0].reference, { x: -1, y: 64, z: 0 });
     assert.deepEqual(events[0].face, { x: 1, y: 0, z: 0 });
     assert.deepEqual({ ...events[0].options.cursorPos }, { x: 0.5, y: 0.85, z: 0.5 });
+    assert.deepEqual({ ...events[0].options.delta }, { x: 0.5, y: 0.85, z: 0.5 });
     assert.ok(events[0].options.cursorPos.y > 0.5, 'horizontal top-half placement aims at the upper part of the support face');
     assert.equal(events[0].options.forceLook, 'ignore');
     assert.equal(f.world.get('0,64,0'), 'jungle_stairs');
@@ -2617,6 +2619,7 @@ test('first-layer top stairs journal a temporary horizontal dirt support when on
         { name: 'jungle_stairs', position: { x: -1, y: 64, z: 0 }, face: { x: 1, y: 0, z: 0 } },
     ]);
     assert.deepEqual({ ...placements[1].options.cursorPos }, { x: 0.5, y: 0.85, z: 0.5 });
+    assert.deepEqual({ ...placements[1].options.delta }, { x: 0.5, y: 0.85, z: 0.5 });
     assert.deepEqual(f.events.slice(-3), ['place', 'place', 'dig']);
     assert.equal(f.world.get('-1,64,0'), 'air', 'the temporary side support is removed after stair placement');
     assert.equal(f.world.get('0,64,0'), 'jungle_stairs');
@@ -2664,6 +2667,7 @@ test('isolated top-half slabs use and remove a journaled temporary horizontal su
         { name: 'jungle_slab', position: { x: -1, y: 64, z: 0 }, face: { x: 1, y: 0, z: 0 } },
     ]);
     assert.deepEqual({ ...placements[1].options.cursorPos }, { x: 0.5, y: 0.85, z: 0.5 });
+    assert.deepEqual({ ...placements[1].options.delta }, { x: 0.5, y: 0.85, z: 0.5 });
     assert.deepEqual(f.events.slice(-3), ['place', 'place', 'dig']);
     assert.equal(f.world.get('-1,64,0'), 'air', 'the owned temporary support is removed after slab placement');
     assert.equal(f.world.get('0,64,0'), 'jungle_slab');

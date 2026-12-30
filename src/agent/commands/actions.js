@@ -1494,9 +1494,9 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
             feet.y + bodyHeight > position.y && feet.y < position.y + 1 &&
             feet.z + halfWidth > position.z && feet.z - halfWidth < position.z + 1;
     };
-    // A horizontal reference with an upper cursor selects the vanilla top half.
+    // Mineflayer reads delta for the protocol cursor; an upper hit selects the vanilla top half.
     const placementOptions = topHalfPlacement && reference.face.y === 0
-        ? { cursorPos: new Vec3Class(0.5, 0.85, 0.5) }
+        ? { cursorPos: new Vec3Class(0.5, 0.85, 0.5), delta: new Vec3Class(0.5, 0.85, 0.5) }
         : {};
     let retried = false;
     try {
