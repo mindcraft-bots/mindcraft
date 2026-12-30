@@ -84,9 +84,9 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
         name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
         diggable: name !== 'air' && name !== 'water',
-        boundingBox: name === 'air' || name === 'water' ? 'empty' : 'block', tags: [],
+        boundingBox: name === 'air' || name === 'water' ? 'empty' : 'block', hardness: name === 'air' ? 0 : 1, tags: [],
         ...(name === 'poppy' ? { replaceable: true } : {}),
-        hardness: name === 'air' ? 0 : 1,
+        ...(name === 'chest' ? { blockEntity: true, blockEntityType: 'chest', interactive: true } : {}),
         ...(name === 'stone' ? { material: 'mineable/pickaxe' } : {}),
     }]));
     const runtimeBlock = (name, position) => ({ ...definitions[name], stateId: definitions[name].stateId,

@@ -2448,7 +2448,7 @@ test('creative elevated anchor chain reaches the cell directly below an occupied
     assert.equal(f.world.get('0,144,0'), 'stone', 'the anchor ground support remains intact');
 });
 
-test('creative elevated builds synthesize and clear a temporary scaffold item with empty inventory', async (t) => {
+test('creative elevated builds synthesize a capability-qualified fallback scaffold item with empty inventory', async (t) => {
     const terrain = new Map([['0,146,0', 'stone'], ['0,145,0', 'stone']]);
     const f = await productionBuildFixture(t, terrain, {
         dimensionHeight: 320,
@@ -2459,9 +2459,9 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
     });
     f.bot.game.gameMode = 'creative';
     useVersion(f.bot.version);
-    const dirtItem = { id: minecraftData(f.bot.version).itemsByName.dirt.id, name: 'dirt' };
-    f.bot.registry.itemsByName.dirt = dirtItem;
-    f.bot.registry.items[dirtItem.id] = dirtItem;
+    const dirtStateId = f.bot.registry.blocksByName.dirt.stateId;
+    delete f.bot.registry.blocksByName.dirt;
+    delete f.bot.registry.blocksByStateId[dirtStateId];
     f.bot.inventory.slots = Array(45).fill(null);
     f.bot.inventory.items = () => f.bot.inventory.slots.slice(36, 45).filter(Boolean)
         .map((item) => ({ ...item, type: item.type ?? item.id, count: item.count ?? 1 }));
@@ -2505,6 +2505,8 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
     const stoneEquip = f.events.indexOf('equip:stone');
     assert.ok(dirtUpdate >= 0 && dirtUpdate < dirtEquip, 'temporary dirt is equipped only after the server slot update');
     assert.ok(stoneUpdate >= 0 && stoneUpdate < stoneEquip, 'authored material is equipped only after its server slot update');
+    assert.ok(creativeSlotUpdates.some(({ name }) => name === 'stone'),
+        'an eligible ordinary full block is synthesized when preferred dirt and cobblestone are unavailable');
     assert.ok(creativeSlotUpdates.some(({ name }) => name === null), 'the temporary creative slot is cleared after anchor cleanup');
     assert.ok(f.bot.inventory.slots.slice(36, 45).every((item) => item === null), 'no temporary scaffold item remains in the hotbar');
     const record = (await f.memory.read()).record;

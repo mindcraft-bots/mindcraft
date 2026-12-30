@@ -751,7 +751,7 @@ function resolveTemporaryScaffoldItem(bot, preferredName = null) {
     if (preferredName) return eligible.some((block) => block.name === preferredName) ? preferredName : null;
     if (creativeInventory) {
         const creativeBlock = ['dirt', 'cobblestone'].find((name) => eligible.some((block) => block.name === name));
-        return creativeBlock ?? null;
+        return creativeBlock ?? eligible[0]?.name ?? null;
     }
     eligible.sort((left, right) => (left.name === 'cobblestone' ? -1 : right.name === 'cobblestone' ? 1 :
         left.name === 'stone' ? -1 : right.name === 'stone' ? 1 : left.name.localeCompare(right.name)));

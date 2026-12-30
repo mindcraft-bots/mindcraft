@@ -35,10 +35,12 @@ test('support eligibility follows registry capabilities instead of material-name
         { name: 'oak_slab', boundingBox: 'empty' },
         { name: 'chest', boundingBox: 'block', blockEntity: true },
         { name: 'polished_andesite', boundingBox: 'block', interactive: true },
-        { name: 'nether_portal', boundingBox: 'block' },
-        { name: 'red_bed', boundingBox: 'block' },
-        { name: 'oak_sign', boundingBox: 'block' },
-        { name: 'observer', boundingBox: 'block' },
+        { name: 'portal_block', boundingBox: 'block', tags: ['portal'] },
+        { name: 'protected_solid', boundingBox: 'block', protected: true },
+        { name: 'tagged_protected_solid', boundingBox: 'block', tags: ['protected'] },
+        { name: 'interactive_bed', boundingBox: 'block', interactive: true },
+        { name: 'interactive_sign', boundingBox: 'block', interactive: true },
+        { name: 'mechanism_block', boundingBox: 'block', tags: ['mechanism'] },
         { name: 'falling_stone', boundingBox: 'block', gravity: true },
         { name: 'tagged_falling_solid', boundingBox: 'block', tags: ['minecraft:falling_blocks'] },
     ];
@@ -1472,6 +1474,7 @@ function elevationPillarFixture({ inventory = [], shaft = new Map(), ground = tr
             states: [], material: special ? 'default' : 'mineable/pickaxe',
             boundingBox: special ? 'empty' : 'block' };
         if (name === 'chest') definition.blockEntity = true;
+        if (name === 'oak_door') definition.interactive = true;
         if (['sand', 'gravel', 'falling_stone'].includes(name)) definition.gravity = true;
         return [name, definition];
     }));
@@ -1707,7 +1710,8 @@ const key = ({ x, y, z }) => `${x},${y},${z}`;
 const definitions = Object.fromEntries(['air', 'dirt', 'stone', 'chest', 'cave_air', 'short_grass'].map((name, stateId) => [name,
     { name, stateId, defaultState: stateId,
         boundingBox: name.endsWith('air') || name === 'short_grass' ? 'empty' : 'block', diggable: true,
-        ...(name === 'short_grass' ? { replaceable: true } : {}) }]));
+        ...(name === 'short_grass' ? { replaceable: true } : {}),
+        ...(name === 'chest' ? { blockEntity: true, blockEntityType: 'chest', interactive: true } : {}) }]));
 const registry = {
     blocksByName: definitions,
     blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),

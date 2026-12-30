@@ -19,7 +19,6 @@ const CLEARABLE_SITE_OBSTRUCTIONS = new Set([
     'lily_of_the_valley',
 ]);
 const PROTECTED_NAME = /(?:chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|beacon|ore|ancient_debris|diamond_block|emerald_block|netherite_block|gold_block|iron_block|copper_block|amethyst|structure|command_block|bedrock|obsidian|planks|bricks|stone|deepslate|concrete|terracotta|glass|wool|banner|sign|door|trapdoor|fence|wall|stairs|slab|anvil|enchanting_table|brewing_stand|crafting_table|bookshelf|lectern|bell|jukebox|note_block|redstone|rail|torch|lantern|campfire|candle|pot|decorated_pot|head|skull|bed|button|lever|pressure_plate)/;
-const SUPPORT_PROTECTED_NAME = /(?:^|_)(?:chest|trapped_chest|ender_chest|barrel|shulker_box|furnace|smoker|blast_furnace|hopper|dispenser|dropper|spawner|beacon|ore|ancient_debris|diamond_block|emerald_block|netherite_block|gold_block|iron_block|copper_block|amethyst|structure_block|command_block|jigsaw|portal|bed|sign|banner|door|trapdoor|fence_gate|button|lever|pressure_plate|redstone|rail|torch|lantern|campfire|candle|pot|lectern|bell|jukebox|note_block|brewing_stand|anvil|head|skull|piston|observer|repeater|comparator|tripwire|target|crafter|lightning_rod|tnt|cake|crafting_table|enchanting_table|bookshelf|conduit|composter|daylight_detector)(?:_|$)/i;
 
 function siteError(code, message, evidence = null) {
     return Object.assign(new Error(message), { code, ...(evidence ? { evidence } : {}) });
@@ -341,6 +340,7 @@ export function captureSchematicBlockState(bot, block, position) {
         hardness: Number.isFinite(block.hardness) ? block.hardness : null,
         tags: registeredBlockTags(bot, block), registryBlockEntity: definition.blockEntity,
         registryBlockEntityType: definition.blockEntityType, registryInteractive: definition.interactive,
+        registryProtected: definition.protected,
         registryGravity: definition.gravity, registryFalling: definition.falling,
         registryReplaceable: definition.replaceable });
 }
@@ -735,6 +735,8 @@ export function isSchematicSupportSurface(block, definition = block, { requireSt
     const blockEntity = definition?.registryBlockEntity ?? definition?.blockEntity;
     const blockEntityType = definition?.registryBlockEntityType ?? definition?.blockEntityType;
     const interactive = definition?.registryInteractive ?? definition?.interactive;
+    const protectedBlock = definition?.registryProtected ?? definition?.protected ??
+        block?.registryProtected ?? block?.protected;
     const gravity = definition?.registryGravity ?? definition?.gravity;
     const falling = definition?.registryFalling ?? definition?.falling;
     const replaceable = definition?.registryReplaceable ?? definition?.replaceable;
@@ -747,7 +749,7 @@ export function isSchematicSupportSurface(block, definition = block, { requireSt
         block.boundingBox === 'block' && definition.boundingBox === 'block' && !AIR_NAMES.has(name) &&
         !isLiquidSnapshot({ ...block, name, tags, properties }) && !hasAttachedData && block.entity == null &&
         block.blockEntity == null && block.blockEntityType == null && block.nbt == null && blockEntity == null && blockEntityType == null &&
-        interactive !== true && replaceable !== true && !SUPPORT_PROTECTED_NAME.test(name) &&
+        interactive !== true && protectedBlock !== true && replaceable !== true &&
         !tags.some((tag) => /(?:interactive|block.?entity|portal|container|mechanism|protected)/i.test(tag)) &&
         (!requireStable || (gravity !== true && falling !== true && !blockIsFalling({ gravity, falling }, tags))));
 }
