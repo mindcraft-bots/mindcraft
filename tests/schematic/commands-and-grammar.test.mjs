@@ -1649,13 +1649,13 @@ await (async () => {
 test('schematic suite inventory and npm runners contain only current destinations', async () => {
     const expectedDirectoryEntries = [
         'README.md', 'catalog-and-registry.test.mjs', 'commands-and-grammar.test.mjs', 'executor-and-scaffolding.test.mjs',
-        'helpers', 'live-sandbox-calibration.mjs', 'live-sandbox-safety.test.mjs', 'nbt-and-formats.test.mjs', 'planner-and-search.test.mjs',
-        'recovery-and-memory.test.mjs', 'site-validation-and-grading.test.mjs', 'transforms-and-symmetry.test.mjs',
+        'nbt-and-formats.test.mjs', 'planner-and-search.test.mjs',
+        'recovery-and-memory.test.mjs', 'transforms-and-symmetry.test.mjs',
     ];
     const expectedSuites = [
         'catalog-and-registry.test.mjs', 'commands-and-grammar.test.mjs', 'executor-and-scaffolding.test.mjs',
-        'live-sandbox-safety.test.mjs', 'nbt-and-formats.test.mjs', 'planner-and-search.test.mjs',
-        'recovery-and-memory.test.mjs', 'site-validation-and-grading.test.mjs', 'transforms-and-symmetry.test.mjs',
+        'nbt-and-formats.test.mjs', 'planner-and-search.test.mjs',
+        'recovery-and-memory.test.mjs', 'transforms-and-symmetry.test.mjs',
     ];
     const directoryEntries = await fs.readdir(new URL('.', import.meta.url));
     assert.deepEqual(directoryEntries.sort(), expectedDirectoryEntries);
