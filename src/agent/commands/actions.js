@@ -1498,11 +1498,49 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
             feet.y + bodyHeight > position.y && feet.y < position.y + 1 &&
             feet.z + halfWidth > position.z && feet.z - halfWidth < position.z + 1;
     };
+    const placementEvidence = (currentSupport) => {
+        const feet = bot.entity?.position;
+        const hasPosition = feet && [feet.x, feet.y, feet.z].every(Number.isFinite);
+        const width = Number.isFinite(bot.entity?.width) && bot.entity.width > 0 ? bot.entity.width : null;
+        const height = Number.isFinite(bot.entity?.height) && bot.entity.height > 0 ? bot.entity.height : null;
+        const halfWidth = width === null ? 0.3 : width / 2;
+        const bodyHeight = height === null ? 1.8 : height;
+        const aabb = hasPosition ? {
+            min: { x: feet.x - halfWidth, y: feet.y, z: feet.z - halfWidth },
+            max: { x: feet.x + halfWidth, y: feet.y + bodyHeight, z: feet.z + halfWidth },
+        } : null;
+        const vector = (value) => value && [value.x, value.y, value.z].every(Number.isFinite)
+            ? { x: value.x, y: value.y, z: value.z } : null;
+        const cursorPos = vector(placementOptions.cursorPos);
+        const delta = vector(placementOptions.delta);
+        const face = vector(reference.face);
+        return Object.freeze({
+            support: Object.freeze({
+                position: Object.freeze({ x: position.x + reference.offset[0],
+                    y: position.y + reference.offset[1], z: position.z + reference.offset[2] }),
+                name: typeof currentSupport?.name === 'string' ? currentSupport.name : null,
+            }),
+            face,
+            yaw: Number.isFinite(facingYaw) ? facingYaw :
+                Number.isFinite(bot.entity?.yaw) ? bot.entity.yaw : null,
+            hitCursor: cursorPos || delta ? Object.freeze({ cursorPos, delta }) : null,
+            bot: Object.freeze({
+                position: hasPosition ? { x: feet.x, y: feet.y, z: feet.z } : null,
+                width,
+                height,
+                aabb,
+                overlapsTarget: hasPosition ? bodyOverlapsTarget() : null,
+                creativeMode: bot.game?.gameMode === 'creative' || bot.player?.gamemode === 1,
+                flying: bot.entity?.isFlying === true,
+            }),
+        });
+    };
     // Mineflayer reads delta for the protocol cursor; an upper hit selects the vanilla top half.
     const placementOptions = topHalfPlacement && reference.face.y === 0
         ? { cursorPos: new Vec3Class(0.5, 0.85, 0.5), delta: new Vec3Class(0.5, 0.85, 0.5) }
         : {};
     let retried = false;
+    let placement = null;
     try {
         let prepared = await preparePlacement();
         if (!bot.modes?.isOn?.('cheat') && bodyOverlapsTarget()) {
@@ -1522,6 +1560,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         };
         try {
             await placeOnce(prepared);
+            placement = placementEvidence(prepared.currentSupport);
         } catch (error) {
             const eventPrefix = `Event blockUpdate:${targetPosition} did not fire within timeout of `;
             const message = String(error?.message ?? error);
@@ -1543,6 +1582,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
             prepared = await preparePlacement();
             registerTemporaryConfirmation();
             await placeOnce(prepared);
+            placement = placementEvidence(prepared.currentSupport);
         }
     } catch (error) {
         if (temporary) pendingTemporaryConfirmations.delete(temporaryKey);
@@ -1588,7 +1628,7 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
         }
         validateLifecycle();
     }
-    if (!temporary) return Object.freeze({ serverDeterminesState: true });
+    if (!temporary) return Object.freeze({ serverDeterminesState: true, placement });
 }
 
 export async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec3Class,

@@ -120,8 +120,34 @@ test('delicate execution reconciles only the placed same-name cell with server-d
         placementOptions: { mode: 'delicate' },
         placeCell: ({ position }) => {
             mismatch.world.set(pointKey(position), mismatch.block('dirt'));
-            return { serverDeterminesState: true };
-        } }), { code: 'SCHEMATIC_EDIT_UNCERTAIN' });
+            return { serverDeterminesState: true, placement: {
+                support: { position: { x: 0, y: 63, z: 0 }, name: 'stone' },
+                face: { x: 0, y: 1, z: 0 }, yaw: 1.25,
+                hitCursor: { cursorPos: { x: 0.5, y: 0.85, z: 0.5 }, delta: null },
+                bot: { position: { x: 1, y: 64, z: 1 }, width: 0.6, height: 1.8,
+                    aabb: { min: { x: 0.7, y: 64, z: 0.7 }, max: { x: 1.3, y: 65.8, z: 1.3 } },
+                    overlapsTarget: false, creativeMode: false, flying: true },
+                credential: 'must-not-appear',
+            } };
+        } }), (error) => {
+        assert.equal(error.code, 'SCHEMATIC_EDIT_UNCERTAIN');
+        assert.deepEqual(error.evidence.position, { x: 0, y: 64, z: 0 });
+        assert.deepEqual(error.evidence.expected, { name: 'jungle_stairs', stateId: 5, properties: { facing: 'east' } });
+        assert.deepEqual(error.evidence.observed, { name: 'dirt', stateId: 2, properties: {} });
+        assert.deepEqual(error.evidence.placement.support, {
+            position: { x: 0, y: 63, z: 0 }, name: 'stone',
+        });
+        assert.deepEqual(error.evidence.placement.face, { x: 0, y: 1, z: 0 });
+        assert.equal(error.evidence.placement.yaw, 1.25);
+        assert.deepEqual(error.evidence.placement.hitCursor.cursorPos, { x: 0.5, y: 0.85, z: 0.5 });
+        assert.deepEqual(error.evidence.placement.bot, {
+            position: { x: 1, y: 64, z: 1 }, width: 0.6, height: 1.8,
+            aabb: { min: { x: 0.7, y: 64, z: 0.7 }, max: { x: 1.3, y: 65.8, z: 1.3 } },
+            overlapsTarget: false, creativeMode: false, flying: true,
+        });
+        assert.doesNotMatch(error.message, /must-not-appear/);
+        return true;
+    });
 });
 
 test('adjacent server-defaulted stairs retain shape recomputed by the neighbor placement', async () => {
@@ -2278,6 +2304,25 @@ test('non-cheat jungle-stair placement accepts the server-defaulted facing and h
     assert.match(result, /completed/);
     assert.equal(f.world.get('0,64,0'), 'jungle_stairs', 'the correctly named block is confirmed with server-defaulted state');
     assert.equal(f.bot.modes?.isOn?.('cheat') ?? false, false, 'the placement remains on the non-cheat API path');
+});
+
+test('production placement mismatch reports sanitized selected-support and bot metadata', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]));
+    f.bot.placeBlock = (support, face) => {
+        f.world.set(`${support.position.x + face.x},${support.position.y + face.y},${support.position.z + face.z}`, 'dirt');
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /Schematic build failed: Placement was not confirmed/);
+    assert.match(result, /"expected":\{"name":"stone","stateId":1,"properties":\{\}\}/);
+    assert.match(result, /"observed":\{"name":"dirt","stateId":5,"properties":\{\}\}/);
+    assert.match(result, /"support":\{"position":\{"x":0,"y":63,"z":0\},"name":"stone"\}/);
+    assert.match(result, /"face":\{"x":0,"y":1,"z":0\}/);
+    assert.match(result, /"bot":\{"position":\{"x":1\.5,"y":64,"z":0\.5\},"width":0\.6,"height":1\.8/);
+    assert.match(result, /"creativeMode":false,"flying":false/);
 });
 
 test('non-cheat placement retreats and retries once after a Mineflayer blockUpdate timeout', async (t) => {

@@ -35,6 +35,64 @@ function executionError(code, message) {
     return Object.assign(new Error(message), { code });
 }
 
+function diagnosticProperties(properties) {
+    if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return {};
+    return Object.fromEntries(Object.entries(properties).filter(([, value]) => value === null ||
+        ['string', 'number', 'boolean'].includes(typeof value)).sort(([left], [right]) => left.localeCompare(right)));
+}
+
+function diagnosticPosition(position) {
+    return position && [position.x, position.y, position.z].every(Number.isFinite)
+        ? { x: position.x, y: position.y, z: position.z } : null;
+}
+
+function diagnosticPlacement(placement) {
+    if (!placement || typeof placement !== 'object') return null;
+    const point = diagnosticPosition;
+    const support = placement.support && typeof placement.support === 'object' ? {
+        position: point(placement.support.position),
+        name: typeof placement.support.name === 'string' ? placement.support.name : null,
+    } : null;
+    const vector = (value) => point(value);
+    const box = placement.bot?.aabb && typeof placement.bot.aabb === 'object' ? {
+        min: point(placement.bot.aabb.min), max: point(placement.bot.aabb.max),
+    } : null;
+    const cursor = placement.hitCursor && typeof placement.hitCursor === 'object' ? {
+        cursorPos: vector(placement.hitCursor.cursorPos), delta: vector(placement.hitCursor.delta),
+    } : null;
+    const botPosition = point(placement.bot?.position);
+    const finiteOrNull = (value) => Number.isFinite(value) ? value : null;
+    return {
+        support,
+        face: vector(placement.face),
+        yaw: finiteOrNull(placement.yaw),
+        hitCursor: cursor,
+        bot: {
+            position: botPosition,
+            width: finiteOrNull(placement.bot?.width),
+            height: finiteOrNull(placement.bot?.height),
+            aabb: box,
+            overlapsTarget: typeof placement.bot?.overlapsTarget === 'boolean' ? placement.bot.overlapsTarget : null,
+            creativeMode: typeof placement.bot?.creativeMode === 'boolean' ? placement.bot.creativeMode : null,
+            flying: typeof placement.bot?.flying === 'boolean' ? placement.bot.flying : null,
+        },
+    };
+}
+
+function schematicPlacementEvidence(cell, observed, placement) {
+    return {
+        position: diagnosticPosition(cell.position),
+        expected: { name: cell.name, stateId: Number.isFinite(cell.stateId) ? cell.stateId : null,
+            properties: diagnosticProperties(cell.properties) },
+        observed: observed && typeof observed.name === 'string' ? {
+            name: observed.name,
+            stateId: Number.isFinite(observed.stateId) ? observed.stateId : null,
+            properties: diagnosticProperties(observed.properties),
+        } : null,
+        placement: diagnosticPlacement(placement),
+    };
+}
+
 function sameSnapshot(left, right) {
     return Boolean(left && right && left.name === right.name && left.stateId === right.stateId &&
         left.attached === right.attached && left.diggable === right.diggable && left.boundingBox === right.boundingBox &&
@@ -1435,7 +1493,11 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 const placed = readExact(bot, Vec3Class, cell.position);
                 const acceptedServerState = placementResult?.serverDeterminesState === true && placed.name === cell.name;
                 if (!schematicCellMatches(placed, cell) && !acceptedServerState) {
-                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Placement was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
+                    const evidence = schematicPlacementEvidence(cell, placed, placementResult?.placement);
+                    const error = executionError('SCHEMATIC_EDIT_UNCERTAIN',
+                        `Placement was not confirmed at ${cell.position.x},${cell.position.y},${cell.position.z}; evidence=${JSON.stringify(evidence)}`);
+                    error.evidence = evidence;
+                    throw error;
                 }
                 if (acceptedServerState) {
                     const defaultedProperties = serverDefaultedPropertyKeys(cell, placed);
