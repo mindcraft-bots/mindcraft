@@ -1380,7 +1380,7 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
 export async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLifecycle = () => {}, onTemporaryPlaced,
     ensureAccess, placeTemporaryBlock, temporaryBlockLimit = 0, reviewedSpatialPolicy, temporary = false,
     pendingTemporaryConfirmations, validateGroundSupport,
-    ensureCreativeScaffoldItem, removeAccessTemporaryBlock }) {
+    ensureCreativeScaffoldItem, removeAccessTemporaryBlock, confirmAuthoredTarget }) {
     if (bot.interrupt_code) throw new Error('schematic placement interrupted before cell edit');
     if (!bot.modes?.isOn?.('cheat')) {
         await ensureAccess?.({ bot, cell, position, validateLifecycle,
@@ -1722,6 +1722,12 @@ export async function placeSchematicCell({ bot, cell, position, Vec3Class, valid
     if (onTemporaryPlaced) onTemporaryPlaced({ position, expectedState: expectedStateName });
     if (reference.temporarySupport) {
         validateLifecycle();
+        if (typeof confirmAuthoredTarget !== 'function') {
+            throw new Error(`authored target confirmation is unavailable before temporary support removal at ${position.x},${position.y},${position.z}`);
+        }
+        await confirmAuthoredTarget({ position: reference.position,
+            supports: reference.temporarySupportStack ?? [reference.position] });
+        validateLifecycle();
         const supportStack = reference.temporarySupportStack;
         if (supportStack) {
             for (const supportPosition of [...supportStack].reverse()) {
@@ -1749,7 +1755,8 @@ export async function placeSchematicCell({ bot, cell, position, Vec3Class, valid
         }
         validateLifecycle();
     }
-    if (!temporary) return Object.freeze({ serverDeterminesState: true, placement });
+    if (!temporary) return Object.freeze({ serverDeterminesState: true, placement,
+        ...(reference.temporarySupport ? { targetSettled: true } : {}) });
 }
 
 function assertTemporaryRemovalUnprotected(bot, block, position) {

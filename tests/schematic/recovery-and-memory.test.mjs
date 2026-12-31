@@ -1136,7 +1136,8 @@ test('continuation preserves a same-material temporary-block replacement after a
             },
             verifyTemporaryOwnership: ({ entry, recovery }) => recovery !== true && newlyOwned.has(pointKey(entry.position)),
             settle: async () => {}, cleanup: async () => {}, now: () => 0, yieldControl: async () => {} }),
-        (error) => error.code === 'SCHEMATIC_CLEANUP_UNRESOLVED' && /ownership is unverified/.test(error.message));
+        (error) => error.code === 'SCHEMATIC_CLEANUP_UNRESOLVED' &&
+            /9,63,20: ownership changed; preserving the journaled temporary block/.test(error.message));
 
         const saved = await memory.read();
         assert.equal(removals, 0, 'same-material replacement is never sent to temporary cleanup');

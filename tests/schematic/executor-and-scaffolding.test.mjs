@@ -847,7 +847,7 @@ test('elevated execution journals, confirms bottom-to-top pillar placement, buil
     assert.equal(f.world.get('0,66,0').name, 'stone', 'final schematic blocks survive temporary cleanup');
 });
 
-test('deferred support removal reports its exact guards and permits safe authored adjacency after confirmation', async (t) => {
+test('immediate support removal reports its exact guards and permits safe authored adjacency after confirmation', async (t) => {
     const scenarios = [
         { name: 'safe authored target adjacency with retreat', footing: true, retreat: 'move', expected: null },
         { name: 'stalled bot-footing retreat', footing: true, retreat: 'stay', expected: 'bot_still_overlaps_support_after_retreat' },
@@ -883,7 +883,7 @@ test('deferred support removal reports its exact guards and permits safe authore
                     }
                     return true;
                 },
-                placeCell: async ({ cell, position, temporary, removeAccessTemporaryBlock }) => {
+                placeCell: async ({ cell, position, temporary, removeAccessTemporaryBlock, confirmAuthoredTarget }) => {
                     if (temporary) {
                         f.world.set(pointKey(position), f.block(cell.name));
                         return;
@@ -893,8 +893,10 @@ test('deferred support removal reports its exact guards and permits safe authore
                         f.world.set(pointKey(position), { ...f.block(cell.name), properties, getProperties: () => properties });
                     }
                     if (scenario.footing) f.bot.entity.position = { x: 0.5, y: 66, z: 0.5 };
+                    await confirmAuthoredTarget({ supports: [{ x: 0, y: 65, z: 0 }] });
                     await removeAccessTemporaryBlock({ position: { x: 0, y: 65, z: 0 },
                         expectedState: 'cobblestone', supportedPosition: scenario.targetPosition ?? position });
+                    return { targetSettled: true };
                 },
                 removeTemporaryBlock: async ({ position, validateBeforeDig }) => {
                     removals.push(pointKey(position));
@@ -920,7 +922,7 @@ test('deferred support removal reports its exact guards and permits safe authore
         const operationError = failure.errors?.[0] ?? failure;
         if (scenario.omitTarget) {
             assert.equal(operationError.code, 'SCHEMATIC_EDIT_UNCERTAIN', 'the authored target must settle before support cleanup');
-            assert.equal(f.world.get('0,65,0').name, 'cobblestone');
+            assert.equal(f.world.get('0,65,0').name, 'cobblestone', 'the unresolved support remains journaled');
             assert.deepEqual(removals, []);
             return;
         }
@@ -930,10 +932,10 @@ test('deferred support removal reports its exact guards and permits safe authore
         assert.deepEqual(operationError.details.temporaryRemoval.bot.position,
             scenario.footing ? { x: 0.5, y: 66, z: 0.5 } : null);
         assert.equal(operationError.details.temporaryRemoval.support.entryStatus, 'confirmed_placed');
-        assert.equal(f.world.get('0,65,0').name, 'cobblestone', 'the support remains at the deferred rejection');
+        assert.equal(f.world.get('0,65,0').name, 'cobblestone', 'the support remains at the immediate rejection');
         assert.deepEqual(removals, [], 'the guard never attempts removal');
         if (scenario.expected === 'bot_still_overlaps_support_after_retreat') {
-            assert.deepEqual(forcedRetreats, ['0,65,0'], 'the deferred-removal guard forces one retreat');
+            assert.deepEqual(forcedRetreats, ['0,65,0'], 'the immediate-removal guard forces one retreat');
             assert.deepEqual(retreats, ['0,65,0', '0,63,0', '0,65,0'], 'failure cleanup also attempts safe retreats');
             assert.equal(operationError.details.temporaryRemoval.bot.onSupport, true);
             assert.equal(operationError.details.temporaryRemoval.bot.bodyOverlapsSupport, false);
@@ -1637,7 +1639,7 @@ function reviewedFlightPolicy(footprint = [], bounds = { min: { x: -8, y: 0, z: 
 async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 128,
     botPosition = { x: 1.5, y: 64, z: 0.5 }, entityHeight = 1.8,
     defaultBlock = 'air', schematicState = 'stone', schematicWidth = 1, onEquip = () => {}, inventoryItems = [],
-    allowTemporaryRemoval = false, onFly = null } = {}) {
+    schematicCells = null, allowTemporaryRemoval = false, onFly = null } = {}) {
     const previousDirectory = process.env.SCHEMATICS_DIR;
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schematic-production-search-'));
     process.env.SCHEMATICS_DIR = root;
@@ -1648,7 +1650,8 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     });
     const asset = path.join(root, 'pack', 'house');
     await fs.mkdir(asset, { recursive: true });
-    await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge(schematicState, schematicWidth));
+    await fs.writeFile(path.join(asset, '1.21.6.schem'), schematicCells
+        ? minimalSpongeCells(schematicCells) : minimalSponge(schematicState, schematicWidth));
 
     const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava', 'oak_log', 'oxidized_copper_grate',
         'jungle_stairs', 'jungle_slab', 'jungle_fence_gate', 'jungle_trapdoor', 'short_grass'];
@@ -3165,10 +3168,22 @@ test('isolated top-half slabs use and remove a journaled temporary horizontal su
 });
 
 test('temporary slab support waits for settled target confirmation and remains journaled when confirmation is absent', async (t) => {
-    const makeFixture = async (subtest, confirmTarget) => {
+    const makeFixture = async (subtest, confirmTarget, traverseAfterRemoval = false) => {
         const f = await productionBuildFixture(subtest, new Map([
             ['0,63,0', 'stone'], ['-1,63,0', 'stone'], ['-2,63,0', 'stone'],
-        ]), { schematicState: 'jungle_slab[type=top]', allowTemporaryRemoval: true });
+            ...(traverseAfterRemoval ? [['1,63,0', 'stone']] : []),
+        ]), { schematicState: 'jungle_slab[type=top]',
+            ...(traverseAfterRemoval ? { botPosition: { x: -2.5, y: 64, z: 0.5 },
+                schematicCells: ['jungle_slab[type=top]', 'jungle_slab[type=top]'],
+                onFly: async ({ bot, position, world }) => {
+                    assert.equal(world.get('-1,64,0') ?? 'air', 'air',
+                        'the next-cell access starts only after the former support is clear');
+                    assert.equal((await f.memory.read()).record.temporaryBlocks[0].status, 'removed',
+                        'the removal is confirmed and journaled before the next access');
+                    f.events.push('access-clear-support');
+                    bot.entity.position = { ...position };
+                } } : {}), allowTemporaryRemoval: true });
+        if (traverseAfterRemoval) f.bot.entity.isFlying = true;
         const slab = f.bot.registry.blocksByName.jungle_slab;
         slab.states = [{ name: 'type', type: 'enum', values: ['bottom', 'top', 'double'] }];
         slab.schematicStates = [{ stateId: slab.stateId, properties: { type: 'top' } }];
@@ -3181,7 +3196,7 @@ test('temporary slab support waits for settled target confirmation and remains j
         }
         f.bot.inventory.items = () => [
             { type: registry.itemsByName.dirt.id, count: 1 },
-            { type: registry.itemsByName.jungle_slab.id, count: 1 },
+            { type: registry.itemsByName.jungle_slab.id, count: traverseAfterRemoval ? 2 : 1 },
         ];
         f.bot.inventory.findInventoryItem = (name) => ['dirt', 'jungle_slab'].includes(name) ? { name } : null;
         const placeBlock = f.bot.placeBlock.bind(f.bot);
@@ -3200,13 +3215,15 @@ test('temporary slab support waits for settled target confirmation and remains j
         const dig = f.bot.dig.bind(f.bot);
         f.bot.dig = (block) => {
             assert.equal(f.world.get('0,64,0'), 'jungle_slab', 'support removal waits for the authored target state');
-            return dig(block);
+            const result = dig(block);
+            if (traverseAfterRemoval) f.bot.entity.position = { x: -5.5, y: 64, z: 0.5 };
+            return result;
         };
         return f;
     };
 
     await t.test('delayed block update', async (subtest) => {
-        const f = await makeFixture(subtest, true);
+        const f = await makeFixture(subtest, true, true);
         const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
             pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
         }));
@@ -3214,6 +3231,12 @@ test('temporary slab support waits for settled target confirmation and remains j
         assert.match(result, /completed/);
         assert.ok(f.events.indexOf('target-confirmed') < f.events.indexOf('dig'),
             'the target update arrives before the support is dug');
+        assert.ok(f.events.indexOf('dig') < f.events.indexOf('access-clear-support'),
+            'support cleanup finishes before the next schematic cell requests access');
+        assert.ok(f.events.indexOf('access-clear-support') < f.events.lastIndexOf('place-target'),
+            'the next target is placed after the new access');
+        assert.equal(f.counts().digs, 1, 'the support is removed exactly once');
+        assert.equal(f.world.get('1,64,0'), 'jungle_slab', 'the next authored cell completes after safe access');
         assert.equal(f.world.get('-1,64,0'), 'air', 'the owned support is eventually removed');
         assert.equal((await f.memory.read()).record.temporaryBlocks[0].status, 'removed');
     });
