@@ -753,6 +753,15 @@ async function clearCreativeHotbarItem(bot, creativeSlots) {
     }
 }
 
+export function createSchematicCreativeItemAllocator(bot) {
+    const creativeSlots = { item: null, authored: new Map() };
+    return {
+        ensureCreativeItem: (name, temporary = false) =>
+            ensureCreativeHotbarItem(bot, name, creativeSlots, temporary),
+        cleanup: () => clearCreativeHotbarItem(bot, creativeSlots),
+    };
+}
+
 function safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy,
     getBlock = (cell) => bot.blockAt(new Vec3Class(cell.x, cell.y, cell.z))) {
     const bounds = reviewedSpatialPolicy?.groundBounds ?? reviewedSpatialPolicy?.bounds;
@@ -1900,7 +1909,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
     let operationBot;
     let restoreUnstuck = false;
     let stopWatchingTemporaryBlocks = null;
-    const temporaryCreativeSlot = { item: null, authored: new Map() };
+    let creativeItemAllocator = null;
     const temporaryOwnership = new Map();
     const pendingTemporaryConfirmations = new Map();
     try {
@@ -1916,6 +1925,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         schematicBuilds.set(agent, build);
         const bot = agent.bot;
         operationBot = bot;
+        creativeItemAllocator = createSchematicCreativeItemAllocator(bot);
         if (bot.modes?.isOn?.('unstuck') === true) {
             bot.modes.setOn('unstuck', false);
             restoreUnstuck = true;
@@ -1924,7 +1934,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
             const material = resolveTemporaryScaffoldItem(bot);
             const itemName = material && resolveSchematicPlacementItemName(material, bot.registry);
             if (itemName && !bot.inventory?.findInventoryItem?.(itemName)) {
-                await ensureCreativeHotbarItem(bot, itemName, temporaryCreativeSlot, true);
+                await creativeItemAllocator.ensureCreativeItem(itemName, true);
             }
         }
         const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });
@@ -1975,7 +1985,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
                 const result = await placeSchematicCell({ ...options, ensureAccess,
                     pendingTemporaryConfirmations,
                     ensureCreativeScaffoldItem: (materialName, temporary) =>
-                        ensureCreativeHotbarItem(bot, materialName, temporaryCreativeSlot, temporary),
+                        creativeItemAllocator.ensureCreativeItem(materialName, temporary),
                     onTemporaryPlaced: options.temporary
                         ? ({ position, expectedState }) => temporaryOwnership.set(`${position.x},${position.y},${position.z}`, expectedState)
                         : undefined,
@@ -2029,7 +2039,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
         } finally {
             temporaryOwnership.clear();
             try {
-                await clearCreativeHotbarItem(operationBot ?? agent.bot, temporaryCreativeSlot);
+                await creativeItemAllocator?.cleanup();
             } finally {
                 try {
                     if (restoreUnstuck) operationBot?.modes?.setOn('unstuck', true);
@@ -2089,7 +2099,7 @@ async function continueSchematic(agent) {
     let operationOwnedTemporary = null;
     let operationBot;
     let restoreUnstuck = false;
-    const temporaryCreativeSlot = { item: null };
+    let creativeItemAllocator = null;
     const pendingTemporaryConfirmations = new Map();
     try {
         const source = agent._schematicCommandSource;
@@ -2099,6 +2109,7 @@ async function continueSchematic(agent) {
         const memory = operationMemory(agent);
         const bot = agent.bot;
         operationBot = bot;
+        creativeItemAllocator = createSchematicCreativeItemAllocator(bot);
         if (bot.modes?.isOn?.('unstuck') === true) {
             bot.modes.setOn('unstuck', false);
             restoreUnstuck = true;
@@ -2146,7 +2157,7 @@ async function continueSchematic(agent) {
             Vec3Class: Vec3,
             placeCell: async (options) => {
                 const result = await placeSchematicCell({ ...options, ensureCreativeScaffoldItem: (materialName) =>
-                    ensureCreativeHotbarItem(bot, materialName, temporaryCreativeSlot), pendingTemporaryConfirmations,
+                    creativeItemAllocator.ensureCreativeItem(materialName), pendingTemporaryConfirmations,
                     ensureAccess: (access) => reachAccess({ ...access,
                     validateLifecycle: () => { access.validateLifecycle?.(); if (!currentContext() || agent.bot !== bot) {
                         throw new Error('schematic continuation lifecycle changed during physical access');
@@ -2188,7 +2199,7 @@ async function continueSchematic(agent) {
         } finally {
             operationOwnedTemporary?.clear();
             try {
-                await clearCreativeHotbarItem(operationBot ?? agent.bot, temporaryCreativeSlot);
+                await creativeItemAllocator?.cleanup();
             } finally {
                 if (restoreUnstuck) operationBot?.modes?.setOn('unstuck', true);
             }

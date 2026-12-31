@@ -9,7 +9,8 @@ import process from 'node:process';
 import minecraftData from 'minecraft-data';
 import pathfinderPlugin from 'mineflayer-pathfinder';
 import { buildCommand, executeCommand } from '../../src/agent/commands/index.js';
-import { createSchematicReachAccessAdapter, verifyTemporaryOwnership } from '../../src/agent/commands/actions.js';
+import { createSchematicCreativeItemAllocator, createSchematicReachAccessAdapter,
+    verifyTemporaryOwnership } from '../../src/agent/commands/actions.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 import { resolveSchematicPlacementItemName } from '../../src/agent/library/schematic/placement-item.js';
 import { cancelSchematicExecution, executeSchematic } from '../../src/agent/library/schematic/executor.js';
@@ -2117,6 +2118,48 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
     assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'), 'all temporary anchors are cleaned');
     assert.equal(f.world.get('0,159,0'), 'stone', 'the elevated schematic block is placed');
     assert.equal(f.world.get('0,146,0'), 'stone', 'the ground anchor remains intact');
+});
+
+test('creative item allocator keeps authored items separate from dirt scaffolds and restores slots', async (t) => {
+    const f = await productionBuildFixture(t, new Map());
+    f.bot.game.gameMode = 'creative';
+    useVersion(f.bot.version);
+    f.bot.inventory.slots = Array(45).fill(null);
+    const authoredStack = { name: 'oak_planks', slot: 36 };
+    const previousScaffoldStack = { name: 'torch', slot: 44 };
+    f.bot.inventory.slots[36] = authoredStack;
+    f.bot.inventory.slots[44] = previousScaffoldStack;
+    const acknowledgedSlots = [];
+    f.bot.creative = {
+        setInventorySlot(slot, item) {
+            if (slot !== 37) f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
+            setTimeout(() => {
+                acknowledgedSlots.push(slot);
+                f.bot.inventory.emit(`updateSlot:${slot}`, slot);
+            }, 5);
+            return Promise.resolve();
+        },
+        clearSlot(slot) { f.bot.inventory.slots[slot] = null; },
+    };
+    const allocator = createSchematicCreativeItemAllocator(f.bot);
+
+    const authoredItem = await allocator.ensureCreativeItem('stone');
+    const scaffoldItem = await allocator.ensureCreativeItem('dirt', true);
+
+    assert.equal(authoredItem.name, 'stone', 'missing authored inventory items return the synthesized item');
+    assert.equal(authoredItem.slot, 37, 'authored placement reserves the first empty slot in 36..43');
+    assert.equal(f.bot.inventory.slots[37], null, 'the synthesized authored item is usable even before the slot echo');
+    assert.equal(scaffoldItem.name, 'dirt');
+    assert.equal(scaffoldItem.slot, 44, 'temporary dirt remains isolated in slot 44');
+    assert.equal(f.bot.inventory.slots[36], authoredStack, 'pre-existing authored hotbar items are untouched');
+    assert.deepEqual(acknowledgedSlots, [37, 44], 'each allocation waits for its server slot acknowledgment');
+
+    await allocator.cleanup();
+
+    assert.equal(f.bot.inventory.slots[36], authoredStack, 'the original authored slot remains intact');
+    assert.equal(f.bot.inventory.slots[37], null, 'the synthesized authored slot is cleared');
+    assert.equal(f.bot.inventory.slots[44], previousScaffoldStack, 'the original scaffold-slot item is restored');
+    assert.deepEqual(acknowledgedSlots, [37, 44, 44], 'restoring the scaffold slot waits for acknowledgment');
 });
 
 test('creative slot update timeout removes its listener and prevents placement', async (t) => {
