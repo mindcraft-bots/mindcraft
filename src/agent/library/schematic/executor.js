@@ -188,13 +188,17 @@ function temporaryStateMatches(snapshot, state) {
     return Boolean(snapshot && snapshot.name === persistedStateName(state));
 }
 
-function temporaryBlockSupportsSensitiveFinalCell(bot, position, plan) {
-    return plan.cells.some((cell) => {
+function sensitiveFinalCellSupportedByTemporary(bot, position, plan) {
+    return plan.cells.find((cell) => {
         if (schematicAirNames.has(cell.name) || Math.abs(cell.position.x - position.x) +
             Math.abs(cell.position.y - position.y) + Math.abs(cell.position.z - position.z) !== 1) return false;
         const definition = bot.registry?.blocksByStateId?.[cell.stateId];
         return definition?.gravity === true || definition?.falling === true || dependentSchematicBlock(cell.name);
-    });
+    }) ?? null;
+}
+
+function temporaryBlockSupportsSensitiveFinalCell(bot, position, plan) {
+    return Boolean(sensitiveFinalCellSupportedByTemporary(bot, position, plan));
 }
 
 function temporaryBlockIsBotFooting(bot, position) {
@@ -249,14 +253,18 @@ function temporaryBlockOccupiesBotBody(bot, position) {
         feet.z + halfWidth > position.z && feet.z - halfWidth < position.z + 1;
 }
 
-function temporaryBlockSupportsOwnedTemporary(position, entry, entries, bot, Vec3Class) {
+function ownedTemporarySupportedByBlock(position, entry, entries, bot, Vec3Class) {
     const entryIndex = entries.indexOf(entry);
-    return entries.slice(entryIndex + 1).some((dependent) => {
+    return entries.slice(entryIndex + 1).find((dependent) => {
         if (!['confirmed_placed', 'removal_pending'].includes(dependent.status) ||
             Math.abs(dependent.position.x - position.x) + Math.abs(dependent.position.y - position.y) +
             Math.abs(dependent.position.z - position.z) !== 1) return false;
         return temporaryStateMatches(readExact(bot, Vec3Class, dependent.position), dependent.expectedState);
-    });
+    }) ?? null;
+}
+
+function temporaryBlockSupportsOwnedTemporary(position, entry, entries, bot, Vec3Class) {
+    return Boolean(ownedTemporarySupportedByBlock(position, entry, entries, bot, Vec3Class));
 }
 
 function temporaryPriorIsAir(state) {
@@ -1012,28 +1020,68 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     const removeAccessTemporaryBlock = async ({ position, expectedState, supportedPosition } = {}) => {
         check();
         const entry = temporaryBlocks.find((candidateEntry) => positionKey(candidateEntry.position) === positionKey(position));
+        let dependentCell = null;
+        const safeStateName = (state) => {
+            const name = persistedStateName(state);
+            return /^[a-z0-9_.:-]{1,128}$/i.test(name) ? name : null;
+        };
+        const formatPosition = (point) => {
+            const safePosition = diagnosticPosition(point);
+            return safePosition ? `${safePosition.x},${safePosition.y},${safePosition.z}` : 'unavailable';
+        };
+        const removalFailure = (reason, { observedSupport = null, targetState = null, targetStatus = 'unobserved',
+            relatedCell = null, relatedTemporary = null } = {}) => {
+            const botPosition = diagnosticPosition(bot?.entity?.position);
+            const botFooting = temporaryBlockIsBotFooting(bot, position);
+            const botBodyOverlap = temporaryBlockOccupiesBotBody(bot, position);
+            const evidence = Object.freeze({
+                reason,
+                support: Object.freeze({ position: diagnosticPosition(position), entryStatus: entry?.status ?? 'missing',
+                    expectedState: safeStateName(expectedState), observedState: safeStateName(observedSupport?.name) }),
+                target: Object.freeze({ position: diagnosticPosition(supportedPosition),
+                    expectedState: safeStateName(dependentCell?.name), observedState: safeStateName(targetState?.name), status: targetStatus }),
+                bot: Object.freeze({ position: botPosition, onSupport: botFooting, bodyOverlapsSupport: botBodyOverlap }),
+                ...(relatedCell ? { relatedCell: Object.freeze({ position: diagnosticPosition(relatedCell.position),
+                    state: safeStateName(relatedCell.name) }) } : {}),
+                ...(relatedTemporary ? { relatedTemporary: Object.freeze({
+                    position: diagnosticPosition(relatedTemporary.position), status: relatedTemporary.status }) } : {}),
+            });
+            const error = executionError('SCHEMATIC_CLEANUP_UNRESOLVED',
+                `Temporary support removal blocked: ${reason}; support=${formatPosition(position)}; ` +
+                `target=${formatPosition(supportedPosition)}; entryStatus=${entry?.status ?? 'missing'}; ` +
+                `botPosition=${formatPosition(botPosition)}; botFooting=${botFooting}; botBodyOverlap=${botBodyOverlap}`);
+            error.details = { temporaryRemoval: evidence };
+            return error;
+        };
         if (temporaryBlockIsBotFooting(bot, position) || temporaryBlockOccupiesBotBody(bot, position)) {
             if (typeof ensureAccess !== 'function') {
-                throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED',
-                    `Safe retreat is unavailable before removing temporary support at ${positionKey(position)}`);
+                throw removalFailure('safe_retreat_unavailable');
             }
             await ensureAccess(Object.freeze({ bot, position, purpose: 'scaffold-retreat', forceMovement: true,
                 Vec3Class, reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
                     temporaryBlocks, bot, planOptions), validateLifecycle: check }));
             check();
             if (temporaryBlockIsBotFooting(bot, position) || temporaryBlockOccupiesBotBody(bot, position)) {
-                throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED',
-                    `Safe retreat did not clear the bot from temporary support at ${positionKey(position)}`);
+                throw removalFailure('bot_still_overlaps_support_after_retreat');
             }
         }
         const observedSupport = readExact(bot, Vec3Class, position);
-        if (!entry || entry.status !== 'confirmed_placed' || !temporaryStateMatches(observedSupport, expectedState) ||
-            temporaryBlockIsProtected(observedSupport)) {
-            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `Temporary vertical support is not owned and confirmed at ${positionKey(position)}`);
+        if (!entry) throw removalFailure('temporary_entry_missing', { observedSupport });
+        if (entry.status !== 'confirmed_placed') {
+            throw removalFailure('temporary_entry_not_confirmed_placed', { observedSupport });
         }
-        const dependentCell = candidate.site.plan.cells.find((cell) => positionKey(cell.position) === positionKey(supportedPosition));
-        const dependentCellIsPresent = () => Boolean(dependentCell &&
-            readExact(bot, Vec3Class, dependentCell.position).name === dependentCell.name);
+        if (!temporaryStateMatches(observedSupport, expectedState)) {
+            throw removalFailure('support_state_does_not_match_expected', { observedSupport });
+        }
+        if (temporaryBlockIsProtected(observedSupport)) {
+            throw removalFailure('support_is_protected', { observedSupport });
+        }
+        dependentCell = candidate.site.plan.cells.find((cell) => positionKey(cell.position) === positionKey(supportedPosition));
+        const readDependentCell = () => dependentCell ? readExact(bot, Vec3Class, dependentCell.position) : null;
+        const dependentCellIsPresent = () => {
+            const current = readDependentCell();
+            return Boolean(dependentCell && current?.name === dependentCell.name);
+        };
         const directVerticalSupport = dependentCell?.properties?.axis === 'y' && dependentCell.position.x === position.x &&
             dependentCell.position.y === position.y + 1 && dependentCell.position.z === position.z;
         const bottomOfVerticalSupportStack = dependentCell?.properties?.axis === 'y' && dependentCell.position.x === position.x &&
@@ -1046,15 +1094,32 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 (/slab$/.test(dependentName) && dependentCell.properties?.type === 'top')) &&
             dependentCell.position.y === position.y &&
             Math.abs(dependentCell.position.x - position.x) + Math.abs(dependentCell.position.z - position.z) === 1;
-        if (!dependentCell || (!directVerticalSupport && !bottomOfVerticalSupportStack && !directHorizontalTopPerimeterSupport) ||
-            !dependentCellIsPresent() ||
-            temporaryBlockIsBotFooting(bot, position) || temporaryBlockSupportsOwnedTemporary(position, entry, temporaryBlocks, bot, Vec3Class) ||
-            temporaryBlockSupportsSensitiveFinalCell(bot, position, candidate.site.plan)) {
-            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `Temporary vertical support is unsafe to remove at ${positionKey(position)}`);
+        if (!dependentCell) throw removalFailure('supported_target_missing', { observedSupport, targetStatus: 'missing' });
+        if (!directVerticalSupport && !bottomOfVerticalSupportStack && !directHorizontalTopPerimeterSupport) {
+            throw removalFailure('support_is_not_an_approved_target_neighbor', { observedSupport, relatedCell: dependentCell });
+        }
+        const observedTarget = readDependentCell();
+        if (observedTarget?.name !== dependentCell.name) {
+            throw removalFailure('authored_target_is_not_present', { observedSupport, targetState: observedTarget,
+                targetStatus: observedTarget ? 'state_mismatch' : 'unavailable' });
+        }
+        if (temporaryBlockIsBotFooting(bot, position)) {
+            throw removalFailure('support_is_bot_footing', { observedSupport, targetState: observedTarget, targetStatus: 'present' });
+        }
+        const ownedTemporarySupport = ownedTemporarySupportedByBlock(position, entry, temporaryBlocks, bot, Vec3Class);
+        if (ownedTemporarySupport) {
+            throw removalFailure('support_has_unresolved_temporary_dependent', { observedSupport, targetState: observedTarget,
+                targetStatus: 'present', relatedTemporary: ownedTemporarySupport });
+        }
+        const sensitiveFinalCell = sensitiveFinalCellSupportedByTemporary(bot, position, candidate.site.plan);
+        if (sensitiveFinalCell) {
+            throw removalFailure('support_has_sensitive_final_dependent', { observedSupport, targetState: observedTarget,
+                targetStatus: 'present', relatedCell: sensitiveFinalCell });
         }
         if (await hasTemporaryOwnership(Object.freeze({ bot, record: temporaryRecord,
             entry: Object.freeze({ ...entry }), observed: readExact(bot, Vec3Class, position), recovery: false })) !== true) {
-            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `Temporary vertical support ownership is unverified at ${positionKey(position)}`);
+            throw removalFailure('temporary_ownership_is_unverified', { observedSupport, targetState: observedTarget,
+                targetStatus: 'present' });
         }
         entry.status = 'removal_pending';
         temporaryRecord = freezeTemporaryRecord(temporaryRecord, temporaryBlocks);
@@ -1065,13 +1130,32 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const validateBeforeDig = async () => {
             check();
             const current = readExact(bot, Vec3Class, position);
-            if (!temporaryStateMatches(current, entry.expectedState) || temporaryBlockIsProtected(current) ||
-                temporaryBlockIsBotFooting(bot, position) || temporaryBlockOccupiesBotBody(bot, position) ||
-                temporaryBlockSupportsOwnedTemporary(position, entry, temporaryBlocks, bot, Vec3Class) ||
-                !dependentCellIsPresent() ||
-                await hasTemporaryOwnership(Object.freeze({ bot, record: temporaryRecord, entry: Object.freeze({ ...entry }),
-                    observed: current, recovery: false })) !== true) {
-                throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `Temporary vertical support changed before removal at ${positionKey(position)}`);
+            if (!temporaryStateMatches(current, entry.expectedState)) {
+                throw removalFailure('support_state_changed_before_dig', { observedSupport: current });
+            }
+            if (temporaryBlockIsProtected(current)) {
+                throw removalFailure('support_became_protected_before_dig', { observedSupport: current });
+            }
+            if (temporaryBlockIsBotFooting(bot, position)) {
+                throw removalFailure('support_became_bot_footing_before_dig', { observedSupport: current });
+            }
+            if (temporaryBlockOccupiesBotBody(bot, position)) {
+                throw removalFailure('support_overlaps_bot_body_before_dig', { observedSupport: current });
+            }
+            const remainingTemporarySupport = ownedTemporarySupportedByBlock(position, entry, temporaryBlocks, bot, Vec3Class);
+            if (remainingTemporarySupport) {
+                throw removalFailure('support_has_unresolved_temporary_dependent_before_dig', { observedSupport: current,
+                    relatedTemporary: remainingTemporarySupport });
+            }
+            const currentTarget = readDependentCell();
+            if (currentTarget?.name !== dependentCell.name) {
+                throw removalFailure('authored_target_changed_before_dig', { observedSupport: current, targetState: currentTarget,
+                    targetStatus: currentTarget ? 'state_mismatch' : 'unavailable' });
+            }
+            if (await hasTemporaryOwnership(Object.freeze({ bot, record: temporaryRecord, entry: Object.freeze({ ...entry }),
+                observed: current, recovery: false })) !== true) {
+                throw removalFailure('temporary_ownership_changed_before_dig', { observedSupport: current, targetState: currentTarget,
+                    targetStatus: 'present' });
             }
             check();
         };
@@ -1083,8 +1167,10 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         check();
         await settle({ bot, position, temporary: true, phase: 'remove' });
         check();
-        if (!schematicAirNames.has(readExact(bot, Vec3Class, position).name)) {
-            throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `Temporary vertical support removal was not confirmed at ${positionKey(position)}`);
+        const removedSupport = readExact(bot, Vec3Class, position);
+        if (!schematicAirNames.has(removedSupport.name)) {
+            throw removalFailure('support_removal_was_not_confirmed', { observedSupport: removedSupport, targetState: readDependentCell(),
+                targetStatus: 'present' });
         }
         entry.status = 'removed';
         temporaryRecord = freezeTemporaryRecord(temporaryRecord, temporaryBlocks);
@@ -1592,7 +1678,12 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             completedWork: Object.freeze([...completed].sort((a, b) => a - b)) });
     } catch (error) {
         try { await cleanupOnce(); } catch (cleanupError) {
-            throw new AggregateError([error, cleanupError], 'Schematic operation and cleanup both failed');
+            const combined = new AggregateError([error, cleanupError], 'Schematic operation and cleanup both failed');
+            const details = {};
+            if (error?.details) details.operation = error.details;
+            if (cleanupError?.details) details.cleanup = cleanupError.details;
+            if (Object.keys(details).length) combined.details = details;
+            throw combined;
         }
         throw error;
     } finally {
