@@ -27,7 +27,7 @@ import { continueRememberedSchematic } from '../library/schematic/continuation.j
 import { createSchematicOperationMemory, SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from '../library/schematic/operation-memory.js';
 import { findSchematicSites } from '../library/schematic/site-finder.js';
 import { createSchematicSiteMemory } from '../library/schematic/site-memory.js';
-import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchematicAttemptIdentityCurrent } from '../library/schematic/site-validation.js';
+import { captureSchematicAttemptIdentity, isSchematicAttemptIdentityCurrent } from '../library/schematic/site-validation.js';
 import { getSessionGeneration } from '../../mindcraft/sessions.js';
 import { Vec3 } from 'vec3';
 import pf from 'mineflayer-pathfinder';
