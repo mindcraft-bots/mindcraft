@@ -669,6 +669,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     let temporaryBlocks = [];
     const invalidatedTemporaryOwnership = new Set();
     const confirmedTemporaryStates = new Map();
+    let pendingAccessRemovals = [];
     const onTemporaryBlockUpdate = (oldBlock, newBlock) => {
         const position = newBlock?.position ?? oldBlock?.position;
         if (!position || !['x', 'y', 'z'].every((axis) => Number.isSafeInteger(position[axis]))) return;
@@ -1180,6 +1181,32 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         check();
     };
 
+    const queueAccessTemporaryBlockRemoval = (request = {}) => {
+        check();
+        pendingAccessRemovals.push(Object.freeze({ ...request,
+            ...(request.position ? { position: Object.freeze({ ...request.position }) } : {}) }));
+    };
+    const preservePendingAccessSupports = () => {
+        for (const request of pendingAccessRemovals) {
+            if (request.position) invalidatedTemporaryOwnership.add(positionKey(request.position));
+        }
+        pendingAccessRemovals = [];
+    };
+    const removeConfirmedAccessSupports = async () => {
+        const requests = pendingAccessRemovals;
+        pendingAccessRemovals = [];
+        for (let index = 0; index < requests.length; index++) {
+            try {
+                await removeAccessTemporaryBlock(requests[index]);
+            } catch (error) {
+                for (const request of requests.slice(index)) {
+                    if (request.position) invalidatedTemporaryOwnership.add(positionKey(request.position));
+                }
+                throw error;
+            }
+        }
+    };
+
     try {
         if (operationMemory) {
             if ((!operationMemoryIdentity && typeof operationMemory.beginOperation !== 'function') ||
@@ -1617,13 +1644,14 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     throw executionError('SCHEMATIC_SITE_CHANGED', `Schematic target changed immediately before placement at ${cell.position.x},${cell.position.y},${cell.position.z}`);
                 }
                 const adjacentGates = adjacentGatesBeforeWallPlacement(cell);
+                pendingAccessRemovals = [];
                 const placementResult = await placeCell(Object.freeze({ bot, cell, position: cell.position, Vec3Class, sourceIdentity,
                     validateLifecycle: check,
                     ...(typeof ensureAccess === 'function' ? { placeTemporaryBlock: placeAccessTemporaryBlock,
                         temporaryBlockLimit: SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS - temporaryBlocks.length,
                         reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
                             temporaryBlocks, bot, planOptions) } : {}),
-                    ...(typeof removeTemporaryBlock === 'function' ? { removeAccessTemporaryBlock } : {}) }));
+                    ...(typeof removeTemporaryBlock === 'function' ? { removeAccessTemporaryBlock: queueAccessTemporaryBlockRemoval } : {}) }));
                 check();
                 await settle({ bot, cell, position: cell.position });
                 check();
@@ -1652,6 +1680,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                 executionSnapshots[cell.index] = placed;
                 completed.add(cell.index);
                 refreshGatesAfterWallPlacement(adjacentGates);
+                await removeConfirmedAccessSupports();
                 currentMaterial = cell.name;
                 }
         }
@@ -1677,6 +1706,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             ...(continuationCandidate ? { firstMissingIndex } : {}),
             completedWork: Object.freeze([...completed].sort((a, b) => a - b)) });
     } catch (error) {
+        preservePendingAccessSupports();
         try { await cleanupOnce(); } catch (cleanupError) {
             const combined = new AggregateError([error, cleanupError], 'Schematic operation and cleanup both failed');
             const details = {};

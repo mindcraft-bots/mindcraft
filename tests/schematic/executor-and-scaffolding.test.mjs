@@ -847,7 +847,7 @@ test('elevated execution journals, confirms bottom-to-top pillar placement, buil
     assert.equal(f.world.get('0,66,0').name, 'stone', 'final schematic blocks survive temporary cleanup');
 });
 
-test('immediate support removal reports its exact guards and permits safe authored adjacency after retreat', async (t) => {
+test('deferred support removal reports its exact guards and permits safe authored adjacency after confirmation', async (t) => {
     const scenarios = [
         { name: 'safe authored target adjacency with retreat', footing: true, retreat: 'move', expected: null },
         { name: 'stalled bot-footing retreat', footing: true, retreat: 'stay', expected: 'bot_still_overlaps_support_after_retreat' },
@@ -867,17 +867,18 @@ test('immediate support removal reports its exact guards and permits safe author
         const root = await temporaryRoot(t2);
         const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
         const retreats = [];
+        const forcedRetreats = [];
         const removals = [];
-        let rejection = null;
         let failure = null;
         try {
             await executeSchematic(f.bot, f.schematic, {
                 Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
                 placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
                 operationRecord: testOperationRecord(`immediate-remove-${scenario.name.replaceAll(' ', '-')}`),
-                ensureAccess: ({ position, purpose }) => {
+                ensureAccess: ({ position, purpose, forceMovement }) => {
                     if (purpose === 'scaffold-retreat') {
                         retreats.push(pointKey(position));
+                        if (forceMovement) forcedRetreats.push(pointKey(position));
                         if (scenario.retreat === 'move') f.bot.entity.position = { x: 2.5, y: 64, z: 0.5 };
                     }
                     return true;
@@ -892,16 +893,8 @@ test('immediate support removal reports its exact guards and permits safe author
                         f.world.set(pointKey(position), { ...f.block(cell.name), properties, getProperties: () => properties });
                     }
                     if (scenario.footing) f.bot.entity.position = { x: 0.5, y: 66, z: 0.5 };
-                    const retreatStart = retreats.length;
-                    const removalStart = removals.length;
-                    try {
-                        await removeAccessTemporaryBlock({ position: { x: 0, y: 65, z: 0 },
-                            expectedState: 'cobblestone', supportedPosition: scenario.targetPosition ?? position });
-                    } catch (error) {
-                        rejection = { error, support: f.world.get('0,65,0')?.name,
-                            retreats: retreats.slice(retreatStart), removals: removals.slice(removalStart) };
-                        throw error;
-                    }
+                    await removeAccessTemporaryBlock({ position: { x: 0, y: 65, z: 0 },
+                        expectedState: 'cobblestone', supportedPosition: scenario.targetPosition ?? position });
                 },
                 removeTemporaryBlock: async ({ position, validateBeforeDig }) => {
                     removals.push(pointKey(position));
@@ -917,25 +910,31 @@ test('immediate support removal reports its exact guards and permits safe author
         if (scenario.expected === null) {
             assert.equal(failure, null);
             assert.deepEqual(retreats, ['0,65,0']);
+            assert.deepEqual(forcedRetreats, ['0,65,0']);
             assert.equal(f.world.get('0,66,0').name, blockName);
             assert.equal(f.world.get('0,65,0').name, 'air', 'the authored target remains safely adjacent after support removal');
             return;
         }
 
-        assert.ok(failure, 'the unsafe immediate-removal guard rejects');
+        assert.ok(failure, 'the unsafe or unconfirmed support removal rejects');
         const operationError = failure.errors?.[0] ?? failure;
-        assert.ok(rejection, 'the immediate removal itself rejects');
-        assert.equal(rejection.error, operationError);
+        if (scenario.omitTarget) {
+            assert.equal(operationError.code, 'SCHEMATIC_EDIT_UNCERTAIN', 'the authored target must settle before support cleanup');
+            assert.equal(f.world.get('0,65,0').name, 'cobblestone');
+            assert.deepEqual(removals, []);
+            return;
+        }
         assert.equal(operationError.code, 'SCHEMATIC_CLEANUP_UNRESOLVED');
         assert.equal(operationError.details.temporaryRemoval.reason, scenario.expected);
         assert.deepEqual(operationError.details.temporaryRemoval.support.position, { x: 0, y: 65, z: 0 });
         assert.deepEqual(operationError.details.temporaryRemoval.bot.position,
             scenario.footing ? { x: 0.5, y: 66, z: 0.5 } : null);
         assert.equal(operationError.details.temporaryRemoval.support.entryStatus, 'confirmed_placed');
-        assert.equal(rejection.support, 'cobblestone', 'the support remains at the immediate rejection');
-        assert.deepEqual(rejection.removals, [], 'the immediate guard never attempts removal');
+        assert.equal(f.world.get('0,65,0').name, 'cobblestone', 'the support remains at the deferred rejection');
+        assert.deepEqual(removals, [], 'the guard never attempts removal');
         if (scenario.expected === 'bot_still_overlaps_support_after_retreat') {
-            assert.deepEqual(rejection.retreats, ['0,65,0']);
+            assert.deepEqual(forcedRetreats, ['0,65,0'], 'the deferred-removal guard forces one retreat');
+            assert.deepEqual(retreats, ['0,65,0', '0,63,0', '0,65,0'], 'failure cleanup also attempts safe retreats');
             assert.equal(operationError.details.temporaryRemoval.bot.onSupport, true);
             assert.equal(operationError.details.temporaryRemoval.bot.bodyOverlapsSupport, false);
         }
@@ -1615,6 +1614,15 @@ function minimalSponge(state = 'stone', width = 1) {
         tag(2, 'Width', short(width)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
         tag(3, 'PaletteMax', int(1)), compound('Palette', [tag(3, `minecraft:${state}`, int(0))]),
         byteArray('BlockData', Array(width).fill(0))]);
+}
+
+function minimalSpongeCells(states) {
+    const palette = [...new Set(states)];
+    return compound('', [tag(3, 'Version', int(2)), tag(3, 'DataVersion', int(1234)),
+        tag(2, 'Width', short(states.length)), tag(2, 'Height', short(1)), tag(2, 'Length', short(1)),
+        tag(3, 'PaletteMax', int(palette.length)),
+        compound('Palette', palette.map((state, index) => tag(3, `minecraft:${state}`, int(index)))),
+        byteArray('BlockData', states.map((state) => palette.indexOf(state)))]);
 }
 
 function groundedColumn(x, z, top = 63) {
@@ -3047,6 +3055,67 @@ test('first-layer top stairs journal a temporary horizontal dirt support when on
     assert.equal(f.world.get('0,64,0'), 'jungle_stairs');
 });
 
+test('translated search places adjacent authored cells once and cleans only its owned side support', async (t) => {
+    const createFixture = async () => {
+        const world = new Map([
+            ['0,64,0', 'water'],
+            ['1,64,0', 'chest'],
+            ...[-2, -1, 0, 1].map((x) => [`${x},63,-1`, 'stone']),
+        ]);
+        const f = await productionBuildFixture(t, world, { allowTemporaryRemoval: true });
+        const asset = path.join(f.root, 'pack', 'house', '1.21.6.schem');
+        await fs.writeFile(asset, minimalSpongeCells(['jungle_stairs[facing=east,half=top]', 'short_grass']));
+
+        const stairs = f.bot.registry.blocksByName.jungle_stairs;
+        stairs.states = [{ name: 'facing', type: 'enum', values: ['north', 'east', 'south', 'west'] },
+            { name: 'half', type: 'enum', values: ['top', 'bottom'] }];
+        stairs.schematicStates = [{ stateId: stairs.stateId, properties: { facing: 'east', half: 'top' } }];
+        useVersion(f.bot.version);
+        const registry = minecraftData(f.bot.version);
+        for (const name of ['dirt', 'jungle_stairs', 'short_grass']) {
+            const item = registry.itemsByName[name];
+            f.bot.registry.itemsByName[name] = item;
+            f.bot.registry.items[item.id] = item;
+        }
+        f.bot.inventory.items = () => ['dirt', 'jungle_stairs', 'short_grass'].map((name) => ({
+            type: registry.itemsByName[name].id, count: 1,
+        }));
+        f.bot.inventory.findInventoryItem = (name) => ['dirt', 'jungle_stairs', 'short_grass'].includes(name)
+            ? { name } : null;
+
+        const placements = [];
+        const basePlaceBlock = f.bot.placeBlock.bind(f.bot);
+        const recordPlacement = (reference, face) => {
+            placements.push({ name: f.bot.equippedName,
+                target: { x: reference.position.x + face.x, y: reference.position.y + face.y,
+                    z: reference.position.z + face.z } });
+            return basePlaceBlock(reference, face);
+        };
+        f.bot.placeBlock = recordPlacement;
+        f.bot._genericPlace = (reference, face) => recordPlacement(reference, face);
+        return { ...f, placements };
+    };
+    const request = () => buildCommand('!buildSchematic', { pack: 'pack', name: 'house',
+        x: 0, y: 64, z: 0, search: true, radius: 1, strategy: 'all' });
+
+    const f = await createFixture();
+    const result = await executeCommand(f.agent, request());
+    assert.match(result, /completed .* at 0,64,-1/);
+    assert.deepEqual(f.placements, [
+        { name: 'short_grass', target: { x: 1, y: 64, z: -1 } },
+        { name: 'dirt', target: { x: -1, y: 64, z: -1 } },
+        { name: 'jungle_stairs', target: { x: 0, y: 64, z: -1 } },
+    ]);
+    assert.equal(f.world.get('0,64,-1'), 'jungle_stairs');
+    assert.equal(f.world.get('1,64,-1'), 'short_grass', 'the adjacent authored cell retains its own palette name');
+    assert.equal(f.world.get('-1,64,-1'), 'air', 'only the owned temporary side support is removed');
+    assert.deepEqual(f.events.filter((event) => ['place', 'dig'].includes(event)),
+        ['place', 'place', 'place', 'dig'], 'the owned support is placed and removed after both authored cells');
+    assert.equal(f.world.get('0,64,0'), 'water', 'the hazardous liquid that rejects the requested origin remains protected');
+    assert.equal(f.world.get('1,64,0'), 'chest', 'the external block that rejects the requested origin remains protected');
+    assert.equal(f.world.has('0,64,-2'), false, 'the executor does not apply the selected search translation twice');
+});
+
 test('isolated top-half slabs use and remove a journaled temporary horizontal support', async (t) => {
     const f = await productionBuildFixture(t, new Map([
         ['0,63,0', 'stone'], ['-1,63,0', 'stone'], ['-2,63,0', 'stone'],
@@ -3093,6 +3162,75 @@ test('isolated top-half slabs use and remove a journaled temporary horizontal su
     assert.deepEqual(f.events.slice(-3), ['place', 'place', 'dig']);
     assert.equal(f.world.get('-1,64,0'), 'air', 'the owned temporary support is removed after slab placement');
     assert.equal(f.world.get('0,64,0'), 'jungle_slab');
+});
+
+test('temporary slab support waits for settled target confirmation and remains journaled when confirmation is absent', async (t) => {
+    const makeFixture = async (subtest, confirmTarget) => {
+        const f = await productionBuildFixture(subtest, new Map([
+            ['0,63,0', 'stone'], ['-1,63,0', 'stone'], ['-2,63,0', 'stone'],
+        ]), { schematicState: 'jungle_slab[type=top]', allowTemporaryRemoval: true });
+        const slab = f.bot.registry.blocksByName.jungle_slab;
+        slab.states = [{ name: 'type', type: 'enum', values: ['bottom', 'top', 'double'] }];
+        slab.schematicStates = [{ stateId: slab.stateId, properties: { type: 'top' } }];
+        useVersion(f.bot.version);
+        const registry = minecraftData(f.bot.version);
+        for (const name of ['dirt', 'jungle_slab']) {
+            const item = registry.itemsByName[name];
+            f.bot.registry.itemsByName[name] = item;
+            f.bot.registry.items[item.id] = item;
+        }
+        f.bot.inventory.items = () => [
+            { type: registry.itemsByName.dirt.id, count: 1 },
+            { type: registry.itemsByName.jungle_slab.id, count: 1 },
+        ];
+        f.bot.inventory.findInventoryItem = (name) => ['dirt', 'jungle_slab'].includes(name) ? { name } : null;
+        const placeBlock = f.bot.placeBlock.bind(f.bot);
+        f.bot.placeBlock = (reference, face) => {
+            if (f.bot.equippedName !== 'jungle_slab') return placeBlock(reference, face);
+            const position = { x: reference.position.x + face.x, y: reference.position.y + face.y,
+                z: reference.position.z + face.z };
+            f.events.push('place-target');
+            if (confirmTarget) setTimeout(() => {
+                f.world.set(`${position.x},${position.y},${position.z}`, 'jungle_slab');
+                f.events.push('target-confirmed');
+            }, 15);
+            return Promise.resolve();
+        };
+        f.bot._genericPlace = (reference, face) => f.bot.placeBlock(reference, face);
+        const dig = f.bot.dig.bind(f.bot);
+        f.bot.dig = (block) => {
+            assert.equal(f.world.get('0,64,0'), 'jungle_slab', 'support removal waits for the authored target state');
+            return dig(block);
+        };
+        return f;
+    };
+
+    await t.test('delayed block update', async (subtest) => {
+        const f = await makeFixture(subtest, true);
+        const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+            pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+        }));
+
+        assert.match(result, /completed/);
+        assert.ok(f.events.indexOf('target-confirmed') < f.events.indexOf('dig'),
+            'the target update arrives before the support is dug');
+        assert.equal(f.world.get('-1,64,0'), 'air', 'the owned support is eventually removed');
+        assert.equal((await f.memory.read()).record.temporaryBlocks[0].status, 'removed');
+    });
+
+    await t.test('target remains air', async (subtest) => {
+        const f = await makeFixture(subtest, false);
+        const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+            pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+        }));
+
+        assert.doesNotMatch(result, /completed/);
+        assert.equal(f.counts().digs, 0, 'an unconfirmed target never authorizes support removal');
+        assert.equal(f.world.get('0,64,0') ?? 'air', 'air');
+        assert.equal(f.world.get('-1,64,0'), 'dirt', 'the unresolved support remains available for recovery');
+        const saved = (await f.memory.read()).record;
+        assert.equal(saved.temporaryBlocks[0].status, 'confirmed_placed', 'the recovery journal retains the support obligation');
+    });
 });
 
 test('single temporary slab support retreats before removal and stays intact when retreat is unsafe', async (t) => {
