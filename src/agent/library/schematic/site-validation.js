@@ -322,7 +322,10 @@ export function captureSchematicBlockState(bot, block, position) {
     }
     let attached;
     try {
-        attached = JSON.stringify([block.entity ?? null, block.blockEntity ?? null, block._blockEntity ?? null, block.nbt ?? null]);
+        const data = [block.entity ?? null, block.blockEntity ?? null, block._blockEntity ?? null, block.nbt ?? null];
+        if (block.attached != null && block.attached !== false && block.attached !== '[null,null,null,null]' &&
+            !(Array.isArray(block.attached) && block.attached.every((value) => value == null))) data.push(block.attached);
+        attached = JSON.stringify(data);
     } catch {
         throw siteError('SCHEMATIC_SITE_UNSAFE', `Attached block data is unreadable at ${position.x},${position.y},${position.z}`,
             unavailableEvidence(position));

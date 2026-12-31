@@ -10,7 +10,7 @@ import minecraftData from 'minecraft-data';
 import pathfinderPlugin from 'mineflayer-pathfinder';
 import { buildCommand, executeCommand } from '../../src/agent/commands/index.js';
 import { createSchematicCreativeItemAllocator, createSchematicReachAccessAdapter,
-    verifyTemporaryOwnership } from '../../src/agent/commands/actions.js';
+    removeTemporarySchematicBlock, verifyTemporaryOwnership } from '../../src/agent/commands/actions.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 import { resolveSchematicPlacementItemName } from '../../src/agent/library/schematic/placement-item.js';
 import { cancelSchematicExecution, executeSchematic } from '../../src/agent/library/schematic/executor.js';
@@ -2988,6 +2988,125 @@ test('isolated top-half slabs use and remove a journaled temporary horizontal su
     assert.deepEqual(f.events.slice(-3), ['place', 'place', 'dig']);
     assert.equal(f.world.get('-1,64,0'), 'air', 'the owned temporary support is removed after slab placement');
     assert.equal(f.world.get('0,64,0'), 'jungle_slab');
+});
+
+test('single temporary slab support retreats before removal and stays intact when retreat is unsafe', async (t) => {
+    for (const scenario of ['safe', 'stalled', 'attached', 'entity', 'blockEntity', '_blockEntity', 'nbt', 'registryBlockEntity',
+        'registryBlockEntityType', 'waterlogged']) {
+        await t.test(scenario, async (t2) => {
+            let hazardActive = false;
+            let attachedReads = 0;
+            const f = await productionBuildFixture(t2, new Map([
+                ['0,63,0', 'stone'], ['-1,63,0', 'stone'], ['-2,63,0', 'stone'],
+            ]), { schematicState: 'jungle_slab[type=top]', allowTemporaryRemoval: true,
+                botPosition: { x: -0.5, y: 65, z: 0.5 },
+                onFly: ({ bot, position, world }) => {
+                    if (scenario === 'stalled') return;
+                    bot.entity.position = { ...position };
+                    if (world.get('-1,64,0') === 'dirt') hazardActive = true;
+                } });
+            const blockAt = f.bot.blockAt.bind(f.bot);
+            f.bot.blockAt = (position) => {
+                const block = blockAt(position);
+                if (!hazardActive || position.x !== -1 || position.y !== 64 || position.z !== 0) return block;
+                if (scenario === 'attached') {
+                    block.attached = true;
+                    attachedReads++;
+                }
+                if (['entity', 'blockEntity', '_blockEntity', 'nbt'].includes(scenario)) block[scenario] = { unsafe: true };
+                if (scenario === 'waterlogged') block.getProperties = () => ({ waterlogged: true });
+                return block;
+            };
+            if (scenario.startsWith('registry')) {
+                const field = scenario === 'registryBlockEntity' ? 'blockEntity' : 'blockEntityType';
+                Object.defineProperty(f.bot.registry.blocksByName.dirt, field, { get: () => hazardActive ? 'container' : null });
+            }
+            const slab = f.bot.registry.blocksByName.jungle_slab;
+            slab.states = [{ name: 'type', type: 'enum', values: ['bottom', 'top', 'double'] }];
+            slab.schematicStates = [{ stateId: slab.stateId, properties: { type: 'top' } }];
+            useVersion(f.bot.version);
+            const registry = minecraftData(f.bot.version);
+            for (const name of ['dirt', 'jungle_slab']) {
+                const item = registry.itemsByName[name];
+                f.bot.registry.itemsByName[name] = item;
+                f.bot.registry.items[item.id] = item;
+            }
+            f.bot.inventory.items = () => [
+                { type: registry.itemsByName.dirt.id, count: 1 },
+                { type: registry.itemsByName.jungle_slab.id, count: 1 },
+            ];
+            f.bot.inventory.findInventoryItem = (name) => ['dirt', 'jungle_slab'].includes(name) ? { name } : null;
+            f.bot.game.gameMode = 'creative';
+            f.bot.entity.isFlying = true;
+            const placeBlock = f.bot.placeBlock.bind(f.bot);
+            f.bot.placeBlock = (reference, face) => {
+                const wasSupport = f.bot.equippedName === 'dirt';
+                placeBlock(reference, face);
+                if (wasSupport) f.bot.entity.position = { x: -0.5, y: 65, z: 0.5 };
+            };
+            f.bot._genericPlace = (reference, face) => placeBlock(reference, face);
+
+            const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+                pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+            }));
+
+            if (scenario === 'safe') {
+                assert.match(result, /completed/);
+                assert.ok(f.events.indexOf('fly') > f.events.indexOf('place'), 'bounded scaffold retreat steps away before cleanup');
+                assert.equal(f.events.at(-1), 'dig');
+                assert.equal(f.world.get('-1,64,0'), 'air');
+            } else {
+                assert.doesNotMatch(result, /completed/);
+                if (scenario !== 'stalled') assert.ok(hazardActive, 'the hazard appears after retreat');
+                if (scenario === 'attached') {
+                    assert.ok(f.events.indexOf('fly') > f.events.indexOf('place'), 'retreat precedes the attached snapshot');
+                    assert.ok(attachedReads > 0, 'cleanup reads the attached support after retreat');
+                }
+                assert.equal(f.counts().digs, 0, 'cleanup fails closed before digging the hazardous or occupied support');
+                assert.equal(f.world.get('-1,64,0'), 'dirt', 'the journaled support remains in place');
+            }
+            assert.equal(f.world.get('0,64,0'), 'jungle_slab');
+        });
+    }
+});
+
+test('temporary removal adapter rechecks protection after asynchronous validation', async (t) => {
+    for (const cheat of [false, true]) {
+        for (const hazard of ['attached', 'entity', 'blockEntity', '_blockEntity', 'nbt', 'registryBlockEntity',
+            'registryBlockEntityType', 'waterlogged']) {
+            await t.test(`${cheat ? 'cheat' : 'dig'} ${hazard}`, async (t2) => {
+                const position = { x: 0, y: 64, z: 0 };
+                const f = await productionBuildFixture(t2, new Map([['0,64,0', 'dirt']]), {
+                    botPosition: { x: 1.5, y: 64, z: 0.5 }, allowTemporaryRemoval: true,
+                });
+                let hazardActive = false;
+                let chatCalls = 0;
+                f.bot.modes = { isOn: () => cheat };
+                f.bot.chat = () => { chatCalls++; };
+                const blockAt = f.bot.blockAt.bind(f.bot);
+                f.bot.blockAt = (point) => {
+                    const block = blockAt(point);
+                    if (hazardActive && point.x === 0 && point.y === 64 && point.z === 0) {
+                        if (hazard === 'attached') block.attached = true;
+                        if (['entity', 'blockEntity', '_blockEntity', 'nbt'].includes(hazard)) block[hazard] = { unsafe: true };
+                        if (hazard === 'waterlogged') block.getProperties = () => ({ waterlogged: true });
+                    }
+                    return block;
+                };
+                if (hazard.startsWith('registry')) {
+                    const field = hazard === 'registryBlockEntity' ? 'blockEntity' : 'blockEntityType';
+                    Object.defineProperty(f.bot.registry.blocksByName.dirt, field, { get: () => hazardActive ? 'container' : null });
+                }
+                await assert.rejects(removeTemporarySchematicBlock({ bot: f.bot, position, expectedState: 'dirt',
+                    Vec3Class: class { constructor(x, y, z) { Object.assign(this, { x, y, z }); } },
+                    validateLifecycle: () => {}, validateBeforeDig: () => { hazardActive = true; } }),
+                hazard === 'waterlogged' ? /temporary block changed/ : /protected temporary block/);
+                assert.equal(f.counts().digs, 0);
+                assert.equal(chatCalls, 0);
+                assert.equal(f.world.get('0,64,0'), 'dirt');
+            });
+        }
+    }
 });
 
 test('non-cheat open jungle trapdoor activates once after placement', async (t) => {

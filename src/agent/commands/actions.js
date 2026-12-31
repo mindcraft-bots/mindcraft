@@ -21,7 +21,8 @@ import { transformSchematic } from '../library/schematic/transforms.js';
 import { cancelSchematicExecution, executeSchematic } from '../library/schematic/executor.js';
 import { resolveSchematicPlacementOptions } from '../library/schematic/placement-options.js';
 import { evaluateSchematicSite } from '../library/schematic/site-evaluators.js';
-import { isClearableSiteObstruction, isRegisteredSchematicSupportSurface, resolveSchematicCapabilities } from '../library/schematic/site-validation.js';
+import { captureSchematicBlockState, isClearableSiteObstruction, isSchematicSupportSurface,
+    isRegisteredSchematicSupportSurface, resolveSchematicCapabilities } from '../library/schematic/site-validation.js';
 import { continueRememberedSchematic } from '../library/schematic/continuation.js';
 import { createSchematicOperationMemory, SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS } from '../library/schematic/operation-memory.js';
 import { Vec3 } from 'vec3';
@@ -1751,6 +1752,13 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
     if (!temporary) return Object.freeze({ serverDeterminesState: true, placement });
 }
 
+function assertTemporaryRemovalUnprotected(bot, block, position) {
+    const snapshot = captureSchematicBlockState(bot, block, position);
+    if (snapshot.diggable === false || !isSchematicSupportSurface(snapshot)) {
+        throw new Error(`refusing to remove a protected temporary block at ${position.x},${position.y},${position.z}`);
+    }
+}
+
 export async function removeTemporarySchematicBlock({ bot, position, expectedState, Vec3Class,
     validateLifecycle = () => {}, validateBeforeDig, ensureAccess, reviewedSpatialPolicy }) {
     validateLifecycle();
@@ -1762,9 +1770,27 @@ export async function removeTemporarySchematicBlock({ bot, position, expectedSta
     }
     const expectedName = typeof expectedState === 'string' ? expectedState.replace(/^minecraft:/, '') : null;
     const targetPosition = new Vec3Class(position.x, position.y, position.z);
-    const target = bot.blockAt(targetPosition);
+    let target = bot.blockAt(targetPosition);
     if (!target || target.name?.replace(/^minecraft:/, '') !== expectedName) {
         throw new Error(`refusing to remove a changed temporary block at ${position.x},${position.y},${position.z}`);
+    }
+    if (!scaffoldFlightPoseClear(bot, bot.entity?.position, position)) {
+        if (typeof ensureAccess !== 'function') {
+            throw new Error(`safe scaffold retreat is unavailable before removing ${accessPositionKey(position)}`);
+        }
+        const accepted = await ensureAccess({ bot, position, validateLifecycle, purpose: 'scaffold-retreat',
+            reviewedSpatialPolicy, forceMovement: true });
+        validateLifecycle();
+        if (accepted === false || !scaffoldFlightPoseClear(bot, bot.entity?.position, position)) {
+            throw new Error(`safe scaffold retreat did not clear the bot from ${accessPositionKey(position)}`);
+        }
+        if (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
+            throw new Error(`temporary removal target moved outside the 4.5-block eye reach at ${position.x},${position.y},${position.z}`);
+        }
+        target = bot.blockAt(targetPosition);
+        if (!target || target.name?.replace(/^minecraft:/, '') !== expectedName) {
+            throw new Error(`refusing to remove a changed temporary block after retreat at ${position.x},${position.y},${position.z}`);
+        }
     }
     validateLifecycle();
     if (bot.modes?.isOn?.('cheat')) {
@@ -1773,6 +1799,11 @@ export async function removeTemporarySchematicBlock({ bot, position, expectedSta
         if (schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH) {
             throw new Error(`temporary removal target moved outside the 4.5-block eye reach at ${position.x},${position.y},${position.z}`);
         }
+        const finalTarget = bot.blockAt(targetPosition);
+        if (!samePlacementState(target, finalTarget) || finalTarget?.name?.replace(/^minecraft:/, '') !== expectedName) {
+            throw new Error(`temporary block changed immediately before removal at ${position.x},${position.y},${position.z}`);
+        }
+        assertTemporaryRemovalUnprotected(bot, finalTarget, position);
         bot.chat(`/setblock ${position.x} ${position.y} ${position.z} minecraft:air replace`);
         return;
     }
@@ -1792,6 +1823,7 @@ export async function removeTemporarySchematicBlock({ bot, position, expectedSta
     if (!samePlacementState(current, finalTarget) || finalTarget?.name?.replace(/^minecraft:/, '') !== expectedName || finalTarget?.diggable !== true) {
         throw new Error(`temporary block changed immediately before removal at ${position.x},${position.y},${position.z}`);
     }
+    assertTemporaryRemovalUnprotected(bot, finalTarget, position);
     await bot.dig(finalTarget, true);
 }
 

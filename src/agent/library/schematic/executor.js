@@ -2,7 +2,7 @@ import { captureSchematicAttemptIdentity, captureSchematicBlockState, isSchemati
     assertSchematicAttemptCurrent, isClearableSiteObstruction, schematicAirNames, schematicCellMatches,
     schematicCellSatisfied, validateDelicatePlacementSupport, revalidateClearingSchematicSite,
     revalidateDelicateSchematicSite, verifiedSchematicDimensionBounds, resolveSchematicCapabilities,
-    isRegisteredSchematicSupportSurface } from './site-validation.js';
+    isRegisteredSchematicSupportSurface, isSchematicSupportSurface } from './site-validation.js';
 import { revalidateRaiseCompletedSite, revalidateRaiseEdit, revalidateRaiseSchematicSite } from './raise-planner.js';
 import { evaluateSchematicSite } from './site-evaluators.js';
 import { MAX_SCHEMATIC_ELEVATION, resolveSchematicPlacementOptions } from './placement-options.js';
@@ -158,6 +158,10 @@ function readExact(bot, Vec3Class, position) {
     return readExactBlock(bot, Vec3Class, position).snapshot;
 }
 
+function temporaryBlockIsProtected(snapshot) {
+    return snapshot.diggable === false || !isSchematicSupportSurface(snapshot);
+}
+
 function defaultCleanup(bot) {
     bot.stopDigging?.();
     if (typeof bot.pathfinder?.setGoal === 'function') bot.pathfinder.setGoal(null);
@@ -238,10 +242,11 @@ function chooseNextCell(cells, bot, currentMaterial) {
 function temporaryBlockOccupiesBotBody(bot, position) {
     const feet = bot?.entity?.position;
     if (!feet) return false;
-    const x = Math.floor(feet.x);
-    const y = Math.floor(feet.y);
-    const z = Math.floor(feet.z);
-    return position.x === x && position.z === z && (position.y === y || position.y === y + 1);
+    const halfWidth = Number.isFinite(bot.entity.width) && bot.entity.width > 0 ? bot.entity.width / 2 : 0.3;
+    const bodyHeight = Number.isFinite(bot.entity.height) && bot.entity.height > 0 ? bot.entity.height : 1.8;
+    return feet.x + halfWidth > position.x && feet.x - halfWidth < position.x + 1 &&
+        feet.y + bodyHeight > position.y && feet.y < position.y + 1 &&
+        feet.z + halfWidth > position.z && feet.z - halfWidth < position.z + 1;
 }
 
 function temporaryBlockSupportsOwnedTemporary(position, entry, entries, bot, Vec3Class) {
@@ -471,7 +476,7 @@ export async function reconcileSchematicTemporaryBlocks({ bot, memory, memoryIde
         const validateBeforeDig = async () => {
             assertCurrent();
             const current = readExact(bot, Vec3Class, entry.position);
-            if (!temporaryStateMatches(current, entry.expectedState)) {
+            if (!temporaryStateMatches(current, entry.expectedState) || temporaryBlockIsProtected(current)) {
                 throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: temporary block changed after cleanup approach`);
             }
             if (temporaryBlockIsBotFooting(bot, entry.position)) {
@@ -828,7 +833,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                         checkCleanupIdentity();
                         await retreatFromTemporaryFooting(entry.position);
                         const current = readExact(bot, Vec3Class, entry.position);
-                        if (!temporaryStateMatches(current, entry.expectedState)) {
+                        if (!temporaryStateMatches(current, entry.expectedState) || temporaryBlockIsProtected(current)) {
                             throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `${key}: temporary block changed after cleanup approach`);
                         }
                         if (temporaryBlockIsBotFooting(bot, entry.position)) {
@@ -1007,7 +1012,23 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     const removeAccessTemporaryBlock = async ({ position, expectedState, supportedPosition } = {}) => {
         check();
         const entry = temporaryBlocks.find((candidateEntry) => positionKey(candidateEntry.position) === positionKey(position));
-        if (!entry || entry.status !== 'confirmed_placed' || !temporaryStateMatches(readExact(bot, Vec3Class, position), expectedState)) {
+        if (temporaryBlockIsBotFooting(bot, position) || temporaryBlockOccupiesBotBody(bot, position)) {
+            if (typeof ensureAccess !== 'function') {
+                throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED',
+                    `Safe retreat is unavailable before removing temporary support at ${positionKey(position)}`);
+            }
+            await ensureAccess(Object.freeze({ bot, position, purpose: 'scaffold-retreat', forceMovement: true,
+                Vec3Class, reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
+                    temporaryBlocks, bot, planOptions), validateLifecycle: check }));
+            check();
+            if (temporaryBlockIsBotFooting(bot, position) || temporaryBlockOccupiesBotBody(bot, position)) {
+                throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED',
+                    `Safe retreat did not clear the bot from temporary support at ${positionKey(position)}`);
+            }
+        }
+        const observedSupport = readExact(bot, Vec3Class, position);
+        if (!entry || entry.status !== 'confirmed_placed' || !temporaryStateMatches(observedSupport, expectedState) ||
+            temporaryBlockIsProtected(observedSupport)) {
             throw executionError('SCHEMATIC_CLEANUP_UNRESOLVED', `Temporary vertical support is not owned and confirmed at ${positionKey(position)}`);
         }
         const dependentCell = candidate.site.plan.cells.find((cell) => positionKey(cell.position) === positionKey(supportedPosition));
@@ -1044,7 +1065,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const validateBeforeDig = async () => {
             check();
             const current = readExact(bot, Vec3Class, position);
-            if (!temporaryStateMatches(current, entry.expectedState) || temporaryBlockIsBotFooting(bot, position) ||
+            if (!temporaryStateMatches(current, entry.expectedState) || temporaryBlockIsProtected(current) ||
+                temporaryBlockIsBotFooting(bot, position) || temporaryBlockOccupiesBotBody(bot, position) ||
                 temporaryBlockSupportsOwnedTemporary(position, entry, temporaryBlocks, bot, Vec3Class) ||
                 !dependentCellIsPresent() ||
                 await hasTemporaryOwnership(Object.freeze({ bot, record: temporaryRecord, entry: Object.freeze({ ...entry }),
