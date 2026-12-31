@@ -2226,6 +2226,106 @@ test('creative allocator overwrites occupied authored slots safely and restores 
     }
 });
 
+async function creativeAllocatorCleanupFixture(t, { failRestore = () => false } = {}) {
+    const f = await productionBuildFixture(t, new Map());
+    f.bot.game.gameMode = 'creative';
+    useVersion(f.bot.version);
+    f.bot.inventory.slots = Array.from({ length: 45 }, (_, slot) => ({ name: `original_${slot}`, slot }));
+    const writes = [];
+    f.bot.creative = {
+        setInventorySlot(slot, item) {
+            writes.push({ slot, name: item?.name ?? null });
+            if (failRestore(slot, item)) throw new Error('restore failed\nwith control text');
+            f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
+            setTimeout(() => f.bot.inventory.emit(`updateSlot:${slot}`, slot), 0);
+            return Promise.resolve();
+        },
+        clearSlot(slot) {
+            writes.push({ slot, name: null });
+            f.bot.inventory.slots[slot] = null;
+            return Promise.resolve();
+        },
+    };
+    return { f, writes };
+}
+
+test('creative allocator cleanup is idempotent across repeated calls', async (t) => {
+    const { f, writes } = await creativeAllocatorCleanupFixture(t);
+    const allocator = createSchematicCreativeItemAllocator(f.bot);
+    await allocator.ensureCreativeItem('stone');
+    await allocator.ensureCreativeItem('dirt', true);
+
+    assert.deepEqual(await allocator.cleanup(), []);
+    const writesAfterCleanup = writes.length;
+    assert.deepEqual(await allocator.cleanup(), []);
+    assert.equal(writes.length, writesAfterCleanup, 'a repeated cleanup performs no additional slot writes');
+    assert.equal(f.bot.inventory.slots[36].name, 'original_36');
+    assert.equal(f.bot.inventory.slots[44].name, 'original_44');
+});
+
+test('creative allocator cleanup skips a slot already restored to its original stack', async (t) => {
+    const { f, writes } = await creativeAllocatorCleanupFixture(t);
+    const original = f.bot.inventory.slots[36];
+    const allocator = createSchematicCreativeItemAllocator(f.bot);
+    await allocator.ensureCreativeItem('stone');
+    f.bot.inventory.slots[36] = original;
+
+    assert.deepEqual(await allocator.cleanup(), []);
+    assert.deepEqual(writes.map(({ slot }) => slot), [36], 'cleanup does not write an already-restored slot');
+    assert.equal(f.bot.inventory.slots[36], original);
+});
+
+test('creative allocator cleanup skips all writes when the bot client is closing', async (t) => {
+    const { f, writes } = await creativeAllocatorCleanupFixture(t);
+    const allocator = createSchematicCreativeItemAllocator(f.bot);
+    await allocator.ensureCreativeItem('stone');
+    await allocator.ensureCreativeItem('dirt', true);
+    f.bot._client = { closing: true };
+
+    assert.deepEqual(await allocator.cleanup(), []);
+    assert.equal(writes.length, 2, 'cleanup adds no creative writes after the client starts closing');
+    assert.deepEqual(await allocator.cleanup(), []);
+    assert.equal(writes.length, 2, 'repeated cleanup remains write-free');
+});
+
+test('creative allocator cleanup safely handles an already closed bot client', async (t) => {
+    const { f, writes } = await creativeAllocatorCleanupFixture(t);
+    const allocator = createSchematicCreativeItemAllocator(f.bot);
+    await allocator.ensureCreativeItem('stone');
+    await allocator.ensureCreativeItem('dirt', true);
+    const authored = f.bot.inventory.slots[36];
+    const temporary = f.bot.inventory.slots[44];
+    const writesBeforeCleanup = writes.slice();
+    f.bot._client = { closed: true, closing: false };
+
+    assert.deepEqual(await allocator.cleanup(), [], 'closed-client cleanup resolves without restoration failures');
+    assert.deepEqual(writes, writesBeforeCleanup, 'closed-client cleanup sends no slot writes');
+    assert.equal(f.bot.inventory.slots[36], authored, 'the authored slot remains untouched');
+    assert.equal(f.bot.inventory.slots[44], temporary, 'the temporary slot remains untouched');
+    assert.deepEqual(await allocator.cleanup(), [], 'repeated cleanup remains safe');
+    assert.deepEqual(writes, writesBeforeCleanup, 'repeated cleanup sends no slot writes');
+});
+
+test('creative allocator cleanup continues restoring other slots after one restoration fails', async (t) => {
+    let failSlot44 = false;
+    const { f, writes } = await creativeAllocatorCleanupFixture(t, {
+        failRestore: (slot, item) => failSlot44 && slot === 44 && item?.name === 'original_44',
+    });
+    const allocator = createSchematicCreativeItemAllocator(f.bot);
+    await allocator.ensureCreativeItem('stone');
+    await allocator.ensureCreativeItem('dirt', true);
+    failSlot44 = true;
+
+    assert.deepEqual(await allocator.cleanup(), [{ slot: 44, message: 'restore failed with control text' }]);
+    assert.equal(f.bot.inventory.slots[36].name, 'original_36', 'the independent authored slot is restored');
+    assert.equal(f.bot.inventory.slots[44].name, 'dirt', 'the failed restoration remains available for a retry');
+    failSlot44 = false;
+    assert.deepEqual(await allocator.cleanup(), []);
+    assert.equal(f.bot.inventory.slots[44].name, 'original_44', 'a later cleanup retries the failed slot');
+    assert.equal(writes.filter(({ slot }) => slot === 36).length, 2, 'the successful slot is not written twice');
+    assert.equal(writes.filter(({ slot }) => slot === 44).length, 3, 'the failed slot is retried independently');
+});
+
 test('creative slot update timeout removes its listener and prevents placement', async (t) => {
     const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]));
     f.bot.game.gameMode = 'creative';

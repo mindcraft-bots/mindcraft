@@ -750,19 +750,61 @@ async function ensureCreativeHotbarItem(bot, name, creativeSlots, temporary = fa
     return bot.inventory?.slots?.[itemSlot.slot] ?? Object.assign(makeItem(name, 64), { slot: itemSlot.slot });
 }
 
+function creativeClientIsClosing(bot) {
+    const client = bot?._client;
+    const socket = client?.socket;
+    return client?.ended === true || client?.closed === true || client?.closing === true ||
+        socket?.destroyed === true || socket?.writableEnded === true;
+}
+
+function sanitizedCreativeCleanupFailure(slot, error) {
+    const message = String(error?.message ?? error ?? 'unknown creative slot restoration failure')
+        .split('').map((character) => {
+            const code = character.charCodeAt(0);
+            return code <= 0x1f || code === 0x7f ? ' ' : character;
+        }).join('').slice(0, 240);
+    return { slot, message };
+}
+
 async function clearCreativeHotbarItem(bot, creativeSlots) {
-    const itemSlots = [creativeSlots?.item,
-        ...[...(creativeSlots?.authoredSlots?.values?.() ?? creativeSlots?.authored?.values?.() ?? [])]].filter(Boolean);
+    const itemSlots = [...new Map([creativeSlots?.item,
+        ...[...(creativeSlots?.authoredSlots?.values?.() ?? creativeSlots?.authored?.values?.() ?? [])]]
+        .filter(Boolean).map((itemSlot) => [itemSlot.slot, itemSlot])).values()];
+    if (creativeClientIsClosing(bot)) {
+        if (creativeSlots) {
+            creativeSlots.item = null;
+            creativeSlots.authored.clear();
+            creativeSlots.authoredSlots.clear();
+        }
+        return [];
+    }
+
+    const failures = [];
+    const failedSlots = new Set();
     for (const itemSlot of itemSlots) {
-        if (itemSlot.previous) await setCreativeInventorySlot(bot, itemSlot.slot, itemSlot.previous);
-        else if (typeof bot.creative?.clearSlot === 'function') await bot.creative.clearSlot(itemSlot.slot);
-        else if (typeof bot.creative?.setInventorySlot === 'function') await setCreativeInventorySlot(bot, itemSlot.slot, null);
+        try {
+            if (bot.inventory?.slots?.[itemSlot.slot] !== itemSlot.previous) {
+                if (itemSlot.previous) await setCreativeInventorySlot(bot, itemSlot.slot, itemSlot.previous);
+                else if (typeof bot.creative?.clearSlot === 'function') await bot.creative.clearSlot(itemSlot.slot);
+                else if (typeof bot.creative?.setInventorySlot === 'function') {
+                    await setCreativeInventorySlot(bot, itemSlot.slot, null);
+                }
+            }
+        } catch (error) {
+            failures.push(sanitizedCreativeCleanupFailure(itemSlot.slot, error));
+            failedSlots.add(itemSlot.slot);
+        }
     }
     if (creativeSlots) {
-        creativeSlots.item = null;
-        creativeSlots.authored?.clear();
-        creativeSlots.authoredSlots?.clear();
+        if (creativeSlots.item && !failedSlots.has(creativeSlots.item.slot)) creativeSlots.item = null;
+        for (const [slot, itemSlot] of creativeSlots.authoredSlots) {
+            if (!failedSlots.has(slot)) {
+                creativeSlots.authoredSlots.delete(slot);
+                if (itemSlot.name) creativeSlots.authored.delete(itemSlot.name);
+            }
+        }
     }
+    return failures;
 }
 
 export function createSchematicCreativeItemAllocator(bot) {
