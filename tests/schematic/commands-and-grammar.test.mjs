@@ -67,6 +67,7 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
         name, stateId, defaultState: stateId, states: [], schematicStates: [{ stateId, properties: {} }],
         diggable: name !== 'air' && name !== 'water',
         boundingBox: name === 'air' || name === 'water' ? 'empty' : 'block', tags: [],
+        ...(name === 'poppy' ? { replaceable: true } : {}),
         ...(name === 'stone' ? { material: 'mineable/pickaxe' } : {}),
     }]));
     const runtimeBlock = (name, position) => ({ ...definitions[name], stateId: definitions[name].stateId,
@@ -177,7 +178,8 @@ test('survival obstruction access uses the reviewed envelope before digging and 
         const blockAt = f.bot.blockAt.bind(f.bot);
         f.bot.blockAt = (position) => {
             const block = blockAt(position);
-            return { ...block, stateId: registry.blocksByName[block.name].defaultState };
+            return { ...block, stateId: registry.blocksByName[block.name].defaultState,
+                boundingBox: registry.blocksByName[block.name].boundingBox };
         };
         f.setClearConsent(() => true);
         const priorMovements = { marker: 'previous movements' };

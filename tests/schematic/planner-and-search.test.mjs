@@ -122,7 +122,8 @@ class Vec3 {
 
 const key = ({ x, y, z }) => `${x},${y},${z}`;
 const definitions = Object.fromEntries(['air', 'stone', 'poppy', 'chest', 'dirt', 'torch', 'water'].map((name, stateId) =>
-    [name, { name, stateId, boundingBox: name === 'air' ? 'empty' : 'block' }]));
+    [name, { name, stateId, boundingBox: name === 'air' ? 'empty' : 'block',
+        ...(name === 'poppy' ? { replaceable: true } : {}) }]));
 definitions.dirt.defaultState = definitions.dirt.stateId;
 const registry = {
     blocksByName: definitions,
@@ -1110,7 +1111,8 @@ class Vec3 {
 
 const key = ({ x, y, z }) => `${x},${y},${z}`;
 const definitions = Object.fromEntries(['air', 'stone', 'poppy', 'chest', 'dirt', 'torch', 'water'].map((name, stateId) =>
-    [name, { name, stateId, boundingBox: name === 'air' ? 'empty' : 'block' }]));
+    [name, { name, stateId, boundingBox: name === 'air' ? 'empty' : 'block',
+        ...(name === 'poppy' ? { replaceable: true } : {}) }]));
 definitions.dirt.defaultState = definitions.dirt.stateId;
 const registry = {
     blocksByName: definitions,
@@ -1693,8 +1695,10 @@ class Vec3 {
 }
 
 const key = ({ x, y, z }) => `${x},${y},${z}`;
-const definitions = Object.fromEntries(['air', 'dirt', 'stone', 'chest', 'cave_air'].map((name, stateId) => [name,
-    { name, stateId, defaultState: stateId, boundingBox: name.endsWith('air') ? 'empty' : 'block', diggable: true }]));
+const definitions = Object.fromEntries(['air', 'dirt', 'stone', 'chest', 'cave_air', 'short_grass'].map((name, stateId) => [name,
+    { name, stateId, defaultState: stateId,
+        boundingBox: name.endsWith('air') || name === 'short_grass' ? 'empty' : 'block', diggable: true,
+        ...(name === 'short_grass' ? { replaceable: true } : {}) }]));
 const registry = {
     blocksByName: definitions,
     blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
@@ -1878,6 +1882,24 @@ test('raise lays only the air foundation bottom-up, then the full schematic, wit
     assert.equal(raisePlannerLimits.maxEntities, 4096);
 });
 
+test('raise clears only registry-replaceable short grass from foundation and footprint after consent', async () => {
+    const f = fixture({ groundY: 60 });
+    const grassAtFoundation = { x: 2, y: 62, z: 2 };
+    const grassAtFootprint = { x: 2, y: 64, z: 2 };
+    f.world.set(key(grassAtFoundation), block('short_grass', grassAtFoundation));
+    f.world.set(key(grassAtFootprint), block('short_grass', grassAtFootprint));
+
+    const result = await executeSchematic(f.bot, f.schematic, { ...f.common, config: {},
+        requestClearConsent: () => true, placementOptions: { mode: 'raise' } });
+
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(f.digs, [key(grassAtFoundation), key(grassAtFootprint)],
+        'vertical foundation and footprint plants are cleared before any placement');
+    assert.deepEqual(f.placed.map(({ name, position }) => [name, position.y]), [
+        ['dirt', 61], ['dirt', 62], ['dirt', 63], ['stone', 64],
+    ]);
+});
+
 test('raise preserves registered alternate air states in the declared grid', async () => {
     const f = fixture({ groundY: 63, cells: ['stone', 'air'] });
     f.world.set('3,63,2', block('dirt', { x: 3, y: 63, z: 2 }));
@@ -1940,6 +1962,7 @@ const names = ['air', 'stone', 'poppy', 'chest', 'dirt', 'water'];
 const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
     name, stateId, defaultState: stateId, diggable: true,
     boundingBox: name === 'air' ? 'empty' : 'block',
+    ...(name === 'poppy' ? { replaceable: true } : {}),
 }]));
 const registry = {
     blocksByName: definitions,

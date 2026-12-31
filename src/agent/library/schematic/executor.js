@@ -1188,25 +1188,54 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     clearable.push(Object.freeze({ index, position: observed.position, name: observed.name }));
                 }
             }
-            if (clearable.length && typeof digObstruction !== 'function') {
-                throw executionError('SCHEMATIC_SITE_UNSAFE', 'Clearing requires the safe one-cell dig adapter');
+        } else if (mode === 'raise') {
+            for (const obstruction of candidate.site.preparationObstructions ?? []) {
+                if (!isClearableSiteObstruction(obstruction.snapshot)) {
+                    throw executionError('SCHEMATIC_SITE_UNSAFE', 'Raise preparation contains an unreviewed obstruction');
+                }
+                clearable.push(Object.freeze({ ...obstruction, name: obstruction.snapshot.name }));
             }
-            if (clearable.length) {
-                const accepted = await requestClearConsent(Object.freeze({ bot, obstructions: Object.freeze(clearable),
-                    sourceIdentity, identity }));
-                check();
-                if (accepted !== true || !isClearSiteCurrent()) {
-                    throw executionError('SCHEMATIC_CLEAR_CANCELLED', 'Fresh clearing consent was declined or invalidated');
-                }
-                const afterConsent = await revalidateClearingSchematicSite(bot, candidate, lifecycleOptions);
-                check();
-                if (afterConsent.snapshots.some((snapshot, index) => !sameSnapshot(snapshot, snapshots[index]))) {
-                    throw executionError('SCHEMATIC_SITE_CHANGED', 'The selected site changed after clearing consent');
-                }
+        }
+        if (clearable.length && ['clearing', 'raise'].includes(mode)) {
+            if (clearable.length && typeof digObstruction !== 'function') {
+                throw executionError('SCHEMATIC_SITE_UNSAFE', `${mode} vegetation preparation requires the safe one-cell dig adapter`);
+            }
+            const accepted = await requestClearConsent(Object.freeze({ bot, obstructions: Object.freeze(clearable),
+                sourceIdentity, identity }));
+            check();
+            if (accepted !== true || !isClearSiteCurrent()) {
+                throw executionError('SCHEMATIC_CLEAR_CANCELLED', 'Fresh clearing consent was declined or invalidated');
+            }
+            const afterConsent = mode === 'raise'
+                ? await revalidateRaiseSchematicSite(bot, candidate, lifecycleOptions)
+                : await revalidateClearingSchematicSite(bot, candidate, lifecycleOptions);
+            check();
+            if (afterConsent.snapshots.some((snapshot, index) => !sameSnapshot(snapshot, snapshots[index]))) {
+                throw executionError('SCHEMATIC_SITE_CHANGED', 'The selected site changed after clearing consent');
             }
         }
 
         if (mode === 'raise') {
+            for (const obstruction of clearable) {
+                check();
+                const immediate = readExactBlock(bot, Vec3Class, obstruction.position);
+                check();
+                if (!isClearSiteCurrent() || !isClearableSiteObstruction(immediate.snapshot) ||
+                    !sameSnapshot(immediate.snapshot, obstruction.snapshot)) {
+                    throw executionError('SCHEMATIC_SITE_CHANGED', 'Reviewed raise vegetation changed immediately before clearing');
+                }
+                const cell = obstruction.index == null ? Object.freeze({ index: -1, name: 'air',
+                    stateId: null, properties: Object.freeze({}), position: obstruction.position }) : plan.cells[obstruction.index];
+                await digObstruction(Object.freeze({ bot, cell, position: obstruction.position, block: immediate.block,
+                    sourceIdentity, candidate, policy: mode, validateLifecycle: check,
+                    reviewedSpatialPolicy: reviewedSpatialPolicyFor(candidate.site.plan, candidate.site.pillar,
+                        temporaryBlocks, bot, planOptions) }));
+                check();
+                const cleared = readExact(bot, Vec3Class, obstruction.position);
+                if (!schematicAirNames.has(cleared.name)) {
+                    throw executionError('SCHEMATIC_EDIT_UNCERTAIN', `Raise vegetation clearing was not confirmed at ${positionKey(obstruction.position)}`);
+                }
+            }
             for (const foundation of candidate.site.foundation) {
                 check();
                 const target = await revalidateRaiseEdit(bot, candidate,

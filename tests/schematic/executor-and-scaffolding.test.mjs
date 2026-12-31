@@ -64,6 +64,7 @@ function executionFixture({ names = ['stone'], mode = 'delicate' } = {}) {
     const allNames = [...new Set(['air', 'stone', 'dirt', 'poppy', 'chest', ...names])];
     const definitions = Object.fromEntries(allNames.map((name, stateId) => [name, {
         name, stateId, defaultState: stateId, diggable: true, boundingBox: name === 'air' ? 'empty' : 'block',
+        ...(name === 'poppy' ? { replaceable: true } : {}),
     }]));
     const registry = { blocksByName: definitions,
         blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])) };
@@ -1536,14 +1537,15 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
     await fs.writeFile(path.join(asset, '1.21.6.schem'), minimalSponge(schematicState, schematicWidth));
 
     const names = ['air', 'stone', 'water', 'poppy', 'chest', 'dirt', 'lava', 'oak_log', 'oxidized_copper_grate',
-        'jungle_stairs', 'jungle_slab', 'jungle_fence_gate', 'jungle_trapdoor'];
+        'jungle_stairs', 'jungle_slab', 'jungle_fence_gate', 'jungle_trapdoor', 'short_grass'];
     const definitions = Object.fromEntries(names.map((name, stateId) => [name, {
         name, stateId, defaultState: stateId,
         states: name === 'oak_log' ? [{ name: 'axis', type: 'enum', values: ['x', 'y', 'z'] }] : [],
         schematicStates: [{ stateId,
             properties: name === 'oak_log' ? { axis: 'y' } : {} }],
         diggable: name !== 'air' && name !== 'water',
-        boundingBox: name === 'air' || name === 'water' ? 'empty' : 'block', tags: [],
+        boundingBox: name === 'air' || name === 'water' || name === 'short_grass' ? 'empty' : 'block', tags: [],
+        ...(['poppy', 'short_grass'].includes(name) ? { replaceable: true } : {}),
         ...(name === 'stone' ? { material: 'mineable/pickaxe' } : {}),
     }]));
     const runtimeBlock = (name, position) => ({ ...definitions[name], stateId: definitions[name].stateId,
@@ -1570,8 +1572,10 @@ async function productionBuildFixture(t, world = new Map(), { dimensionHeight = 
             const key = `${position.x},${position.y},${position.z}`;
             return runtimeBlock(world.get(key) ?? defaultBlock, position);
         },
-        inventory: { items: () => { inventoryReads++; return inventoryItems.map((stack) => ({ ...stack })); },
-            findInventoryItem: (name) => ({ name }) },
+        inventory: Object.assign(new EventEmitter(), {
+            items: () => { inventoryReads++; return inventoryItems.map((stack) => ({ ...stack })); },
+            findInventoryItem: (name) => ({ name }),
+        }),
         equip: (item) => { bot.equippedName = item?.name ?? 'stone'; onEquip({ bot, world }); return Promise.resolve(); },
         lookAt: () => Promise.resolve(), look: () => Promise.resolve(), stopDigging() {}, chat() {},
         placeBlock(support, face) {
@@ -2069,13 +2073,23 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
     const creativeSlotUpdates = [];
     f.bot.creative.setInventorySlot = (slot, item) => {
         creativeSlotUpdates.push({ slot, name: item?.name ?? null });
+        f.events.push(`slot-write:${slot}:${item?.name ?? 'empty'}`);
         f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
+        setTimeout(() => {
+            f.events.push(`slot-update:${slot}`);
+            f.bot.inventory.emit(`updateSlot:${slot}`, slot);
+        }, 5);
         return Promise.resolve();
     };
     f.bot.creative.clearSlot = (slot) => {
         creativeSlotUpdates.push({ slot, name: null });
         f.bot.inventory.slots[slot] = null;
         return Promise.resolve();
+    };
+    const equip = f.bot.equip;
+    f.bot.equip = (item) => {
+        f.events.push(`equip:${item?.name}`);
+        return equip(item);
     };
 
     assert.deepEqual(f.bot.inventory.items(), [], 'the creative bot starts with no disposable inventory items');
@@ -2085,6 +2099,16 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
 
     assert.match(result, /completed/);
     assert.ok(creativeSlotUpdates.some(({ name }) => name === 'dirt'), 'a temporary dirt item is synthesized in a creative hotbar slot');
+    assert.ok(creativeSlotUpdates.some(({ slot, name }) => slot === 44 && name === 'dirt'),
+        'temporary dirt never takes an authored hotbar slot');
+    assert.ok(creativeSlotUpdates.some(({ slot, name }) => slot >= 36 && slot <= 43 && name === 'stone'),
+        'authored placement material remains in slots 36 through 43');
+    const dirtUpdate = f.events.indexOf('slot-update:44');
+    const dirtEquip = f.events.indexOf('equip:dirt');
+    const stoneUpdate = f.events.indexOf('slot-update:36');
+    const stoneEquip = f.events.indexOf('equip:stone');
+    assert.ok(dirtUpdate >= 0 && dirtUpdate < dirtEquip, 'temporary dirt is equipped only after the server slot update');
+    assert.ok(stoneUpdate >= 0 && stoneUpdate < stoneEquip, 'authored material is equipped only after its server slot update');
     assert.ok(creativeSlotUpdates.some(({ name }) => name === null), 'the temporary creative slot is cleared after anchor cleanup');
     assert.ok(f.bot.inventory.slots.slice(36, 45).every((item) => item === null), 'no temporary scaffold item remains in the hotbar');
     const record = (await f.memory.read()).record;
@@ -2095,7 +2119,31 @@ test('creative elevated builds synthesize and clear a temporary scaffold item wi
     assert.equal(f.world.get('0,146,0'), 'stone', 'the ground anchor remains intact');
 });
 
-test('creative builds reuse slot 36 for five consecutive same-material placements and clear it on completion', async (t) => {
+test('creative slot update timeout removes its listener and prevents placement', async (t) => {
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]));
+    f.bot.game.gameMode = 'creative';
+    f.bot.inventory.slots = Array(45).fill(null);
+    f.bot.inventory.items = () => [];
+    f.bot.inventory.findInventoryItem = (name) => f.bot.inventory.slots.find((item) => item?.name === name) ?? null;
+    useVersion(f.bot.version);
+    const dirtItem = minecraftData(f.bot.version).itemsByName.dirt;
+    f.bot.registry.itemsByName.dirt = dirtItem;
+    f.bot.registry.items[dirtItem.id] = dirtItem;
+    f.bot.creative = {
+        setInventorySlot(slot, item) { f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null; },
+        clearSlot(slot) { f.bot.inventory.slots[slot] = null; },
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /creative inventory slot 44 update timed out/);
+    assert.equal(f.bot.inventory.listenerCount('updateSlot:44'), 0, 'the timed-out once-listener is removed');
+    assert.equal(f.counts().placements, 0, 'placement does not start without the server acknowledgment');
+});
+
+test('creative authored placements use slots 36..43 and clear synthesized slots on completion', async (t) => {
     const terrain = new Map(Array.from({ length: 5 }, (_, x) => [`${x},63,0`, 'stone']));
     const f = await productionBuildFixture(t, terrain, { schematicWidth: 5, inventoryItems: [],
         botPosition: { x: 2.5, y: 64, z: 1.5 } });
@@ -2103,14 +2151,17 @@ test('creative builds reuse slot 36 for five consecutive same-material placement
     useVersion(f.bot.version);
     f.bot.inventory.slots = Array(45).fill(null);
     f.bot.inventory.items = () => [];
-    f.bot.inventory.findInventoryItem = (name) => name === 'dirt' ? { name: 'dirt' } :
-        f.bot.inventory.slots.find((item) => item?.name === name) ?? null;
+    f.bot.inventory.findInventoryItem = (name) => f.bot.inventory.slots.find((item) => item?.name === name) ?? null;
+    const dirtItem = minecraftData(f.bot.version).itemsByName.dirt;
+    f.bot.registry.itemsByName.dirt = dirtItem;
+    f.bot.registry.items[dirtItem.id] = dirtItem;
     const slotWrites = [];
     const slotClears = [];
     f.bot.creative = {
         setInventorySlot(slot, item) {
             slotWrites.push({ slot, name: item?.name ?? null });
             f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
+            setTimeout(() => f.bot.inventory.emit(`updateSlot:${slot}`, slot), 5);
             return Promise.resolve();
         },
         clearSlot(slot) {
@@ -2126,9 +2177,13 @@ test('creative builds reuse slot 36 for five consecutive same-material placement
 
     assert.match(result, /completed/);
     assert.equal(f.counts().placements, 5, 'all five consecutive cells are placed');
-    assert.deepEqual(slotWrites, [{ slot: 36, name: 'stone' }], 'the same synthesized material is written once');
-    assert.deepEqual(slotClears, [36], 'the operation clears its temporary slot once during final cleanup');
-    assert.equal(f.bot.inventory.slots[36], null, 'slot 36 is empty when the operation completes');
+    assert.deepEqual(slotWrites.filter(({ name }) => name === 'stone'), [{ slot: 36, name: 'stone' }],
+        'the same authored material is written once in the first authored slot');
+    assert.ok(slotWrites.some(({ slot, name }) => slot === 44 && name === 'dirt'),
+        'temporary scaffold dirt is isolated in slot 44');
+    assert.ok(slotClears.includes(36) && slotClears.includes(44), 'authored and temporary synthesized slots are cleared');
+    assert.equal(f.bot.inventory.slots[36], null, 'authored slot 36 is empty when the operation completes');
+    assert.equal(f.bot.inventory.slots[44], null, 'temporary slot 44 is empty when the operation completes');
 });
 
 test('creative multi-block stair builds reserve registry materials without carried inventory', async (t) => {
@@ -2163,6 +2218,7 @@ test('creative multi-block stair builds reserve registry materials without carri
             f.bot.creative.setInventorySlot = (slot, item) => {
                 creativeSlotWrites.push({ slot, name: item?.name ?? null });
                 f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
+                setTimeout(() => f.bot.inventory.emit(`updateSlot:${slot}`, slot), 5);
                 return Promise.resolve();
             };
             f.bot.creative.clearSlot = (slot) => { f.bot.inventory.slots[slot] = null; return Promise.resolve(); };
@@ -3075,21 +3131,29 @@ test('creative and active-flight command builds require solid placement support 
             if (capability === 'creative') {
                 useVersion(f.bot.version);
                 f.bot.game.gameMode = 'creative';
+                const dirtItem = minecraftData(f.bot.version).itemsByName.dirt;
+                f.bot.registry.itemsByName.dirt = dirtItem;
+                f.bot.registry.items[dirtItem.id] = dirtItem;
                 f.bot.inventory.findInventoryItem = () => null;
                 let assignedSlot = null;
+                f.bot.inventory.slots = Array(45).fill(null);
+                f.bot.inventory.findInventoryItem = (name) => f.bot.inventory.slots.find((item) => item?.name === name) ?? null;
+                const assignedSlots = [];
                 f.bot.creative = { setInventorySlot(slot, item) {
                     assignedSlot = slot;
-                    if (item) {
-                        assert.equal(item.name, 'stone');
-                        f.bot.inventory.findInventoryItem = (name) => ({ name });
-                    }
+                    assignedSlots.push({ slot, name: item?.name ?? null });
+                    f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
+                    setTimeout(() => f.bot.inventory.emit(`updateSlot:${slot}`, slot), 5);
                     return Promise.resolve();
                 } };
                 const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
                     pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
                 }));
                 assert.match(result, /completed .* at 0,64,0/);
-                assert.equal(assignedSlot, 36, 'creative placement equips the required creative inventory slot');
+                assert.ok(assignedSlots.some(({ slot, name }) => slot === 36 && name === 'stone'),
+                    'authored creative placement uses the required authored slot');
+                assert.ok(assignedSlots.some(({ slot, name }) => slot === 44 && name === 'dirt'),
+                    'temporary scaffold material uses its isolated slot');
             } else {
                 f.bot.entity.isFlying = true;
                 const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {

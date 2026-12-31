@@ -482,9 +482,12 @@ export function assertSchematicEditDoesNotRemoveBotSupport(bot, position) {
 
 /** True only for the small reviewed plant set; this cannot establish natural provenance. */
 export function isClearableSiteObstruction(snapshot) {
+    const registryAllowsReplacement = snapshot?.registryReplaceable === true ||
+        (snapshot?.registryReplaceable === undefined && snapshot?.boundingBox === 'empty');
     return Boolean(snapshot && CLEARABLE_SITE_OBSTRUCTIONS.has(snapshot.name) &&
         snapshot.attached === '[null,null,null,null]' && snapshot.diggable !== false &&
-        snapshot.boundingBox === 'block' && Object.keys(snapshot.properties).length === 0 &&
+        registryAllowsReplacement && ['block', 'empty'].includes(snapshot.boundingBox) &&
+        Object.keys(snapshot.properties).length === 0 &&
         !isProtectedSiteObstruction(snapshot));
 }
 

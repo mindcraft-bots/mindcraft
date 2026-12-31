@@ -168,7 +168,7 @@ async function proveOrderedSupport(bot, plan, snapshots, foundation, dirt, inspe
     return scheduled;
 }
 
-async function inspectGround(bot, plan, bounds, inspection) {
+async function inspectGround(bot, plan, bounds, inspection, preparationObstructions) {
     const lowestOccupiedY = plan.cells.reduce((lowest, cell) => schematicAirNames.has(cell.name)
         ? lowest : Math.min(lowest, cell.position.y), Infinity);
     if (!Number.isFinite(lowestOccupiedY)) return null;
@@ -193,8 +193,13 @@ async function inspectGround(bot, plan, bounds, inspection) {
             const snapshot = await inspection.read(position);
             if (isStableRaiseGround(snapshot)) { ground = snapshot; break; }
             if (!schematicAirNames.has(snapshot.name)) {
-                blocker = { snapshot, position };
-                break;
+                if (isClearableSiteObstruction(snapshot)) {
+                    preparationObstructions.set(pointKey(position), Object.freeze({ position: Object.freeze({ ...position }),
+                        snapshot, index: null }));
+                } else {
+                    blocker = { snapshot, position };
+                    break;
+                }
             }
         }
         if (blocker) {
@@ -219,12 +224,14 @@ async function inspectGround(bot, plan, bounds, inspection) {
             const position = Object.freeze({ x, y, z });
             const snapshot = await inspection.read(position);
             if (!schematicAirNames.has(snapshot.name)) {
-                return { columns, foundation, overBudget: false, rejectionEvidence: createSchematicRejectionEvidence({
-                    placementOrigin: plan.origin, reason: 'obstruction',
-                    blocker: { name: snapshot.name, position },
-                    clearing: isClearableSiteObstruction(snapshot) ? 'could_help_with_consent' : 'cannot_help',
-                    destructive: 'unavailable',
-                }) };
+                if (!isClearableSiteObstruction(snapshot)) {
+                    return { columns, foundation, overBudget: false, rejectionEvidence: createSchematicRejectionEvidence({
+                        placementOrigin: plan.origin, reason: 'obstruction',
+                        blocker: { name: snapshot.name, position }, clearing: 'cannot_help', destructive: 'unavailable',
+                    }) };
+                }
+                preparationObstructions.set(pointKey(position), Object.freeze({ position: Object.freeze({ ...position }),
+                    snapshot, index: null }));
             }
             foundation.push(Object.freeze({ index: foundation.length, position, name: 'dirt',
                 stateId: null, properties: Object.freeze({}), kind: 'foundation' }));
@@ -297,7 +304,8 @@ export function createRaiseSiteEvaluator(bot, schematic, {
         inspection.check();
         const plan = raisedPlan(source, candidateOrigin.y);
         try {
-            const ground = await inspectGround(bot, plan, bounds, inspection);
+            const preparationObstructions = new Map();
+            const ground = await inspectGround(bot, plan, bounds, inspection, preparationObstructions);
             if (ground?.rejectionEvidence) {
                 throw Object.assign(raiseError('SCHEMATIC_SITE_UNSAFE', 'Raise has no complete supported foundation path'),
                     { evidence: ground.rejectionEvidence });
@@ -317,6 +325,11 @@ export function createRaiseSiteEvaluator(bot, schematic, {
                 snapshots.push(observed);
                 if (!schematicCellSatisfied(observed, cell) &&
                     (schematicAirNames.has(cell.name) || !schematicAirNames.has(observed.name))) {
+                    if (!schematicAirNames.has(observed.name) && isClearableSiteObstruction(observed)) {
+                        preparationObstructions.set(pointKey(cell.position), Object.freeze({ position: cell.position,
+                            snapshot: observed, index: cell.index }));
+                        continue;
+                    }
                     throw Object.assign(raiseError('SCHEMATIC_SITE_UNSAFE',
                         `Raise volume contains an occupied mismatch at ${cell.position.x},${cell.position.y},${cell.position.z}`), {
                         evidence: createSchematicRejectionEvidence({ placementOrigin: plan.origin, reason: 'obstruction',
@@ -346,6 +359,7 @@ export function createRaiseSiteEvaluator(bot, schematic, {
             scanContext.check();
             const site = Object.freeze({ plan, attemptIdentity: identity, snapshots: Object.freeze(snapshots),
                 complete: true, columns: Object.freeze(ground.columns), foundation,
+                preparationObstructions: Object.freeze([...preparationObstructions.values()]),
                 dirt, bounds, tracker: inspection.tracker });
             return Object.freeze({ dx: 0, dy: candidateOrigin.y - source.origin.y, dz: 0, obstructions: missing,
                 complete: true, site });
@@ -378,20 +392,27 @@ export async function revalidateRaiseSchematicSite(bot, candidate, options = {})
         maxDurationMs: options.maxDurationMs ?? site.tracker.maxDurationMs, startedAt: site.tracker.started,
         isInterrupted: options.isInterrupted });
     inspection.tracker.reads = site.tracker.reads;
+    const preparationByPosition = new Map((site.preparationObstructions ?? [])
+        .map((entry) => [pointKey(entry.position), entry]));
     const snapshots = [];
     for (let index = 0; index < site.plan.cells.length; index++) {
         const cell = site.plan.cells[index];
         const observed = await freshSnapshot(cell.position, inspection);
+        const plannedObstruction = preparationByPosition.get(pointKey(cell.position));
         if (!sameSchematicBlockState(observed, site.snapshots[index]) ||
             (!schematicCellSatisfied(observed, cell) &&
-                (schematicAirNames.has(cell.name) || !schematicAirNames.has(observed.name)))) {
+                (schematicAirNames.has(cell.name) || !schematicAirNames.has(observed.name)) &&
+                !(plannedObstruction && isClearableSiteObstruction(observed) &&
+                    sameSchematicBlockState(observed, plannedObstruction.snapshot)))) {
             throw raiseError('SCHEMATIC_SITE_CHANGED', `Raise schematic volume changed at ${cell.position.x},${cell.position.y},${cell.position.z}`);
         }
         snapshots.push(observed);
     }
     for (const foundation of site.foundation) {
         const observed = await freshSnapshot(foundation.position, inspection);
-        if (!schematicAirNames.has(observed.name)) {
+        const plannedObstruction = preparationByPosition.get(pointKey(foundation.position));
+        if (!schematicAirNames.has(observed.name) && !(plannedObstruction &&
+            isClearableSiteObstruction(observed) && sameSchematicBlockState(observed, plannedObstruction.snapshot))) {
             throw raiseError('SCHEMATIC_SITE_CHANGED', `Raise foundation position is no longer air at ${foundation.position.x},${foundation.position.y},${foundation.position.z}`);
         }
     }

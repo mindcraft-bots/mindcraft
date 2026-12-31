@@ -682,29 +682,75 @@ function resolveTemporaryScaffoldItem(bot, preferredName = null) {
     return eligible[0]?.name ?? null;
 }
 
-async function ensureCreativeHotbarItem(bot, name, temporarySlot) {
-    if (bot.game?.gameMode !== 'creative' || typeof bot.creative?.setInventorySlot !== 'function' || !temporarySlot) return null;
-    let itemSlot = temporarySlot.item;
-    if (!itemSlot) {
-        itemSlot = { slot: 36, previous: bot.inventory?.slots?.[36] ?? null, name: null, item: null };
-        temporarySlot.item = itemSlot;
+const CREATIVE_AUTHORED_SLOTS = Object.freeze([36, 37, 38, 39, 40, 41, 42, 43]);
+const CREATIVE_TEMPORARY_SLOT = 44;
+const CREATIVE_SLOT_UPDATE_TIMEOUT_MS = 250;
+
+async function setCreativeInventorySlot(bot, slot, item) {
+    const inventory = bot.inventory;
+    if (typeof inventory?.once !== 'function' || typeof inventory?.removeListener !== 'function') {
+        throw new Error('creative inventory cannot confirm server slot updates');
     }
-    if (itemSlot.name !== name) {
-        itemSlot.name = name;
-        itemSlot.item = makeItem(name, 64);
-        await bot.creative.setInventorySlot(itemSlot.slot, itemSlot.item);
+    const eventName = `updateSlot:${slot}`;
+    let timer;
+    let onUpdate;
+    const updated = new Promise((resolve, reject) => {
+        onUpdate = () => resolve();
+        inventory.once(eventName, onUpdate);
+        timer = setTimeout(() => reject(new Error(`creative inventory slot ${slot} update timed out`)),
+            CREATIVE_SLOT_UPDATE_TIMEOUT_MS);
+    });
+    updated.catch(() => {});
+    try {
+        await bot.creative.setInventorySlot(slot, item);
+        await updated;
+    } finally {
+        clearTimeout(timer);
+        inventory.removeListener(eventName, onUpdate);
     }
-    return bot.inventory?.findInventoryItem?.(name) ?? bot.inventory?.slots?.[itemSlot.slot] ??
-        Object.assign(makeItem(name, 64), { slot: itemSlot.slot });
 }
 
-async function clearCreativeHotbarItem(bot, temporarySlot) {
-    const itemSlot = temporarySlot?.item;
-    if (!itemSlot) return;
-    if (itemSlot.previous) await bot.creative?.setInventorySlot?.(itemSlot.slot, itemSlot.previous);
-    else if (typeof bot.creative?.clearSlot === 'function') await bot.creative.clearSlot(itemSlot.slot);
-    else if (typeof bot.creative?.setInventorySlot === 'function') await bot.creative.setInventorySlot(itemSlot.slot, null);
-    temporarySlot.item = null;
+async function ensureCreativeHotbarItem(bot, name, creativeSlots, temporary = false) {
+    if ((bot.game?.gameMode !== 'creative' && bot.player?.gamemode !== 1) ||
+        typeof bot.creative?.setInventorySlot !== 'function' || !creativeSlots) return null;
+    if (temporary) {
+        let itemSlot = creativeSlots.item;
+        if (!itemSlot) {
+            itemSlot = { slot: CREATIVE_TEMPORARY_SLOT, previous: bot.inventory?.slots?.[CREATIVE_TEMPORARY_SLOT] ?? null,
+                name: null, item: null };
+            creativeSlots.item = itemSlot;
+        }
+        if (itemSlot.name !== name) {
+            itemSlot.name = name;
+            itemSlot.item = makeItem(name, 64);
+            await setCreativeInventorySlot(bot, itemSlot.slot, itemSlot.item);
+        }
+        return bot.inventory?.slots?.[itemSlot.slot] ?? Object.assign(makeItem(name, 64), { slot: itemSlot.slot });
+    }
+
+    creativeSlots.authored ??= new Map();
+    let itemSlot = creativeSlots.authored.get(name);
+    if (!itemSlot) {
+        const slot = CREATIVE_AUTHORED_SLOTS.find((candidate) => !bot.inventory?.slots?.[candidate]);
+        if (slot === undefined) throw new Error('no unreserved authored creative hotbar slot is available');
+        itemSlot = { slot, previous: bot.inventory?.slots?.[slot] ?? null, item: makeItem(name, 64) };
+        creativeSlots.authored.set(name, itemSlot);
+        await setCreativeInventorySlot(bot, slot, itemSlot.item);
+    }
+    return bot.inventory?.slots?.[itemSlot.slot] ?? Object.assign(makeItem(name, 64), { slot: itemSlot.slot });
+}
+
+async function clearCreativeHotbarItem(bot, creativeSlots) {
+    const itemSlots = [creativeSlots?.item, ...[...(creativeSlots?.authored?.values?.() ?? [])]].filter(Boolean);
+    for (const itemSlot of itemSlots) {
+        if (itemSlot.previous) await setCreativeInventorySlot(bot, itemSlot.slot, itemSlot.previous);
+        else if (typeof bot.creative?.clearSlot === 'function') await bot.creative.clearSlot(itemSlot.slot);
+        else if (typeof bot.creative?.setInventorySlot === 'function') await setCreativeInventorySlot(bot, itemSlot.slot, null);
+    }
+    if (creativeSlots) {
+        creativeSlots.item = null;
+        creativeSlots.authored?.clear();
+    }
 }
 
 function safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy,
@@ -1298,14 +1344,19 @@ async function placeSchematicCell({ bot, cell, position, Vec3Class, validateLife
     const creativeMode = bot.game?.gameMode === 'creative' || bot.player?.gamemode === 1;
     const itemName = resolveSchematicPlacementItemName(cell.name, bot.registry);
     if (!itemName) throw new Error(`required placement item unavailable in active registry: ${cell.name}`);
-    let item = bot.inventory?.findInventoryItem?.(itemName);
-    if (!item && typeof ensureCreativeScaffoldItem === 'function') {
-        item = await ensureCreativeScaffoldItem(itemName);
-    }
-    if (!item && creativeMode && typeof bot.creative?.setInventorySlot === 'function') {
-        await bot.creative.setInventorySlot(36, makeItem(itemName, 1));
-        item = bot.inventory?.findInventoryItem?.(itemName) ?? bot.inventory?.slots?.[36] ??
-            Object.assign(makeItem(itemName, 1), { slot: 36 });
+    let item;
+    if (temporary && creativeMode && typeof ensureCreativeScaffoldItem === 'function') {
+        item = await ensureCreativeScaffoldItem(itemName, true);
+        if (!item) item = bot.inventory?.findInventoryItem?.(itemName);
+    } else {
+        item = bot.inventory?.findInventoryItem?.(itemName);
+        if (item?.slot === CREATIVE_TEMPORARY_SLOT) item = null;
+        if (!item && typeof ensureCreativeScaffoldItem === 'function') {
+            item = await ensureCreativeScaffoldItem(itemName, false);
+        }
+        if (!item && creativeMode && typeof bot.creative?.setInventorySlot === 'function') {
+            throw new Error('authored creative placement requires a reserved hotbar slot and server confirmation');
+        }
     }
     if (!item) throw new Error(`required inventory item unavailable: ${itemName}`);
     if (typeof bot.equip !== 'function' || (typeof bot.placeBlock !== 'function' && typeof bot._genericPlace !== 'function')) {
@@ -1849,7 +1900,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
     let operationBot;
     let restoreUnstuck = false;
     let stopWatchingTemporaryBlocks = null;
-    const temporaryCreativeSlot = { item: null };
+    const temporaryCreativeSlot = { item: null, authored: new Map() };
     const temporaryOwnership = new Map();
     const pendingTemporaryConfirmations = new Map();
     try {
@@ -1873,7 +1924,7 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
             const material = resolveTemporaryScaffoldItem(bot);
             const itemName = material && resolveSchematicPlacementItemName(material, bot.registry);
             if (itemName && !bot.inventory?.findInventoryItem?.(itemName)) {
-                await ensureCreativeHotbarItem(bot, itemName, temporaryCreativeSlot);
+                await ensureCreativeHotbarItem(bot, itemName, temporaryCreativeSlot, true);
             }
         }
         const reachAccess = createSchematicReachAccessAdapter({ bot, Vec3Class: Vec3 });
@@ -1923,7 +1974,8 @@ async function buildSchematic(agent, { pack, name, prefix, format, mode, orienta
             placeCell: async (options) => {
                 const result = await placeSchematicCell({ ...options, ensureAccess,
                     pendingTemporaryConfirmations,
-                    ensureCreativeScaffoldItem: (materialName) => ensureCreativeHotbarItem(bot, materialName, temporaryCreativeSlot),
+                    ensureCreativeScaffoldItem: (materialName, temporary) =>
+                        ensureCreativeHotbarItem(bot, materialName, temporaryCreativeSlot, temporary),
                     onTemporaryPlaced: options.temporary
                         ? ({ position, expectedState }) => temporaryOwnership.set(`${position.x},${position.y},${position.z}`, expectedState)
                         : undefined,
