@@ -2162,6 +2162,70 @@ test('creative item allocator keeps authored items separate from dirt scaffolds 
     assert.deepEqual(acknowledgedSlots, [37, 44, 44], 'restoring the scaffold slot waits for acknowledgment');
 });
 
+test('creative allocator overwrites occupied authored slots safely and restores originals after success or failure', async (t) => {
+    for (const outcome of ['success', 'failure']) {
+        await t.test(outcome, async (subtest) => {
+            const f = await productionBuildFixture(subtest, new Map());
+            f.bot.game.gameMode = 'creative';
+            useVersion(f.bot.version);
+            f.bot.inventory.slots = Array.from({ length: 45 }, (_, slot) => ({ name: `original_${slot}`, slot }));
+            const originals = f.bot.inventory.slots.slice();
+            const events = [];
+            f.bot.creative = {
+                setInventorySlot(slot, item) {
+                    events.push(`write:${slot}:${item?.name ?? 'empty'}`);
+                    f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
+                    setTimeout(() => {
+                        events.push(`ack:${slot}`);
+                        f.bot.inventory.emit(`updateSlot:${slot}`, slot);
+                    }, 5);
+                    return Promise.resolve();
+                },
+                clearSlot(slot) {
+                    f.bot.inventory.slots[slot] = null;
+                    return Promise.resolve();
+                },
+            };
+            const allocator = createSchematicCreativeItemAllocator(f.bot);
+
+            try {
+                const authored = await allocator.ensureCreativeItem('stone');
+                assert.equal(authored.name, 'stone');
+                assert.equal(authored.slot, 36, 'the full authored range falls back to its first safely preserved slot');
+                assert.ok(events.indexOf('ack:36') >= 0, 'synthesized authored items return only after slot acknowledgment');
+                const authoredWrite = events.indexOf('write:36:stone');
+                assert.ok(authoredWrite >= 0 && authoredWrite < events.indexOf('ack:36'));
+
+                const dirt = await allocator.ensureCreativeItem('dirt', true);
+                assert.equal(dirt.name, 'dirt');
+                assert.equal(dirt.slot, 44, 'temporary dirt never shares an authored slot');
+                assert.ok(events.indexOf('ack:44') > events.indexOf('write:44:dirt'));
+
+                const laterMaterial = await allocator.ensureCreativeItem('oak_log');
+                const repeatedMaterial = await allocator.ensureCreativeItem('stone');
+                assert.equal(laterMaterial.slot, 36);
+                assert.equal(repeatedMaterial.slot, 36);
+                assert.equal(events.filter((event) => event === 'write:36:stone').length, 2,
+                    'reusing a slot invalidates its former material mapping instead of returning a stale item');
+
+                if (outcome === 'failure') throw new Error('simulated placement failure');
+            } catch (error) {
+                if (outcome === 'failure') assert.match(error.message, /simulated placement failure/);
+                else throw error;
+            } finally {
+                await allocator.cleanup();
+            }
+
+            assert.equal(f.bot.inventory.slots[36], originals[36], 'the overwritten authored stack is restored by identity');
+            assert.equal(f.bot.inventory.slots[44], originals[44], 'the original temporary-slot stack is restored by identity');
+            assert.ok(originals.every((stack, slot) => f.bot.inventory.slots[slot] === stack),
+                'cleanup preserves every pre-existing inventory stack');
+            assert.deepEqual(events.filter((event) => event.startsWith('ack:')).slice(-2), ['ack:44', 'ack:36'],
+                'cleanup waits for server acknowledgments while restoring both occupied slots');
+        });
+    }
+});
+
 test('creative slot update timeout removes its listener and prevents placement', async (t) => {
     const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]));
     f.bot.game.gameMode = 'creative';
@@ -2186,32 +2250,36 @@ test('creative slot update timeout removes its listener and prevents placement',
     assert.equal(f.counts().placements, 0, 'placement does not start without the server acknowledgment');
 });
 
-test('creative authored placements use slots 36..43 and clear synthesized slots on completion', async (t) => {
+test('creative authored placements overwrite occupied slots only after ack and restore stacks on completion', async (t) => {
     const terrain = new Map(Array.from({ length: 5 }, (_, x) => [`${x},63,0`, 'stone']));
     const f = await productionBuildFixture(t, terrain, { schematicWidth: 5, inventoryItems: [],
         botPosition: { x: 2.5, y: 64, z: 1.5 } });
     f.bot.game.gameMode = 'creative';
     useVersion(f.bot.version);
-    f.bot.inventory.slots = Array(45).fill(null);
+    f.bot.inventory.slots = Array.from({ length: 45 }, (_, slot) => ({ name: `original_${slot}`, slot }));
+    const originals = f.bot.inventory.slots.slice();
     f.bot.inventory.items = () => [];
     f.bot.inventory.findInventoryItem = (name) => f.bot.inventory.slots.find((item) => item?.name === name) ?? null;
     const dirtItem = minecraftData(f.bot.version).itemsByName.dirt;
     f.bot.registry.itemsByName.dirt = dirtItem;
     f.bot.registry.items[dirtItem.id] = dirtItem;
     const slotWrites = [];
-    const slotClears = [];
+    const placementEvents = [];
     f.bot.creative = {
         setInventorySlot(slot, item) {
             slotWrites.push({ slot, name: item?.name ?? null });
             f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
-            setTimeout(() => f.bot.inventory.emit(`updateSlot:${slot}`, slot), 5);
+            setTimeout(() => {
+                placementEvents.push(`ack:${slot}:${item?.name ?? 'empty'}`);
+                f.bot.inventory.emit(`updateSlot:${slot}`, slot);
+            }, 5);
             return Promise.resolve();
         },
-        clearSlot(slot) {
-            slotClears.push(slot);
-            f.bot.inventory.slots[slot] = null;
-            return Promise.resolve();
-        },
+    };
+    const equip = f.bot.equip;
+    f.bot.equip = (item) => {
+        placementEvents.push(`equip:${item?.slot}:${item?.name}`);
+        return equip(item);
     };
 
     const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
@@ -2221,12 +2289,15 @@ test('creative authored placements use slots 36..43 and clear synthesized slots 
     assert.match(result, /completed/);
     assert.equal(f.counts().placements, 5, 'all five consecutive cells are placed');
     assert.deepEqual(slotWrites.filter(({ name }) => name === 'stone'), [{ slot: 36, name: 'stone' }],
-        'the same authored material is written once in the first authored slot');
+        'the occupied authored range is safely reused in its first slot');
     assert.ok(slotWrites.some(({ slot, name }) => slot === 44 && name === 'dirt'),
         'temporary scaffold dirt is isolated in slot 44');
-    assert.ok(slotClears.includes(36) && slotClears.includes(44), 'authored and temporary synthesized slots are cleared');
-    assert.equal(f.bot.inventory.slots[36], null, 'authored slot 36 is empty when the operation completes');
-    assert.equal(f.bot.inventory.slots[44], null, 'temporary slot 44 is empty when the operation completes');
+    assert.ok(placementEvents.indexOf('ack:36:stone') >= 0 &&
+        placementEvents.indexOf('ack:36:stone') < placementEvents.indexOf('equip:36:stone'),
+    'the synthesized authored item is equipped only after its slot acknowledgment');
+    assert.ok(placementEvents.includes('ack:44:dirt'), 'the isolated temporary dirt slot is acknowledged before use');
+    assert.ok(originals.every((stack, slot) => f.bot.inventory.slots[slot] === stack),
+        'all pre-existing stacks are restored by identity after successful placement');
 });
 
 test('creative multi-block stair builds reserve registry materials without carried inventory', async (t) => {

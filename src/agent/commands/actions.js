@@ -729,11 +729,21 @@ async function ensureCreativeHotbarItem(bot, name, creativeSlots, temporary = fa
     }
 
     creativeSlots.authored ??= new Map();
+    creativeSlots.authoredSlots ??= new Map();
     let itemSlot = creativeSlots.authored.get(name);
     if (!itemSlot) {
-        const slot = CREATIVE_AUTHORED_SLOTS.find((candidate) => !bot.inventory?.slots?.[candidate]);
-        if (slot === undefined) throw new Error('no unreserved authored creative hotbar slot is available');
-        itemSlot = { slot, previous: bot.inventory?.slots?.[slot] ?? null, item: makeItem(name, 64) };
+        const slot = CREATIVE_AUTHORED_SLOTS.find((candidate) => !creativeSlots.authoredSlots.has(candidate) &&
+            !bot.inventory?.slots?.[candidate]) ??
+            [...creativeSlots.authoredSlots.keys()].sort((left, right) => left - right)[0] ?? CREATIVE_AUTHORED_SLOTS[0];
+        itemSlot = creativeSlots.authoredSlots.get(slot);
+        if (!itemSlot) {
+            itemSlot = { slot, previous: bot.inventory?.slots?.[slot] ?? null, name: null, item: null };
+            creativeSlots.authoredSlots.set(slot, itemSlot);
+        }
+        // A reused slot keeps only its current material mapping, preventing stale item lookups.
+        if (itemSlot.name) creativeSlots.authored.delete(itemSlot.name);
+        itemSlot.name = name;
+        itemSlot.item = makeItem(name, 64);
         creativeSlots.authored.set(name, itemSlot);
         await setCreativeInventorySlot(bot, slot, itemSlot.item);
     }
@@ -741,7 +751,8 @@ async function ensureCreativeHotbarItem(bot, name, creativeSlots, temporary = fa
 }
 
 async function clearCreativeHotbarItem(bot, creativeSlots) {
-    const itemSlots = [creativeSlots?.item, ...[...(creativeSlots?.authored?.values?.() ?? [])]].filter(Boolean);
+    const itemSlots = [creativeSlots?.item,
+        ...[...(creativeSlots?.authoredSlots?.values?.() ?? creativeSlots?.authored?.values?.() ?? [])]].filter(Boolean);
     for (const itemSlot of itemSlots) {
         if (itemSlot.previous) await setCreativeInventorySlot(bot, itemSlot.slot, itemSlot.previous);
         else if (typeof bot.creative?.clearSlot === 'function') await bot.creative.clearSlot(itemSlot.slot);
@@ -750,15 +761,22 @@ async function clearCreativeHotbarItem(bot, creativeSlots) {
     if (creativeSlots) {
         creativeSlots.item = null;
         creativeSlots.authored?.clear();
+        creativeSlots.authoredSlots?.clear();
     }
 }
 
 export function createSchematicCreativeItemAllocator(bot) {
-    const creativeSlots = { item: null, authored: new Map() };
+    const creativeSlots = { item: null, authored: new Map(), authoredSlots: new Map() };
+    let operationQueue = Promise.resolve();
+    const serialize = (operation) => {
+        const result = operationQueue.then(operation);
+        operationQueue = result.catch(() => {});
+        return result;
+    };
     return {
-        ensureCreativeItem: (name, temporary = false) =>
-            ensureCreativeHotbarItem(bot, name, creativeSlots, temporary),
-        cleanup: () => clearCreativeHotbarItem(bot, creativeSlots),
+        ensureCreativeItem: (name, temporary = false) => serialize(() =>
+            ensureCreativeHotbarItem(bot, name, creativeSlots, temporary)),
+        cleanup: () => serialize(() => clearCreativeHotbarItem(bot, creativeSlots)),
     };
 }
 
