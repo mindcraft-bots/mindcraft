@@ -2691,7 +2691,7 @@ test('finder, continuation, and grading built-ins match the verified contracts',
         minSpacing: 6,
         gradingMaxCut: 2,
         gradingMaxFill: 2,
-        gradingMaxReads: 4096,
+        gradingMaxReads: 16_384,
         gradingMaxEdits: 128,
     });
     assert.deepEqual(SCHEMATIC_PLACEMENT_MODES,
@@ -3095,6 +3095,7 @@ function executionFixture({ names = ['stone'], mode = 'delicate' } = {}) {
     const allNames = [...new Set(['air', 'stone', 'dirt', 'poppy', 'chest', ...names])];
     const definitions = Object.fromEntries(allNames.map((name, stateId) => [name, {
         name, stateId, defaultState: stateId, diggable: true, boundingBox: name === 'air' ? 'empty' : 'block',
+        ...(name === 'poppy' ? { replaceable: true } : {}),
     }]));
     const registry = { blocksByName: definitions,
         blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])) };
@@ -3556,7 +3557,8 @@ class Vec3 {
 }
 
 const names = ['air', 'stone', 'short_grass', 'dirt', 'chest', 'fern'];
-const definitions = Object.fromEntries(names.map((name, stateId) => [name, { name, stateId }]));
+const definitions = Object.fromEntries(names.map((name, stateId) => [name, { name, stateId,
+    ...(['short_grass', 'fern'].includes(name) ? { replaceable: true } : {}) }]));
 const registry = {
     blocksByName: definitions,
     blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),

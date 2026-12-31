@@ -1,8 +1,8 @@
-import { createSchematicScanContext, planClearingSchematicSite, planRaiseSchematicSite, planSchematicSite } from './planner.js';
+import { clearingPlannerLimits, createSchematicScanContext, planClearingSchematicSite, planRaiseSchematicSite, planSchematicSite } from './planner.js';
 import { raisePlannerLimits } from './raise-planner.js';
 import { planDelicateSchematicSite, schematicAirNames, snapshotSchematicPlan,
     assertSchematicHasOccupiedCells, applySchematicElevation, isSafeDestructiveSiteCell,
-    isUnsafeSchematicPreparationHazard, resolveSchematicCapabilities } from './site-validation.js';
+    isUnsafeSchematicPreparationHazard, resolveSchematicCapabilities, schematicSiteLimits } from './site-validation.js';
 
 const EVALUATORS = Object.freeze(['delicate', 'clearing', 'raise', 'grading', 'destructive']);
 const evaluatorError = (code, message) => Object.assign(new Error(message), { code });
@@ -67,7 +67,9 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
     const policy = options.policy ?? options.mode;
     if (!EVALUATORS.includes(policy)) throw new RangeError(`unsupported schematic evaluation policy: ${policy}`);
     if (policy !== 'clearing') assertSchematicHasOccupiedCells(schematic);
-    const maxWorldReads = Math.min(options.maxWorldReads ?? 250_000, policy === 'raise' ? 100_000 : 250_000);
+    const policyReadLimit = policy === 'raise' ? raisePlannerLimits.maxWorldReads :
+        policy === 'delicate' ? schematicSiteLimits.maxWorldReads : clearingPlannerLimits.maxWorldReads;
+    const maxWorldReads = Math.min(options.maxWorldReads ?? policyReadLimit, policyReadLimit);
     const scanContext = options.scanContext ?? createSchematicScanContext(bot, {
         attemptIdentity: options.attemptIdentity ?? null,
         isInterrupted: options.isInterrupted,
@@ -81,13 +83,13 @@ export async function evaluateSchematicSite(bot, schematic, options = {}) {
     }
     scanContext.enableSnapshotReuse();
     if (policy === 'grading') {
-        const gradingMaxReads = options.gradingMaxReads ?? 4096;
+        const gradingMaxReads = options.gradingMaxReads ?? 16_384;
         if (!Number.isSafeInteger(gradingMaxReads) || gradingMaxReads < 1) {
             throw new RangeError('grading read budget must be a positive safe integer');
         }
         scanContext.constrainWorldReads?.(gradingMaxReads);
     }
-    const evaluation = { ...options, attemptIdentity: scanContext.identity, scanContext, policy };
+    const evaluation = { ...options, maxWorldReads, attemptIdentity: scanContext.identity, scanContext, policy };
     const normalizeRaisedCandidate = (candidate, elevation) => {
         if (!elevation) return candidate;
         const plan = candidate.site.plan;

@@ -111,7 +111,7 @@ function hasReadOnlyDigTool(bot, block) {
 export async function planTerrainGradingSite(bot, schematic, options = {}) {
     const { Vec3Class, attemptIdentity, isInterrupted = () => Boolean(bot?.interrupt_code), now,
         yieldControl, maxDurationMs = schematicSiteLimits.maxDurationMs, gradingMaxCut = 2,
-        gradingMaxFill = 2, gradingMaxReads = 4096, gradingMaxEdits = 128, scanContext = null,
+        gradingMaxFill = 2, gradingMaxReads = 16_384, gradingMaxEdits = 128, scanContext = null,
         elevation = 0, allowMidAir } = options;
     const elevatedSchematic = applySchematicElevation(schematic, elevation);
     const plan = snapshotSchematicPlan(elevatedSchematic);

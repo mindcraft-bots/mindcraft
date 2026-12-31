@@ -11,7 +11,7 @@ import { DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS, resolveSchematicPlacementOptions }
     from '../../src/agent/library/schematic/placement-options.js';
 import { applySchematicElevation, createSchematicRejectionEvidence, revalidateClearingSchematicSite,
     isRegisteredSchematicSupportSurface, isSchematicSupportSurface, isStableRaiseGround, planDelicateSchematicSite,
-    resolveSchematicCapabilities,
+    resolveSchematicCapabilities, schematicSiteLimits,
     validateDelicatePlacementSupport }
     from '../../src/agent/library/schematic/site-validation.js';
 import { evaluateSchematicSite, schematicSiteEvaluatorPolicies } from '../../src/agent/library/schematic/site-evaluators.js';
@@ -1794,6 +1794,26 @@ test('raise evaluation uses the shared scan context and deterministic vertical o
     assert.deepEqual(f.digs, []);
 });
 
+test('raise evaluation caps caller budgets without raising the planner maximum', async () => {
+    const f = fixture();
+    const scanContext = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: async () => {} });
+    const candidate = await evaluateSchematicSite(f.bot, f.schematic, {
+        ...f.common, policy: 'raise', scanContext, maxWorldReads: clearingPlannerLimits.maxWorldReads,
+    });
+    assert.equal(candidate.complete, true);
+    assert.equal(candidate.site.tracker.maxWorldReads, raisePlannerLimits.maxWorldReads);
+    assert.throws(() => createRaiseSiteEvaluator(f.bot, f.schematic, {
+        ...f.common, scanContext, maxWorldReads: raisePlannerLimits.maxWorldReads + 1,
+    }), /budgets may only be reduced/);
+    const limited = fixture();
+    const shared = createSchematicScanContext(limited.bot, { now: () => 0, yieldControl: async () => {} });
+    await assert.rejects(evaluateSchematicSite(limited.bot, limited.schematic, {
+        ...limited.common, policy: 'raise', scanContext: shared, maxWorldReads: 1,
+    }), { code: 'SCHEMATIC_SITE_BUDGET' });
+    assert.equal(limited.reads.length, 1);
+    assert.equal(shared.maxWorldReads, clearingPlannerLimits.maxWorldReads);
+});
+
 test('raise evaluates one supplied origin and shared orchestration visits higher candidates in order', async () => {
     const f = fixture();
     f.world.set('2,64,2', block('dirt', { x: 2, y: 64, z: 2 }));
@@ -2700,7 +2720,8 @@ class Vec3 {
 
 const key = ({ x, y, z }) => `${x},${y},${z}`;
 const definitions = Object.fromEntries(['air', 'stone', 'poppy', 'chest', 'dirt'].map((name, stateId) => [name,
-    { name, stateId, defaultState: stateId, boundingBox: name === 'air' ? 'empty' : 'block', diggable: true, hardness: 1 } ]));
+    { name, stateId, defaultState: stateId, boundingBox: name === 'air' ? 'empty' : 'block', diggable: true, hardness: 1,
+        ...(name === 'poppy' ? { replaceable: true } : {}) } ]));
 const registry = {
     blocksByName: definitions,
     blocksByStateId: Object.fromEntries(Object.values(definitions).map((definition) => [definition.stateId, definition])),
@@ -2743,6 +2764,58 @@ function fixture({ target = 'stone', originBlock = 'air', maxWorldReads = 250_00
 
 const commonOptions = (f, more = {}) => ({ Vec3Class: Vec3, scanContext: f.scanContext,
     now: () => 0, yieldControl: async () => {}, ...more });
+
+test('delicate evaluator caps caller limits and enforces reduced shared-context budgets', async () => {
+    const f = fixture();
+    const candidate = await evaluateSchematicSite(f.bot, f.schematic, commonOptions(f, {
+        policy: 'delicate', maxWorldReads: clearingPlannerLimits.maxWorldReads,
+    }));
+    assert.equal(candidate.complete, true);
+    assert.equal(f.scanContext.maxWorldReads, clearingPlannerLimits.maxWorldReads);
+    await assert.rejects(planDelicateSchematicSite(f.bot, f.schematic, commonOptions(f, {
+        maxWorldReads: schematicSiteLimits.maxWorldReads + 1,
+    })), /budgets may only be reduced/);
+
+    const limited = fixture();
+    await assert.rejects(evaluateSchematicSite(limited.bot, limited.schematic, commonOptions(limited, {
+        policy: 'delicate', maxWorldReads: 1,
+    })), { code: 'SCHEMATIC_SITE_BUDGET' });
+    assert.equal(limited.reads.length, 1);
+    assert.equal(limited.scanContext.maxWorldReads, clearingPlannerLimits.maxWorldReads);
+});
+
+test('grading receives a raised read allowance without changing delicate limits', async () => {
+    const f = fixture();
+    const side = 42;
+    const cells = [];
+    for (let z = 0; z < side; z++) for (let x = 0; x < side; x++) {
+        cells.push({ index: cells.length, position: { x, y: 64, z }, name: 'stone',
+            stateId: definitions.stone.stateId, properties: {} });
+    }
+    f.schematic = { origin: { x: 0, y: 64, z: 0 }, size: { x: side, y: 1, z: side }, cells };
+    f.bot.entity.position = new Vec3(100.5, 65, 100.5);
+    f.bot.inventory = { items: () => [{ name: 'stone', count: cells.length }] };
+    f.bot.blockAt = (position) => {
+        f.reads.push(key(position));
+        const isFooting = position.x === 100 && position.y === 64 && position.z === 100;
+        const natural = position.y <= 63;
+        return { ...makeBlock(natural || isFooting ? 'dirt' : 'air', position),
+            tags: natural ? ['minecraft:natural_terrain'] : [] };
+    };
+    const lowBudget = createSchematicScanContext(f.bot, { now: () => 0, yieldControl: async () => {} });
+    await assert.rejects(evaluateSchematicSite(f.bot, f.schematic, commonOptions(f, {
+        policy: 'grading', scanContext: lowBudget, maxWorldReads: 20_000, gradingMaxReads: 4096,
+    })), { code: 'SCHEMATIC_SITE_BUDGET' });
+    assert.equal(f.reads.length, 0);
+    const result = await evaluateSchematicSite(f.bot, f.schematic, commonOptions(f, {
+        policy: 'grading', maxWorldReads: 20_000, gradingMaxReads: 15_000,
+    }));
+    assert.equal(result.complete, true);
+    assert.equal(f.reads.length, 13_553);
+    assert.ok(f.reads.length > 4096 && f.reads.length <= 15_000);
+    assert.equal(f.scanContext.maxWorldReads, 15_000);
+    assert.deepEqual(f.sideEffects, []);
+});
 
 test('maximum-tier mapping preserves the six ordered reference tiers', () => {
     assert.deepEqual(schematicFinderMaximumTier, {
@@ -2848,7 +2921,7 @@ test('each tier is reached in order and lower configured ceilings prevent its ca
             assert.deepEqual(result.candidates[0].origin, scenario.tier === 3 ? { x: -1, y: 64, z: 0 } :
                 scenario.tier === 4 ? { x: 0, y: 65, z: 0 } : f.schematic.origin);
             assert.equal(result.truncation, null);
-            assert.ok(f.reads.length > 0 && f.reads.length <= 4096);
+            assert.ok(f.reads.length > 0 && f.reads.length <= DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS.gradingMaxReads);
             assert.deepEqual(f.sideEffects, []);
         });
     }
@@ -2919,6 +2992,16 @@ test('grading allowance caps aggregate finder reads from earlier tiers onward', 
     assert.equal(result.truncation?.reason, 'read_budget');
     assert.equal(result.stats.reads, 4);
     assert.equal(f.reads.length, 4, 'grading allowance caps aggregate reads rather than resetting per candidate');
+});
+
+test('04_pagoda 13,464-read grading evaluation fits the default budget', () => {
+    const defaultBudget = resolveSchematicPlacementOptions({}, {}).gradingMaxReads;
+    const pagodaReads = 13_464;
+
+    assert.equal(defaultBudget, 16_384);
+    assert.ok(pagodaReads <= defaultBudget,
+        '04_pagoda fits without an explicit gradingMaxReads override');
+    assert.equal(schematicSiteLimits.maxWorldReads, 32_768);
 });
 
 test('destructive discovery marks confirmation as separately required without creating it', async () => {

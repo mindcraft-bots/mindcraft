@@ -18,7 +18,7 @@ export const DEFAULT_SCHEMATIC_PLACEMENT_OPTIONS = Object.freeze(Object.definePr
     minSpacing: 6,
     gradingMaxCut: 2,
     gradingMaxFill: 2,
-    gradingMaxReads: 4096,
+    gradingMaxReads: 16_384,
     gradingMaxEdits: 128,
 }, 'elevation', { value: 0, enumerable: false }));
 

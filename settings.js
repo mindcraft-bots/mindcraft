@@ -75,7 +75,7 @@ const settings = {
     // "schematic_search_min_spacing": 6, // integer from 2 to 32 blocks
     // "schematic_grading_max_cut": 2, // nonnegative safe integer; 0 disables cutting
     // "schematic_grading_max_fill": 2, // nonnegative safe integer; 0 disables filling
-    // "schematic_grading_max_reads": 4096, // positive safe integer
+    // "schematic_grading_max_reads": 16384, // positive safe integer
     // "schematic_grading_max_edits": 128, // positive safe integer
 };
 

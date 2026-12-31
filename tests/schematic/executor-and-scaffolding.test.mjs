@@ -2484,7 +2484,7 @@ test('creative elevated builds synthesize a capability-qualified fallback scaffo
     };
     const equip = f.bot.equip;
     f.bot.equip = (item) => {
-        f.events.push(`equip:${item?.name}`);
+        f.events.push(`equip:${item?.name}:${item?.slot}`);
         return equip(item);
     };
 
@@ -2494,19 +2494,16 @@ test('creative elevated builds synthesize a capability-qualified fallback scaffo
     }));
 
     assert.match(result, /completed/);
-    assert.ok(creativeSlotUpdates.some(({ name }) => name === 'dirt'), 'a temporary dirt item is synthesized in a creative hotbar slot');
-    assert.ok(creativeSlotUpdates.some(({ slot, name }) => slot === 44 && name === 'dirt'),
-        'temporary dirt never takes an authored hotbar slot');
+    assert.ok(creativeSlotUpdates.some(({ slot, name }) => slot === 44 && name === 'stone'),
+        'the fallback scaffold item is synthesized in the temporary hotbar slot');
     assert.ok(creativeSlotUpdates.some(({ slot, name }) => slot >= 36 && slot <= 43 && name === 'stone'),
         'authored placement material remains in slots 36 through 43');
-    const dirtUpdate = f.events.indexOf('slot-update:44');
-    const dirtEquip = f.events.indexOf('equip:dirt');
+    const scaffoldUpdate = f.events.indexOf('slot-update:44');
+    const scaffoldEquip = f.events.indexOf('equip:stone:44');
     const stoneUpdate = f.events.indexOf('slot-update:36');
-    const stoneEquip = f.events.indexOf('equip:stone');
-    assert.ok(dirtUpdate >= 0 && dirtUpdate < dirtEquip, 'temporary dirt is equipped only after the server slot update');
+    const stoneEquip = f.events.indexOf('equip:stone:36');
+    assert.ok(scaffoldUpdate >= 0 && scaffoldUpdate < scaffoldEquip, 'the fallback is equipped only after the server slot update');
     assert.ok(stoneUpdate >= 0 && stoneUpdate < stoneEquip, 'authored material is equipped only after its server slot update');
-    assert.ok(creativeSlotUpdates.some(({ name }) => name === 'stone'),
-        'an eligible ordinary full block is synthesized when preferred dirt and cobblestone are unavailable');
     assert.ok(creativeSlotUpdates.some(({ name }) => name === null), 'the temporary creative slot is cleared after anchor cleanup');
     assert.ok(f.bot.inventory.slots.slice(36, 45).every((item) => item === null), 'no temporary scaffold item remains in the hotbar');
     const record = (await f.memory.read()).record;
@@ -2802,13 +2799,14 @@ test('creative multi-block stair builds reserve registry materials without carri
         await t.test(`${initialStairs} carried stair items`, async (subtest) => {
             const terrain = new Map([['0,63,0', 'stone'], ['0,62,0', 'stone']]);
             const equippedItems = [];
+            const creativeEvents = [];
             const f = await productionBuildFixture(subtest, terrain, {
                 dimensionHeight: 320,
                 botPosition: { x: 2.5, y: 64, z: 0.5 },
                 schematicState: 'jungle_stairs',
                 schematicWidth: 25,
                 allowTemporaryRemoval: true,
-                onEquip: ({ bot }) => equippedItems.push(bot.equippedName),
+                onEquip: ({ bot }) => { equippedItems.push(bot.equippedName); creativeEvents.push(`equip:${bot.equippedName}`); },
                 onFly: ({ bot, position }) => { bot.entity.position = { x: position.x, y: position.y, z: position.z }; },
             });
             f.bot.game.gameMode = 'creative';
@@ -2829,7 +2827,10 @@ test('creative multi-block stair builds reserve registry materials without carri
             f.bot.creative.setInventorySlot = (slot, item) => {
                 creativeSlotWrites.push({ slot, name: item?.name ?? null });
                 f.bot.inventory.slots[slot] = item ? Object.assign(item, { slot }) : null;
-                setTimeout(() => f.bot.inventory.emit(`updateSlot:${slot}`, slot), 5);
+                setTimeout(() => {
+                    creativeEvents.push(`slot-update:${slot}`);
+                    f.bot.inventory.emit(`updateSlot:${slot}`, slot);
+                }, 5);
                 return Promise.resolve();
             };
             f.bot.creative.clearSlot = (slot) => { f.bot.inventory.slots[slot] = null; return Promise.resolve(); };
@@ -2849,8 +2850,11 @@ test('creative multi-block stair builds reserve registry materials without carri
                 'the ground-to-build chain exceeds one ordinary synthesized stack');
             assert.ok(record.temporaryBlocks.every(({ status }) => status === 'removed'),
                 'all access blocks are cleaned after the multi-block build');
-            assert.ok(creativeSlotWrites.some(({ name }) => name === 'dirt'),
-                'creative access synthesizes dirt even when a non-full schematic block is carried');
+            assert.ok(creativeSlotWrites.some(({ slot, name }) => slot === 44 && name === 'dirt'),
+                'creative access synthesizes dirt in the temporary slot even when a non-full schematic block is carried');
+            const dirtUpdate = creativeEvents.indexOf('slot-update:44');
+            assert.ok(dirtUpdate >= 0 && dirtUpdate < creativeEvents.indexOf('equip:dirt'),
+                'dirt is equipped only after the server slot update');
             assert.ok(equippedItems.includes('dirt'), 'temporary scaffold placement equips the full dirt block');
             assert.equal(equippedItems.filter((name) => name === 'dirt').length, record.temporaryBlocks.length,
                 'every journaled scaffold placement uses dirt rather than the carried stair item');
