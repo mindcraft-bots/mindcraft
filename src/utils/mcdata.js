@@ -53,16 +53,16 @@ export const WOOL_COLORS = [
 ]
 
 
-export function initBot(username) {
+export function initBot(username, connection = {}) {
     const options = {
         username: username,
-        host: settings.host,
-        port: settings.port,
-        auth: settings.auth,
-        version: mc_version,
+        host: connection.host ?? settings.host,
+        port: connection.port ?? settings.port,
+        auth: connection.auth ?? settings.auth,
+        version: connection.version ?? settings.minecraft_version,
         checkTimeoutInterval: 60000,  // 60s keep-alive check (default 30s) — reduces disconnects on slow servers
     }
-    if (!mc_version || mc_version === "auto") {
+    if (!options.version || options.version === "auto") {
         delete options.version;
     }
     // how many chunks around it the bot asks the server for. The server gives the smaller of this and its own
@@ -72,6 +72,9 @@ export function initBot(username) {
     if (view_distance > 0) options.viewDistance = view_distance;
 
     const bot = createBot(options);
+    bot.mindcraftServer = connection.serverId;
+    bot.targetVersion = connection.targetVersion;
+    if (connection.close) bot.once('end', connection.close);
     // what acts before the pathfinder and the other plugins in a tick: see tick.js
     startTickPhase(bot, 'early');
 
