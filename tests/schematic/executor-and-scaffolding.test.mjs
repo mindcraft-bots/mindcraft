@@ -84,6 +84,46 @@ function executionFixture({ names = ['stone'], mode = 'delicate' } = {}) {
     return { bot, world, schematic, block, mode, Vec3Class: Vec3 };
 }
 
+test('completed cleanup errors propagate directly without retry or aggregate self-wrap', async () => {
+    const f = executionFixture();
+    const cleanupError = Object.assign(new Error('post-build cleanup sentinel'), { code: 'CLEANUP_SENTINEL' });
+    let cleanupCalls = 0;
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, placementOptions: { mode: 'delicate' },
+        placeCell: ({ cell, position }) => f.world.set(pointKey(position), f.block(cell.name)),
+        cleanup: () => { cleanupCalls++; throw cleanupError; },
+    }), (error) => {
+        assert.equal(error, cleanupError, 'the original completed-cleanup error is rethrown');
+        assert.equal(error instanceof AggregateError, false);
+        return true;
+    });
+    assert.equal(cleanupCalls, 1, 'a completed cleanup attempt is not invoked again by the outer catch');
+});
+
+test('operation and cleanup failures retain both messages and prefer the operation code', async () => {
+    const f = executionFixture();
+    const operationError = Object.assign(new Error('operation sentinel exactly'), { code: 'OPERATION_SENTINEL' });
+    const cleanupError = Object.assign(new Error('cleanup sentinel exactly'), { code: 'CLEANUP_SENTINEL' });
+    await assert.rejects(executeSchematic(f.bot, f.schematic, { Vec3Class: f.Vec3Class, config: {}, now: () => 0,
+        yieldControl: async () => {}, placementOptions: { mode: 'delicate' },
+        placeCell: () => { throw operationError; }, cleanup: () => { throw cleanupError; },
+    }), (error) => {
+        assert.ok(error instanceof AggregateError);
+        assert.deepEqual(error.errors, [operationError, cleanupError]);
+        assert.equal(error.code, 'OPERATION_SENTINEL');
+        assert.equal(error.message, 'operation sentinel exactly; cleanup failed: cleanup sentinel exactly');
+        return true;
+    });
+
+    const fallback = executionFixture();
+    const untypedOperationError = new Error('untyped operation sentinel');
+    const fallbackCleanupError = Object.assign(new Error('fallback cleanup sentinel'), { code: 'CLEANUP_FALLBACK' });
+    await assert.rejects(executeSchematic(fallback.bot, fallback.schematic, { Vec3Class: fallback.Vec3Class,
+        config: {}, now: () => 0, yieldControl: async () => {}, placementOptions: { mode: 'delicate' },
+        placeCell: () => { throw untypedOperationError; }, cleanup: () => { throw fallbackCleanupError; },
+    }), { code: 'CLEANUP_FALLBACK' });
+});
+
 test('owned execution stops before a later edit when its exact world state changes', async () => {
     const f = executionFixture({ names: ['stone', 'stone'] });
     const writes = [];

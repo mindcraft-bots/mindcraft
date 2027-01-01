@@ -35,6 +35,19 @@ function executionError(code, message) {
     return Object.assign(new Error(message), { code });
 }
 
+function combineCleanupErrors(operationError, cleanupError) {
+    const operationMessage = operationError?.message ?? String(operationError);
+    const cleanupMessage = cleanupError?.message ?? String(cleanupError);
+    const combined = new AggregateError([operationError, cleanupError],
+        `${operationMessage}; cleanup failed: ${cleanupMessage}`);
+    combined.code = operationError?.code ?? cleanupError?.code;
+    const details = {};
+    if (operationError?.details) details.operation = operationError.details;
+    if (cleanupError?.details) details.cleanup = cleanupError.details;
+    if (Object.keys(details).length) combined.details = details;
+    return combined;
+}
+
 function diagnosticProperties(properties) {
     if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return {};
     return Object.fromEntries(Object.entries(properties).filter(([, value]) => value === null ||
@@ -1720,13 +1733,9 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
             ...(continuationCandidate ? { firstMissingIndex } : {}),
             completedWork: Object.freeze([...completed].sort((a, b) => a - b)) });
     } catch (error) {
+        if (operation.cleaned) throw error;
         try { await cleanupOnce(); } catch (cleanupError) {
-            const combined = new AggregateError([error, cleanupError], 'Schematic operation and cleanup both failed');
-            const details = {};
-            if (error?.details) details.operation = error.details;
-            if (cleanupError?.details) details.cleanup = cleanupError.details;
-            if (Object.keys(details).length) combined.details = details;
-            throw combined;
+            throw combineCleanupErrors(error, cleanupError);
         }
         throw error;
     } finally {
