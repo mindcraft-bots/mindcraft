@@ -33,6 +33,48 @@ Choose an agent and **Refresh** for health, food, location and current action. *
 
 **Message** sends text through the dashboard chat path. Set the sender to your in-game username for requests like `follow me`. **Settings** edits one field at a time. Changes restart connected agents and apply to disconnected agents on their next start. Values that exceed the Discord form limit or look like credentials must be edited locally. Use **Sessions** to save changes across MindServer restarts. Loading a save replaces the working session for all agents. **Logs** browses agent output, all-agent output, history, bot conversations and the local console log. Long entries are shortened in Discord. Original logs stay under `bots/`.
 
+## Minecraft controls
+
+In the private Discord controls channel, use the launcher buttons or the commands below. Set `agent` when multiple agents are online. These commands use local Minecraft actions. Requesting a new design with `/build design` uses the model and counts against the AI budget.
+
+| Task | Discord | In-game chat |
+| --- | --- | --- |
+| Register a loaded chamber switch | `/pearl name:base x:12 y:64 z:-5` | `!pearl base 12 64 -5` |
+| Trigger the switch | `/pearl name:base` | `!pearl base` |
+| Build a saved design | `/build schematic:cabin.json` | `!buildSchematic("cabin", "cabin.json")` |
+| Buy from multiple villagers | `/trade item:minecraft:bread amount:10 pay:emerald limit:1 continuous:true` | `!trade minecraft:bread 10 emerald 1 true` |
+| Buy a specific enchanted book | `/trade item:enchanted_book[mending=1] amount:1 limit:20` | `!trade enchanted_book[mending=1] 1 emerald 20` |
+| Harvest and replant | `/farm crop:carrots amount:32 radius:16` | `!farm carrots 32 16` |
+| Mine loaded ore | `/mine ore:diamond amount:3` | `!mine diamond 3` |
+| Predict nearby ore positions | `/mine ore:diamond mode:locate` | `!mine diamond 1 locate` |
+| Prioritize a verified prediction | `/mine ore:iron amount:4 mode:seed` | `!mine iron 4 seed` |
+| Predict a structure | `/locate structure:village` | `!locate village` |
+| Stop | `/basic action:stop` | `!stop` |
+
+`/basic` includes inventory, stats, nearby entities and blocks, chest inspection, sleep, stay, follow, travel, equip, consume, crafting, smelting, giving and collecting. Use `target:player:Alex` for follow and `target:12,64,-3` for travel. You can also use the **Commands** forms.
+
+**Minecraft chat.** Set `only_chat_with` to your trusted Minecraft usernames. An empty list accepts commands from everyone. With vanilla Java, use `!farm carrots` or whisper `/msg gemini /farm carrots`. Replace `gemini` with the agent's username. A whisper targets one agent when several are connected. Vanilla servers intercept bare slash commands. To type `/farm carrots` directly on a Paper or Spigot server, install the optional plugin below.
+
+**Chambers.** Register the actual block coordinates of a button or hand-operated trapdoor. Registration saves the name under the agent's local folder without clicking. Triggering checks the server address, port, dimension and block type, then verifies a switch state change. A loaded pearl and working chamber are required for teleportation. Re-register after changing worlds or LAN ports.
+
+**Building.** Use a filename listed under **Schematics**. Check the material list, choose a clear site and provide building access. The agent walks, equips inventory blocks, clicks reachable faces and verifies requested states. Obstructions or missing items stop the build before placement. Inaccessible upper layers can require scaffolding from you. Unsupported blocks, special interactions and complex redstone may leave a partial build. Check the reported coordinates. A failed design request leaves a fallback for review without automatically placing it.
+
+**Trading and farming.** Trade amounts count offer uses. A two-bread offer used ten times gives twenty bread. The price cap applies per use to the first item. Enchanted books can also cost one ordinary book each. Continuous trading tries up to 32 villagers within 48 blocks and stops at the requested amount. The A* planner avoids digging through halls. Farming makes one pass over ripe carrots, potatoes, wheat, beetroots or nether wart. Carry spare seeds or planting items and leave inventory space.
+
+### Local seed predictions
+
+Set `world_seed` under **Settings** to the signed numeric Java seed, keeping every digit. Leave it blank to disable lookups. Save the session to persist changes. Changing worlds requires changing this field. This feature assumes default vanilla Java 1.21.11 generation. Modified generation, older chunks, mined ores and different seeds can give different results.
+
+The agent starts a separate local JVM, waits for vanilla generation and shuts it down after each request. It uses an isolated reference world, the agent's dimension and its current position. Ore prediction reads nine chunks. Mining first checks the predicted block in the connected world and applies the existing mining safety checks. Structure results give X and Z. No server operator rights are needed in your game. The first lookup can take a few minutes. Local caches under `tmp/vanilla-1.21.11/runtime` and session settings contain seed data.
+
+On a fresh install, use Java 21 and put the [official Java 1.21.11 server jar](https://piston-data.mojang.com/v1/objects/64bb6d763bed0a9f1d632ec347938594144943ed/server.jar) in `tmp/vanilla-1.21.11/server.jar`. Read the [Minecraft EULA](https://www.minecraft.net/eula). Only if you agree, create `tmp/vanilla-1.21.11/eula.txt` containing `eula=true`. See [Mojang's server page](https://www.minecraft.net/en-us/download/server). Use a dedicated folder for this disposable server.
+
+Run `node tests/agent/run-modules.js` to test the modules on loopback port 25641. The test harness changes terrain and spawns fixtures in its own test world. It uses a separate directory from the reference world.
+
+### Optional in-game slash commands
+
+With a Java 21 JDK and a Spigot 1.21.11 API jar, run `./services/minecraft-commands/build.ps1 -ApiJar ./tmp/spigot-api.jar` in PowerShell. Copy `tmp/MindcraftCommands.jar` into your Paper or Spigot server's `plugins` directory and restart that server. Set `agent` in `plugins/MindcraftCommands/config.yml` to the bot's username and restart after changing it. The plugin forwards `/farm`, `/trade`, `/mine`, `/pearl` and `/findstructure` as player whispers. Permission `mindcraft.control` defaults to operators. The agent's chat allowlist also applies.
+
 ## Task-only AI
 
 Task-only mode is on by default, including for older sessions without this setting. The five AI buttons are **Farm**, **Build**, **Mine**, **Cut wood** and **Trade**. Minecraft chat and the dashboard recognize English requests such as `harvest wheat`, `build a barn`, `mine 12 iron ore`, `chop 16 oak logs` and `trade with a villager`. Building goes directly to schematic design. Use a specific task button if your wording is missed.

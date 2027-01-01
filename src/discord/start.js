@@ -56,7 +56,7 @@ async function start() {
                     ? setup(i) : interact(i, server, config);
                 response.catch(() => console.error('Discord interaction expired or could not be answered.'));
             });
-            console.log('Discord connected. /setup and /mindcraft registered.');
+            console.log('Discord connected. Dashboard and Minecraft commands registered.');
         } catch (err) {
             console.error('Discord registration failed. Check guild and bot permissions.', Number(err.code) || '');
             await client.destroy();

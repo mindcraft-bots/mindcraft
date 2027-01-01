@@ -6,9 +6,9 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { unzipSync } from 'node:zlib';
 import { setTimeout as sleep } from 'node:timers/promises';
-import nbt from 'prismarine-nbt';
-
 import process from 'node:process';
+import { unlinkSync } from 'node:fs';
+import nbt from 'prismarine-nbt';
 import { seedValue } from './spec.js';
 
 const base = path.resolve('tmp/vanilla-1.21.11');
@@ -41,7 +41,10 @@ export async function startReference(seed, { test = false, cancelled = () => fal
     let stopped = false;
     let awaiting;
     const port = test ? 25641 : 0;
-    const terminate = () => { if (child && !stopped) child.kill(); };
+    const terminate = () => {
+        if (child && !stopped) child.kill();
+        try { unlinkSync(lock); } catch { /* Already closed or inaccessible. */ }
+    };
     const close = async () => {
         if (child && !stopped) {
             const exit = new Promise(resolve => child.once('close', resolve));

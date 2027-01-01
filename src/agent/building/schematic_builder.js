@@ -349,7 +349,17 @@ async function place(bot, pos, spec, options) {
     if (matchesBlock(bot.blockAt(pos), spec)) return true;
     const item = bot.inventory.items().find(i => i.name === name);
     if (!item || !isReplaceableName(bot.blockAt(pos)?.name)) return false;
-    const goal = new pf.goals.GoalPlaceBlock(pos, bot.world, placementOptions(name, props));
+    const placement = placementOptions(name, props);
+    const goal = new pf.goals.GoalPlaceBlock(pos, bot.world, placement);
+    // The planner's half filter measures height on the supporting block.
+    // A bottom slab clicks the TOP of the floor, a top slab the ceiling.
+    // Keep the half filter on side faces only.
+    if (placement.half) {
+        const vertical = new pf.goals.GoalPlaceBlock(pos, bot.world, {
+            ...placement, half: undefined, faces: placement.faces.filter(d => d.y !== 0),
+        });
+        goal.facesPos = [...vertical.facesPos, ...goal.facesPos.filter(([face]) => face.y === 0)];
+    }
     if (!goal.facesPos.length) return false;
     const face = () => goal.getFaceAndRef(bot.entity.position.offset(0, 1.62, 0));
     // A third layer can be placed from a jump when the top face is hidden at standing height.

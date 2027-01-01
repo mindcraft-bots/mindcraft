@@ -381,7 +381,9 @@ export function getBlockTool(blockName) {
 }
 
 export function makeItem(name, amount=1) {
-    return new Item(getItemId(name), amount);
+    const id = getItemId(name);
+    if (!Number.isInteger(id) || id <= 0) throw new Error('Cannot create an unknown or empty item: ' + name);
+    return new Item(id, amount);
 }
 
 /**

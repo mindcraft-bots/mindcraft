@@ -59,6 +59,7 @@ export function parseModuleMessage(message) {
 }
 
 export function seedValue(input) {
+    if (typeof input === 'number' && !Number.isSafeInteger(input)) throw new Error('Enter the full world seed as text.');
     const value = String(input ?? '').trim();
     if (!/^-?\d{1,19}$/.test(value) || BigInt.asIntN(64, BigInt(value)) !== BigInt(value))
         throw new Error('Set world_seed in Settings to the signed 64-bit Java seed as text.');

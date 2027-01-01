@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import nbt from 'prismarine-nbt';
 import mcDataFactory from 'minecraft-data';
 import {
@@ -66,6 +67,8 @@ function toBigUint64Array(rawLongs) {
 function unpackLitematicIndices(rawLongs, paletteLen, totalBlocks) {
     const bits = Math.max(2, Math.ceil(Math.log2(Math.max(1, paletteLen))));
     const mask = (1n << BigInt(bits)) - 1n;
+    if (!Number.isSafeInteger(totalBlocks) || totalBlocks * bits > rawLongs.length * 64)
+        throw new Error('Truncated Litematica block data.');
     const longs = toBigUint64Array(rawLongs);
     const out = new Array(totalBlocks);
     for (let i = 0; i < totalBlocks; i++) {
@@ -106,6 +109,8 @@ async function parseBinaryNbtSchematic(buffer, filename = '', version = DEFAULT_
             idToBlock[Number(id)] = isAirName(blockStr) ? null : exactBlock(blockStr, version);
         }
         const indices = decodeVarints(rawData || []);
+        if (indices.length !== width * height * length || indices.some(id => !Object.hasOwn(idToBlock, id)))
+            throw new Error('Incomplete schematic or unknown palette index.');
         for (let y = 0; y < height; y++) {
             for (let z = 0; z < length; z++) {
                 for (let x = 0; x < width; x++) {
@@ -129,17 +134,18 @@ async function parseBinaryNbtSchematic(buffer, filename = '', version = DEFAULT_
             const sx = Math.abs(Number(region?.Size?.x ?? 0));
             const sy = Math.abs(Number(region?.Size?.y ?? 0));
             const sz = Math.abs(Number(region?.Size?.z ?? 0));
-            const ox = Number(region?.Position?.x ?? 0);
-            const oy = Number(region?.Position?.y ?? 0);
-            const oz = Number(region?.Position?.z ?? 0);
+            // Litematica stores the selection corner, which can be the maximum.
+            const minCorner = axis => Number(region.Position?.[axis] ?? 0) + Math.min(0, Number(region.Size[axis]) + 1);
+            const ox = minCorner('x'), oy = minCorner('y'), oz = minCorner('z');
             const palette = (region?.BlockStatePalette || []).map(entry => formatBlockFromNbtState(entry, version));
             const total = sx * sy * sz;
-            if (!total || !region?.BlockStates) continue;
+            if (!total || !region?.BlockStates) throw new Error('Incomplete Litematica region.');
             const indices = unpackLitematicIndices(region.BlockStates, palette.length, total);
             for (let y = 0; y < sy; y++) {
                 for (let z = 0; z < sz; z++) {
                     for (let x = 0; x < sx; x++) {
                         const idx = (y * sz + z) * sx + x;
+                        if (indices[idx] >= palette.length) throw new Error('Unknown Litematica palette index.');
                         const blk = palette[indices[idx]];
                         if (blk) put(ox + x, oy + y, oz + z, blk);
                     }
@@ -161,6 +167,7 @@ async function parseBinaryNbtSchematic(buffer, filename = '', version = DEFAULT_
         const length = Number(root.Length);
         const legacyData = mcDataFactory('1.12.2') || mcDataFactory(version);
         const blocksArr = root.Blocks;
+        if (blocksArr.length !== width * height * length) throw new Error('Incomplete legacy schematic.');
         for (let y = 0; y < height; y++) {
             for (let z = 0; z < length; z++) {
                 for (let x = 0; x < width; x++) {
@@ -203,11 +210,12 @@ function parseJsonSchematicObject(parsed, filename = '', version = DEFAULT_MC_VE
                 x = item.x; y = item.y; z = item.z;
                 rawBlock = item.block ?? item.name ?? item.id ?? (typeof item.p === 'number' && palette ? palette[item.p] : null);
             }
-            if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y)) || !Number.isFinite(Number(z)) || !rawBlock) continue;
+            if (![x, y, z].every(v => v != null && Number.isSafeInteger(Number(v))) || !rawBlock)
+                throw new Error('Each block needs integer coordinates and a valid palette entry or block ID.');
             if (isAirName(rawBlock)) continue;
             const blk = exactBlock(String(rawBlock), version);
             const ix = Math.round(Number(x)), iy = Math.round(Number(y)), iz = Math.round(Number(z));
-            voxels.set(`${ix},${iy},${iz}`, { x: ix, y: iy, z: iz, block: blk });
+            voxels.set(`${ix},${iy},${iz}`, { x: ix, y: iy, z: iz, block: blk, stilt: item.stilt === true });
         }
         return finalizeVoxelMap(voxels, {
             title: String(parsed.meta?.title || filename.replace(/\.[^.]+$/, '') || 'Pasted JSON Schematic'),
@@ -274,22 +282,21 @@ function parseCommandsText(text, filename = '', version = DEFAULT_MC_VERSION) {
             const x1 = parseCoordToken(fillMatch[1]), y1 = parseCoordToken(fillMatch[2]), z1 = parseCoordToken(fillMatch[3]);
             const x2 = parseCoordToken(fillMatch[4]), y2 = parseCoordToken(fillMatch[5]), z2 = parseCoordToken(fillMatch[6]);
             const rawBlk = fillMatch[7];
-            if ([x1, y1, z1, x2, y2, z2].every(Number.isFinite)) {
-                const [ax, bx] = [Math.min(x1, x2), Math.max(x1, x2)];
-                const [ay, by] = [Math.min(y1, y2), Math.max(y1, y2)];
-                const [az, bz] = [Math.min(z1, z2), Math.max(z1, z2)];
-                if ((bx - ax + 1) * (by - ay + 1) * (bz - az + 1) > 40000) {
-                    throw new Error(`Fill region on line "${line.slice(0, 50)}" exceeds 40,000 blocks.`);
-                }
-                matched++;
-                const air = isAirName(rawBlk);
-                const blk = air ? 'air' : exactBlock(rawBlk, version);
-                for (let y = ay; y <= by; y++) {
-                    for (let x = ax; x <= bx; x++) {
-                        for (let z = az; z <= bz; z++) {
-                            if (air) voxels.delete(`${x},${y},${z}`);
-                            else voxels.set(`${x},${y},${z}`, { x, y, z, block: blk });
-                        }
+            if (![x1, y1, z1, x2, y2, z2].every(Number.isSafeInteger)) throw new Error('Invalid fill coordinates.');
+            const [ax, bx] = [Math.min(x1, x2), Math.max(x1, x2)];
+            const [ay, by] = [Math.min(y1, y2), Math.max(y1, y2)];
+            const [az, bz] = [Math.min(z1, z2), Math.max(z1, z2)];
+            if ((bx - ax + 1) * (by - ay + 1) * (bz - az + 1) > 40000) {
+                throw new Error(`Fill region on line "${line.slice(0, 50)}" exceeds 40,000 blocks.`);
+            }
+            matched++;
+            const air = isAirName(rawBlk);
+            const blk = air ? 'air' : exactBlock(rawBlk, version);
+            for (let y = ay; y <= by; y++) {
+                for (let x = ax; x <= bx; x++) {
+                    for (let z = az; z <= bz; z++) {
+                        if (air) voxels.delete(`${x},${y},${z}`);
+                        else voxels.set(`${x},${y},${z}`, { x, y, z, block: blk });
                     }
                 }
             }
@@ -314,7 +321,7 @@ function parseCommandsText(text, filename = '', version = DEFAULT_MC_VERSION) {
 export async function parseAnySchematic(input, filename = '', version = DEFAULT_MC_VERSION) {
     if (Buffer.isBuffer(input)) {
         // Check gzip magic bytes (1f 8b) or raw NBT
-        if (input[0] === 0x1f && input[1] === 0x8b) {
+        if ((input[0] === 0x1f && input[1] === 0x8b) || (input[0] === 0x0a && input[1] === 0x00)) {
             return await parseBinaryNbtSchematic(input, filename, version);
         }
         input = input.toString('utf8');

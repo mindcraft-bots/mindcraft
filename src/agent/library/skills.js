@@ -1,3 +1,4 @@
+import { openMerchant } from '../modules/trade.js';
 import * as mc from "../../utils/mcdata.js";
 import * as world from "./world.js";
 import pf from 'mineflayer-pathfinder';
@@ -6355,7 +6356,7 @@ export async function showVillagerTrades(bot, id) {
     }
     
     try {
-        const villager = await bot.openVillager(villagerEntity);
+        const villager = await openMerchant(bot, villagerEntity);
         
         if (!villager.trades || villager.trades.length === 0) {
             log(bot, 'This villager has no trades available - might be sleeping, a baby, or jobless');
@@ -6396,7 +6397,7 @@ export async function tradeWithVillager(bot, id, index, count) {
     }
     
     try {
-        const villager = await bot.openVillager(villagerEntity);
+        const villager = await openMerchant(bot, villagerEntity);
         
         if (!villager.trades || villager.trades.length === 0) {
             log(bot, 'This villager has no trades available - might be sleeping, a baby, or jobless');
@@ -7040,6 +7041,10 @@ export async function buildSchematic(bot, prompt='a detailed cozy timber house',
             preferredEntrance,
             forceEntrance: preferredEntrance,
         });
+        if (designed.usedFallback) {
+            log(bot, 'Design failed. Review the saved fallback in Schematics before building.');
+            return false;
+        }
         schematic = designed.schematic;
         log(bot, `Saved schematic "${schematic.meta.title}" to ${designed.filePath}`);
     }

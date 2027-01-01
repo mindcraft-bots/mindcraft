@@ -8,6 +8,23 @@ import { sleep } from './site.js';
 
 export const tests = [
     {
+        name: 'modules physical build places stairs facing east with bottom slabs from inventory',
+        async run({ bot, at, teleport, gamemode, give, block }) {
+            await teleport(3, 0, 3);
+            await gamemode('survival');
+            await give('oak_stairs', 1);
+            await give('oak_slab', 1);
+            const blocks = [
+                { x: 0, y: 0, z: 0, block: 'oak_stairs[facing=east,half=bottom]' },
+                { x: 0, y: 0, z: 1, block: 'oak_slab[type=bottom]' },
+            ];
+            const result = await constructSchematicInWorld(bot, { blocks }, { origin: at(5, 0, 3) });
+            assert.ok(result.built, bot.output);
+            assert.equal(block(5, 0, 3).getProperties().facing, 'east');
+            assert.equal(block(5, 0, 4).getProperties().type, 'bottom');
+        },
+    },
+    {
         name: 'modules trade selects a book by enchantment and level and accounts for both payments',
         async run({ bot, at, teleport, command, gamemode, give, count }) {
             await teleport(3, 0, 3);
@@ -91,6 +108,10 @@ export const tests = [
             await teleport(3, 0, 3);
             await gamemode('survival');
             await give('emerald', 2);
+            const idle = at(4, 0, 4);
+            await command('/summon villager ' + [idle.x, idle.y, idle.z].join(' ') +
+                ' {NoAI:1b,VillagerData:{profession:"minecraft:nitwit",level:1,type:"minecraft:plains"}}');
+            const listeners = bot._client.listenerCount('trade_list');
             for (const x of [5, 11]) {
                 const p = at(x, 0, 3);
                 await command('/summon villager ' + [p.x, p.y, p.z].join(' ') +
@@ -102,6 +123,7 @@ export const tests = [
             assert.equal(count('bread'), 4, result);
             assert.equal(count('emerald'), 0);
             assert.equal(bot.currentWindow, null);
+            assert.equal(bot._client.listenerCount('trade_list'), listeners);
             await command('/kill @e[type=villager,distance=..20]');
         },
     },

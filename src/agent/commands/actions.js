@@ -531,10 +531,10 @@ export const actionsList = [
     },
     {
         name: '!buildSchematic',
-        description: 'Design and build any house, working farm (crop, greenhouse, sugarcane, bamboo, melon, cactus, tree, animal barn, mob farm), or custom structure (watchtower, bridge, castle, windmill, fountain, temple, statue, portal, warehouse) from an imagination prompt into a 3D schematic and construct it fast—or load a .json/.schem/.litematic/.mcfunction schematic file.',
+        description: 'Design a structure or build a saved schematic with inventory items. Checks every requested block state.',
         params: {
             'prompt': { type: 'string', description: 'What to design and build, e.g. "cozy medieval timber house", "irrigated wheat and carrot farm", "stone watchtower with spiral stairs", or "arched stone bridge".' },
-            'schematic_file': { type: 'string', description: 'Optional path to an existing schematic file (.json, .schem, .litematic, .schematic, .mcfunction) to build directly.', optional: true, default: '' }
+            'schematic_file': { type: 'string', description: 'Optional saved schematic filename (.json, .schem, .litematic, .schematic, .mcfunction) to build directly.', optional: true, default: '' }
         },
         perform: runAsAction(async (agent, prompt, schematic_file) => {
             const bot = agent.bot;
@@ -554,6 +554,10 @@ export const actionsList = [
                     preferredEntrance,
                     forceEntrance: preferredEntrance,
                 });
+                if (designed.usedFallback) {
+                    skills.log(bot, 'The model could not design this build. Review the saved fallback in Schematics before building.');
+                    return;
+                }
                 schematic = designed.schematic;
                 savedPath = designed.filePath;
                 skills.log(bot, `Designed schematic "${schematic.meta.title}" (${schematic.meta.category}, ${schematic.meta.style}, ${schematic.totalPlacedBlocks} blocks)${savedPath ? ` -> ${savedPath}` : ''}.`);

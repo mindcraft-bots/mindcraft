@@ -334,18 +334,12 @@ export async function designHouseSchematic(prompt, context = {}) {
 
 export async function loadSchematicFromFile(filePath, version = '1.21.11', agentName = null) {
     let resolved = path.resolve(filePath);
-    let buf;
-    try {
-        buf = await fs.readFile(resolved);
-    } catch (err) {
-        if (err?.code === 'ENOENT' && agentName && typeof agentName === 'string' && !/[\\/\0]/.test(agentName) && agentName !== '.' && agentName !== '..') {
-            const safeBase = path.basename(filePath);
-            resolved = path.resolve(`./bots/${agentName}/schematics`, safeBase);
-            buf = await fs.readFile(resolved);
-        } else {
-            throw err;
-        }
+    if (agentName !== null) {
+        if (!/^[\w-]{1,32}$/.test(agentName) || !/^[^\\/:\0]+\.(?:schem|schematic|json|litematic|mcfunction)$/i.test(filePath))
+            throw new Error('Choose a saved schematic filename from this agent.');
+        resolved = path.resolve('./bots', agentName, 'schematics', filePath);
     }
+    const buf = await fs.readFile(resolved);
     const { parseAnySchematic } = await import('./schematic_parser.js');
     return await parseAnySchematic(buf, path.basename(resolved), version);
 }
