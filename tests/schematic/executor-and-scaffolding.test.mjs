@@ -3866,6 +3866,52 @@ test('survival access builds bounded ground-connected scaffolding and steps only
     assert.equal(exhaustionPlacements, 1, 'budget exhaustion stops before creating an unreserved second step');
 });
 
+test('survival buildChain routes around an unplaced authored excluded cell', async (t) => {
+    const f = await productionBuildFixture(t, groundedColumn(-1, 0), {
+        botPosition: { x: 1.5, y: 64, z: 1.5 }, inventoryItems: [{ name: 'stone', count: 20, type: 1 }],
+    });
+    const registry = minecraftData('1.21.6');
+    f.bot.registry = { ...registry, dimensionsByName: f.bot.registry.dimensionsByName };
+    f.bot.inventory.items = () => [{ type: registry.itemsByName.stone.id, count: 20 }];
+    const target = { x: 0, y: 71, z: 0 };
+    const authored = { x: 0, y: 67, z: 0 };
+    const key = ({ x, y, z }) => `${x},${y},${z}`;
+    const policy = {
+        bounds: { min: { x: -2, y: 63, z: -2 }, maxExclusive: { x: 3, y: 74, z: 3 } },
+        footprint: [{ name: 'stone', position: target }],
+        excludedPositions: new Set([key(authored), key(target), key({ x: 0, y: 63, z: 0 })]),
+    };
+    let rejectedDirectPath = false;
+    f.bot.pathfinder = {
+        setMovements() {}, setGoal() {},
+        goto(goal) {
+            if (goal.y === target.y && !rejectedDirectPath) {
+                rejectedDirectPath = true;
+                throw new Error('direct route is unavailable');
+            }
+            const floorKey = `${goal.x},${goal.y - 1},${goal.z}`;
+            assert.equal(f.world.get(floorKey), 'stone', 'buildChain pathfinding follows confirmed footing');
+            f.bot.entity.position = { x: goal.x + 0.5, y: goal.y, z: goal.z + 0.5 };
+            return Promise.resolve();
+        },
+    };
+    const placements = [];
+    await createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: target, reviewedSpatialPolicy: policy, temporaryBlockLimit: 20,
+        placeTemporaryBlock: ({ position }) => {
+            assert.notDeepEqual(position, authored,
+                'the executor placement adapter never receives the unplaced authored final-position collision');
+            placements.push({ ...position });
+            f.world.set(key(position), 'stone');
+            return Promise.resolve();
+        },
+    });
+    assert.equal(rejectedDirectPath, true, 'the blocked direct path exercises buildChain');
+    assert.ok(placements.length > 0, 'the access planner builds a bounded alternate scaffold route');
+    assert.equal(placements.some((position) => key(position) === key(authored)), false,
+        'the route goes around the authored final position');
+});
+
 test('scaffold traversal steps onto authored cells and reuses confirmed temporary supports', async (t) => {
     const world = groundedColumn(-1, 0);
     world.set('0,63,0', 'stone');

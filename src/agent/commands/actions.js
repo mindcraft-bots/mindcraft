@@ -833,7 +833,9 @@ function safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy,
     const occupiedCells = new Set(reviewedSpatialPolicy.footprint.filter((cell) => cell && !schematicAir.has(cell.name))
         .map((cell) => accessPositionKey(cell.position)));
     const reservedAccessCells = new Set((reviewedSpatialPolicy.reservedAccessCells ?? []).map(accessPositionKey));
-    if (!withinBounds || occupiedCells.has(accessPositionKey(position)) || reservedAccessCells.has(accessPositionKey(position))) return false;
+    const key = accessPositionKey(position);
+    if (!withinBounds || reviewedSpatialPolicy.excludedPositions?.has(key) || occupiedCells.has(key) ||
+        reservedAccessCells.has(key)) return false;
     const feet = bot.entity?.position;
     if (feet && Math.floor(feet.x) === position.x && Math.floor(feet.z) === position.z &&
         (Math.floor(feet.y) === position.y || Math.floor(feet.y + 1) === position.y)) return false;

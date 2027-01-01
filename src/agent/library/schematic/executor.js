@@ -275,6 +275,12 @@ function reviewedSpatialPolicyFor(plan, pillar = null, journaledTemporaryBlocks 
     if (!plan?.origin || !plan?.size || !Array.isArray(plan.cells)) return undefined;
     const { origin, size, cells } = plan;
     const baseOrigin = plan.baseOrigin ?? origin;
+    const groundAnchor = { x: baseOrigin.x, y: baseOrigin.y - 1, z: baseOrigin.z };
+    const plannedAnchor = pillar?.anchor;
+    const excludedPositions = new Set(cells.filter((cell) => !schematicAirNames.has(cell.name))
+        .map((cell) => positionKey(cell.position)));
+    excludedPositions.add(positionKey(groundAnchor));
+    if (plannedAnchor) excludedPositions.add(positionKey(plannedAnchor));
     const start = bot?.entity?.position;
     const startY = Number.isFinite(start?.y) ? start.y : null;
     const lowerY = Number.isSafeInteger(plan.baseOrigin?.y) ? plan.baseOrigin.y : origin.y;
@@ -352,7 +358,7 @@ function reviewedSpatialPolicyFor(plan, pillar = null, journaledTemporaryBlocks 
         .map((entry) => Object.freeze({ position: Object.freeze({ ...entry.position }), expectedState: entry.expectedState })));
     return Object.freeze({ origin, bounds: Object.freeze({ min: Object.freeze(min), maxExclusive: Object.freeze(maxExclusive) }),
         groundBounds: Object.freeze({ min: Object.freeze(groundMin), maxExclusive: Object.freeze(groundMaxExclusive) }),
-        footprint: cells, journaledTemporaryBlocks: confirmedTemporaryBlocks,
+        footprint: cells, excludedPositions, journaledTemporaryBlocks: confirmedTemporaryBlocks,
         reservedAccessCells: Object.freeze([{ x: baseOrigin.x, y: baseOrigin.y - 1, z: baseOrigin.z },
             ...(pillar?.anchor ? [pillar.anchor] : [])].map((position) => Object.freeze({ ...position }))) });
 }
