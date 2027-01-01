@@ -100,6 +100,15 @@ test('private panel controls the same agent, commands, settings and records over
     assert.equal(home.flags, 64);
     assert.equal((await click('mc:Andy:view:')).answer.files[0].attachment.toString(), 'jpeg');
     assert.match(home.answer.embeds[0].description, /15\/20/);
+    bot.on('game-send', (line, done) => { last = line; done({ result: 'sent' }); });
+    const compose = await click('mc::compose:whisper');
+    await click(compose.modal.custom_id, [], { Player: 'Steve', Text: 'hello' });
+    assert.deepEqual(last, { kind: 'whisper', player: 'Steve', text: 'hello' });
+    const incoming = once(server.socket, 'game-chat');
+    server.socket.emit('game-chat', 'spoofed');
+    bot.emit('game-chat', '<Steve> hello');
+    assert.deepEqual(await incoming, ['Andy', '<Steve> hello']);
+    assert.match((await panel(server, 'Andy', 'game')).embeds[0].description, /Steve/);
     const chat = await click('mc:Andy:chat:');
     const delivered = once(bot, 'send-message');
     await click(chat.modal.custom_id, [], { 'Minecraft username': 'Alex', Message: 'follow me' });
@@ -132,7 +141,7 @@ test('private panel controls the same agent, commands, settings and records over
     bot.emit('bot-output', 'Andy', 'harvested carrots');
     await output;
     assert.match((await panel(server, 'Andy', 'logs')).embeds[0].description, /harvested carrots/);
-    for (const view of ['home', 'settings', 'modes', 'commands', 'sessions', 'logs', 'history', 'messages', 'schematics']) {
+    for (const view of ['home', 'modules', 'game', 'settings', 'modes', 'commands', 'sessions', 'logs', 'history', 'messages', 'schematics']) {
         const payload = await panel(server, 'Andy', view);
         const ids = new Set();
         assert.ok(payload.components.length <= 5);

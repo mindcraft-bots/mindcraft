@@ -9,6 +9,11 @@
         "description": "The version of Minecraft to use. Set to 'auto' to automatically detect the version.",
         "default": "auto"
     },
+    "viaproxy_account": {
+        "type": "number",
+        "description": "ViaProxy account index for Microsoft sign-in on translated Java versions. -1 leaves this disabled.",
+        "default": -1
+    },
     "host": {
         "type": "string",
         "description": "The minecraft server host address to connect to",

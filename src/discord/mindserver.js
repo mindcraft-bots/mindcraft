@@ -3,11 +3,12 @@ import { open } from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import { redact } from './config.js';
 
-export function connectDashboard(port, log) {
+export function connectDashboard(port, log, chat = () => {}) {
     const socket = io('http://127.0.0.1:' + port, { autoConnect: false });
     const dashboard = {
         socket,
         agents: [],
+        chat: new Map(),
         async ask(event, ...args) {
             if (!socket.connected) throw new Error('MindServer offline. Start Mindcraft and refresh.');
             const long = ['run-command', 'run-task'].includes(event);
@@ -21,9 +22,19 @@ export function connectDashboard(port, log) {
             return reply;
         },
     };
-    socket.on('connect', () => log('MindServer connected.'));
+    socket.on('connect', () => {
+        socket.emit('watch-game-chat');
+        log('MindServer connected.');
+    });
+    socket.on('game-chat', (name, message) => {
+        const line = redact(message);
+        const recent = dashboard.chat.get(name) ?? [];
+        dashboard.chat.set(name, [...recent.slice(-9), line]);
+        chat(name + '  |  ' + line);
+    });
     socket.on('disconnect', () => {
         dashboard.agents = [];
+        dashboard.chat.clear();
         log('MindServer disconnected.');
     });
     socket.on('agents-status', agents => {
@@ -65,7 +76,7 @@ export function logStream(send) {
         },
         async flush() {
             if (sending || !pending.length) return;
-            let batch = skipped ? skipped + ' lines omitted. See Logs for history.\n' : '';
+            let batch = skipped ? skipped + ' lines omitted.\n' : '';
             skipped = 0;
             while (pending.length && batch.length + pending[0].length <= 1950) batch += pending.shift() + '\n';
             sending = true;

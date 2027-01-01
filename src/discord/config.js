@@ -39,11 +39,13 @@ export function validateConfig(config) {
 }
 
 export function authorized(i, config) {
-    return !!config.channelId && i.guildId === config.guildId && i.channelId === config.channelId && config.userIds.includes(i.user.id);
+    return !!config.channelId && i.guildId === config.guildId &&
+        (i.channelId === config.channelId || (!!config.chatChannelId && i.channelId === config.chatChannelId)) && config.userIds.includes(i.user.id);
 }
 
 export function redact(value) {
     return String(value)
+        .replace(/\/(?:login|log|l|register|reg|changepassword|password)\s+[^\n]+/gi, '[authentication hidden]')
         .replace(/(?:https?:\/\/)?(?:\w+\.)?discord(?:app)?\.com\/api\/webhooks\/\S+/gi, '[webhook hidden]')
         .replace(/(?:bearer\s+|sk-|AIza)[\w.-]{12,}/gi, '[key hidden]')
         .replace(/[\w-]{20,}\.[\w-]{5,}\.[\w-]{20,}/g, '[token hidden]')

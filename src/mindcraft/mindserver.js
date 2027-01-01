@@ -1,3 +1,4 @@
+import { chooseVersion } from './versions.js';
 import { Server } from 'socket.io';
 import express from 'express';
 import http from 'http';
@@ -507,6 +508,18 @@ export function createMindServer(host_public = false, port = 8080, options = {})
             
         });
 
+        socket.on('game-chat', line => {
+            if (curAgentName && agent_connections[curAgentName]?.socket === socket && typeof line === 'string')
+                io.to('game-chat').emit('game-chat', curAgentName, line.slice(0, 1800));
+        });
+        socket.on('watch-game-chat', () => socket.join('game-chat'));
+        socket.on('game-send', (agentName, payload, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.in_game || !agent.socket) return callback?.({ error: 'Agent offline.' });
+            agent.socket.timeout(5000).emit('game-send', payload, (err, result) =>
+                callback?.(err ? { error: 'No acknowledgement. Check game chat before retrying.' } : result));
+        });
+
         socket.on('send-message', (agentName, data, callback) => {
             const agent = agent_connections[agentName];
             if (!agent?.socket || !agent.in_game) return callback?.({ error: 'Agent is offline.' });
@@ -677,7 +690,7 @@ export function createMindServer(host_public = false, port = 8080, options = {})
                 const { parseAnySchematic } = await import('../agent/building/schematic_parser.js');
                 const { compressPhaseToCommands } = await import('../agent/building/schematic_compiler.js');
                 const version = payload?.version || agent_connections[agentName]?.settings?.minecraft_version || '1.21.11';
-                const resolvedVersion = version === 'auto' ? '1.21.11' : version;
+                const resolvedVersion = version === 'auto' ? '1.21.11' : chooseVersion(version).client;
                 const sch = await parseAnySchematic(payload?.content, payload?.filename || '', resolvedVersion);
 
                 const dir = path.join(sessions.dirs.bots, agentName, 'schematics');

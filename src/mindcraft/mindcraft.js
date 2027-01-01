@@ -1,6 +1,5 @@
 import { createMindServer, registerAgent } from './mindserver.js';
 import { AgentProcess } from '../process/agent_process.js';
-import { getServer } from './mcserver.js';
 
 let mindserver;
 let connected = false;
@@ -43,19 +42,7 @@ export async function createAgent(settings, options = {}) {
     }
 
     try {
-        try {
-            const server = await getServer(settings.host, settings.port, settings.minecraft_version);
-            settings.host = server.host;
-            settings.port = server.port;
-            settings.minecraft_version = server.version;
-        } catch (error) {
-            console.warn(`Error getting server:`, error);
-            if (settings.minecraft_version === "auto") {
-                settings.minecraft_version = null;
-            }
-            console.warn(`Attempting to connect anyway...`);
-        }
-
+        // The agent negotiates each connection, including dashboard restarts.
         const agentProcess = new AgentProcess(agent_name, mindserver_port);
         agentProcess.start(load_memory, init_message, options.note ?? null);
         agent_processes[settings.profile.name] = agentProcess;

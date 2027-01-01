@@ -24,16 +24,38 @@ The optional Discord process connects to the running dashboard on localhost. It 
 1. Use Node 22 or 24 for the Discord process. Run `npm install` in this folder. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications). Follow [Discord's installation guide](https://docs.discord.com/developers/quick-start/getting-started) for **Guild Install** with the `bot` and `applications.commands` scopes. Give the bot Manage Channels, View Channel, Read Message History, Send Messages, Embed Links and Attach Files. It uses the Guilds intent only.
 2. If you don't have a local `.env` file, copy `.env.example` to `.env` beside `settings.js`. Set `DISCORD_TOKEN` to the bot token, `DISCORD_GUILD_ID` to the server ID, and `DISCORD_USER_IDS` to a comma-separated list of trusted operator IDs. Keep channel IDs blank for automatic setup. Never paste the token in chat or commit the file. The controller reads the file at startup. Environment variables take precedence.
 3. Run `npm start` with Minecraft running, or `npm start -- --stopped` to register the agents without joining a game. In another terminal run `npm run discord`. If you use a custom port, set the same `MINDSERVER_PORT` for both processes.
-4. Run **/setup** in the configured server as a listed operator with Manage Server. It creates a private Mindcraft category with **#mindcraft-control** and **#mindcraft-logs**. The controller stores generated IDs in `discord-state.json`. Keep this local file so another setup can reuse the channels and refresh the button message. Repeating setup can replace a deleted channel or button message. For a manually configured server, set `DISCORD_CHANNEL_ID` and optionally `DISCORD_LOG_CHANNEL_ID` instead of running setup.
+4. Run **/setup** in the configured server as a listed operator with Manage Server. It creates a private Mindcraft category with **#mindcraft-control**, **#mindcraft-logs** and **#minecraft-chat**. The controller stores generated IDs in `discord-state.json`. Keep this local file so another setup can reuse the channels and refresh the button message. Repeating setup can replace a deleted channel or button message. For a manually configured server, set `DISCORD_CHANNEL_ID` and optionally `DISCORD_LOG_CHANNEL_ID` instead of running setup.
 5. Click **Open dashboard** or run **/mindcraft** in the control channel. Only listed users can operate the panel. They have dashboard-level control, including changing the server, model, AI restrictions and code settings. Give access only to people you trust to administer the host.
 
 The logs channel mirrors live agent output and connection changes. Server administrators can still see private channels. Logs may contain sensitive information. The mirror batches messages, disables mentions and can shorten or skip lines during bursts.
 
 Choose an agent and **Refresh** for health, food, location and current action. **Stop action** interrupts work. **Disconnect** stops that agent's process. **Commands** reads the agent's current command list and opens parameter forms. For targets, try `player:Alex` or `12,64,-3`. **Camera** requests a single frame using the dashboard renderer without asking an AI model. It requires the optional rendering dependencies. **Schematics** builds designs already saved or uploaded through the dashboard.
 
-**Message** sends text through the dashboard chat path. Set the sender to your in-game username for requests like `follow me`. **Settings** edits one field at a time. Changes restart connected agents and apply to disconnected agents on their next start. Values that exceed the Discord form limit or look like credentials must be edited locally. Use **Sessions** to save changes across MindServer restarts. Loading a save replaces the working session for all agents. **Logs** browses agent output, all-agent output, history, bot conversations and the local console log. Long entries are shortened in Discord. Original logs stay under `bots/`.
+**Game chat** shows the ten most recent Minecraft messages for the selected agent. **Ask agent** sends text through the dashboard chat path. Set the sender to your in-game username for requests like `follow me`. **Settings** edits one field at a time. Changes restart connected agents and apply to disconnected agents on their next start. Values that exceed the Discord form limit or look like credentials must be edited locally. Use **Sessions** to save changes across MindServer restarts. Loading a save replaces the working session for all agents. **Logs** browses agent output, all-agent output, history, bot conversations and the local console log. Long entries are shortened in Discord. Original logs stay under `bots/`.
+
+## Java connections
+
+Use Settings to set the Minecraft host and port. Leave `minecraft_version` on `auto` for a server that answers status pings. Mindcraft checks the protocol when each agent connects. You can also enter a release such as `1.16.5` or `26.3`.
+
+Java releases from 1.16 through 26.1.x use Mineflayer directly. Versions 26.2 through 26.4.1 use a local [ViaProxy 3.5.1](https://github.com/ViaVersion/ViaProxy/releases/tag/v3.5.1) process with a 1.21.11 client. Install Java 21 or newer on PATH. First use downloads the pinned jar from GitHub and checks its SHA-256 before starting it. Each agent gets a separate loopback port. The proxy detects the backend version using its status response. Firewalls, required mods and server rules can still prevent login. Newer blocks can appear as substitutes. Seed lookups still require a matching vanilla 1.21.11 world.
+
+For a Microsoft-authenticated server, use an account with Java Edition access that is available to this agent. Keep sign-in codes, passwords and account files out of Discord and logs.
+
+- For a direct connection, set `auth` to `microsoft` and follow Mineflayer's local sign-in prompt.
+- For a translated connection, disconnect the agent and run `npm run minecraft:login -- gemini` in the project folder. Substitute the agent's name if different. In ViaProxy, open **Accounts**, add the Microsoft account, finish sign-in and close the window without starting the proxy. In the agent's **Settings**, set `auth` to `microsoft` and `viaproxy_account` to `0` for the first account. Then choose **Connect**. Keep the ignored `tmp/viaproxy/<agent>/` directory private. It stores the local account data. Deleting it requires another sign-in.
+- Use `offline` only when the server accepts offline accounts. Save a dashboard session to retain your settings after a restart.
 
 ## Minecraft controls
+
+In **#minecraft-chat**, listed operators can read player chat, whispers and server replies. The channel also accepts the same controls as **#mindcraft-control**. Discord administrators may see all mirrored messages. Ordinary Discord messages stay in Discord. Send one line at a time using the buttons or slash commands. The agent needs the relevant server permissions. These sends skip AI and are limited to one line per 750 ms per agent.
+
+| Button | Discord example | Effect |
+| --- | --- | --- |
+| Say | `/chat text:Hello everyone` | Public chat as the agent |
+| Whisper | `/msg player:Alex text:Meet at base` | Minecraft private message |
+| Game command | `/gamecmd command:/list` | Submit a server command |
+| Game chat | `/dashboard page:game` | Review recent messages |
+| Modules | `/modules` | Open direct controls, edit presets and stop actions |
 
 In the private Discord controls channel, use the launcher buttons or the commands below. Set `agent` when multiple agents are online. These commands use local Minecraft actions. Requesting a new design with `/build design` uses the model and counts against the AI budget.
 
@@ -101,7 +123,7 @@ Set either numeric limit to zero to disable AI tasks. One AI task runs at a time
 # Getting Started
 ## Requirements
 
-- [Minecraft Java Edition](https://www.minecraft.net/en-us/store/minecraft-java-bedrock-edition-pc) (up to v1.21.11, recommend v1.21.6)
+- [Minecraft Java Edition](https://www.minecraft.net/en-us/store/minecraft-java-bedrock-edition-pc) (see [Java connections](#java-connections))
 - [Node.js Installed](https://nodejs.org/) (Node v18 or v20 LTS recommended. Node v24+ may cause issues with native dependencies)
 - At least one API key from a supported API provider. See [supported APIs](#model-customization). OpenAI is the default.
 
@@ -206,7 +228,7 @@ When running in docker, if you want the bot to join your local minecraft server,
 "host": "host.docker.internal", // instead of "localhost", to join your local minecraft from inside the docker container
 ```
 
-To connect to an unsupported minecraft version, you can try to use [viaproxy](services/viaproxy/README.md)
+See [Java connections](#java-connections) for the built-in ViaProxy setup.
 
 # Bot Profiles
 

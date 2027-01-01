@@ -29,12 +29,12 @@ export async function installBridge() {
     return jar;
 }
 
-export function proxyArgs({ host, port, version, auth, account }, localPort) {
+export function proxyArgs({ host, port, auth, account }, localPort) {
     if (typeof host !== 'string' || !host || /[\s/\\\0]/.test(host) || host.startsWith('-')) throw new Error('Invalid Minecraft hostname.');
     const remote = host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host;
     const args = ['-Xms32M', '-Xmx320M', '-XX:ActiveProcessorCount=2', '-XX:+UseSerialGC', '-jar', jar, 'cli',
         '--bind-address', '127.0.0.1:' + localPort, '--backend-address', remote + ':' + port,
-        '--backend-version', version, '--log-ips', 'false'];
+        '--log-ips', 'false'];
     if (auth === 'microsoft') {
         if (!Number.isInteger(account) || account < 0)
             throw new Error('Sign in through ViaProxy and set viaproxy_account for this agent. See README.');
@@ -43,9 +43,18 @@ export function proxyArgs({ host, port, version, auth, account }, localPort) {
     return args;
 }
 
+function profileFolder(name) {
+    if (!name || !/^[a-zA-Z0-9_]{1,16}$/.test(name)) throw new Error('Specify a Minecraft agent name.');
+    return path.join(root, name);
+}
+
+function javaEnvironment() {
+    return Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+        /^(?:PATH|JAVA_HOME|SYSTEMROOT|WINDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|LANG|DISPLAY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR|XAUTHORITY)$/i.test(key)));
+}
+
 export async function startBridge(options) {
-    if (!/^[a-zA-Z0-9_]{1,16}$/.test(options.name)) throw new Error('Invalid proxy profile name.');
-    const cwd = path.join(root, options.name);
+    const cwd = profileFolder(options.name);
     const reservation = createServer();
     reservation.listen(0, '127.0.0.1');
     await once(reservation, 'listening');
@@ -82,11 +91,28 @@ export async function startBridge(options) {
     }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--bridge-worker' && process.send) {
+const main = process.argv[1] === fileURLToPath(import.meta.url);
+async function openAccounts() {
+    const cwd = profileFolder(process.argv[3]);
+    await installBridge();
+    await mkdir(cwd, { recursive: true });
+    console.log('Sign in under Accounts, then close ViaProxy without starting the proxy.');
+    const gui = spawn('java', ['-jar', jar], { cwd, env: javaEnvironment(), windowsHide: true, stdio: 'ignore' });
+    const [code] = await once(gui, 'exit');
+    if (code !== 0) throw new Error('ViaProxy closed unexpectedly. Check Java and the agent proxy logs.');
+    console.log('In Settings set auth to microsoft and viaproxy_account to the account index (first is 0). Then Connect.');
+}
+
+if (main && process.argv[2] === '--login') {
+    openAccounts().catch(err => {
+        console.error(err.message);
+        process.exitCode = 1;
+    });
+}
+
+if (main && process.argv[2] === '--bridge-worker' && process.send) {
     process.once('message', ({ args, cwd, port }) => {
-        const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-            /^(?:PATH|JAVA_HOME|SYSTEMROOT|WINDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|LANG)$/i.test(key)));
-        const java = spawn('java', args, { cwd, env, windowsHide: true, stdio: 'ignore' });
+        const java = spawn('java', args, { cwd, env: javaEnvironment(), windowsHide: true, stdio: 'ignore' });
         const timer = setInterval(() => {
             const socket = createConnection(port, '127.0.0.1');
             socket.on('error', () => {});

@@ -1,3 +1,4 @@
+import { prepareConnection } from '../mindcraft/versions.js';
 import { installPull } from './modules/pearl.js';
 import { History } from './history.js';
 import { Coder } from './coder.js';
@@ -73,7 +74,15 @@ export class Agent {
         blacklistCommands(this.blocked_actions);
 
         console.log(this.name, 'logging into minecraft...');
-        this.bot = initBot(this.name);
+        try {
+            const connection = await prepareConnection(settings, this.name);
+            log(this.name, 'Java ' + connection.targetVersion + (connection.close ? ' through local ViaProxy with ' + connection.version : ' direct'));
+            this.bot = initBot(this.name, connection);
+        } catch (err) {
+            log(this.name, 'Connection setup failed. ' + err.message);
+            process.exit(0);
+            return;
+        }
         watchAggro(this.bot);
         installReflexes(this.bot);
         
@@ -84,9 +93,9 @@ export class Agent {
 
             // Log and Analyze
             // handleDisconnection handles logging to console and server
-            const { type } = handleDisconnection(this.name, reason);
+            const { isFatal } = handleDisconnection(this.name, reason);
      
-            process.exit(1);
+            process.exit(this.bot.entity && !isFatal ? 1 : 0);
         };
         
         // Bind events
@@ -116,7 +125,7 @@ export class Agent {
         const spawnTimeout = setTimeout(() => {
             const msg = `Bot has not spawned after ${spawnTimeoutDuration} seconds. Exiting.`;
             log(this.name, msg);
-            process.exit(1);
+            process.exit(0);
         }, spawnTimeoutDuration * 1000);
         this.bot.once('spawn', async () => {
             try {

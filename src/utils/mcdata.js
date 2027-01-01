@@ -9,7 +9,6 @@ import { plugin as autoEat } from 'mineflayer-auto-eat';
 import plugin from 'mineflayer-armor-manager';
 import { startTickPhase } from './tick.js';
 const armorManager = plugin;
-let mc_version = settings.minecraft_version;
 let mcdata = null;
 let Item = null;
 
@@ -160,9 +159,8 @@ export function initBot(username, connection = {}) {
 export { isHuntable, isHostile, isNeutral, isHarmless, isBabyPiglin, noteAggro } from '../agent/library/mobs.js';
 
 export function useVersion(version) {
-    mc_version = version;
-    mcdata = minecraftData(mc_version);
-    Item = prismarine_items(mc_version);
+    mcdata = minecraftData(version);
+    Item = prismarine_items(version);
 }
 
 // blocks that don't work with collectBlock, need to be manually collected

@@ -10,7 +10,7 @@ import { buildCommand, getCommandSpec } from '../../src/agent/commands/index.js'
 import { makeItem, useVersion } from '../../src/utils/mcdata.js';
 import { basicCommand, pickAgent, slashAction, slashCommands } from '../../src/discord/modules.js';
 import { settingPatch } from '../../src/discord/config.js';
-import { launcher, interact } from '../../src/discord/panel.js';
+import { launcher, interact, panel } from '../../src/discord/panel.js';
 
 useVersion('1.21.11');
 const parse = s => {
@@ -76,7 +76,7 @@ test('all basic Discord controls resolve to validated Minecraft commands', () =>
         assert.equal(buildCommand(name, params).error, undefined, action);
     }
     assert.throws(() => basicCommand({ action: 'craftRecipe' }));
-    assert.deepEqual(launcher().components.map(row => row.components.length), [5, 5, 5, 5]);
+    assert.deepEqual(launcher().components.map(row => row.components.length), [5, 5, 5, 5, 5]);
 });
 
 test('Discord selects a single online agent and routes direct actions without the model', async () => {
@@ -95,6 +95,15 @@ test('Discord selects a single online agent and routes direct actions without th
 test('launcher buttons open working forms, including all five trade controls', async () => {
     const server = { agents: [{ name: 'Alex', in_game: true }], ask: () => ({ commands: getCommandSpec() }) };
     const config = { guildId: 'g', channelId: 'c', userIds: ['A'] };
+    const controls = await panel(server, 'Alex', 'modules');
+    for (const b of controls.components.flatMap(row => row.components).filter(b => b.custom_id.includes(':preset:'))) {
+        let modal;
+        await interact({ user: { id: 'A' }, guildId: 'g', channelId: 'c', isChatInputCommand: () => false,
+            customId: b.custom_id, showModal: x => { modal = x; } }, server, config);
+        const params = Object.fromEntries(modal.components.map(c => [c.component.custom_id, c.component.value]));
+        if (b.label === 'All Mending') assert.equal(params.amount, 'all');
+        assert.equal(buildCommand(modal.custom_id.split(':').at(-1), params).error, undefined, b.label);
+    }
     const buttons = launcher().components.flatMap(row => row.components);
     for (const button of buttons.filter(b => b.custom_id.includes(':direct:') && b.label !== 'Stop')) {
         let modal;

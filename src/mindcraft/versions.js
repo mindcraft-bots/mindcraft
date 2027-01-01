@@ -19,7 +19,10 @@ export function chooseVersion(request, info) {
     const number = releases.get(version) ?? [...bridgeProtocols].find(([, v]) => v === version)?.[0];
     const known = native.get(number);
     if (known) return { version, client: known, translate: false };
-    if (number && number <= 775 && data(version)?.protocol) return { version, client: version, translate: false };
+    if (number && number <= 775) {
+        const client = [...releases].find(([, protocol]) => protocol === number)?.[0];
+        if (client && data(client)?.version.version === number) return { version, client, translate: false };
+    }
     const backend = bridgeProtocols.get(number);
     if (backend) return { version: backend, client: '1.21.11', translate: true };
     throw new Error('Unsupported Java version ' + version + '. Select a supported release or auto.');
@@ -32,11 +35,11 @@ export async function prepareConnection(settings, name) {
     let port = Number(settings.port);
     let info;
     if (port === -1) {
-        info = await getServer(host, port, 'auto');
+        info = await getServer(host, port);
         port = info.port;
     }
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid Minecraft port.');
-    if (!info && (!request || request === 'auto')) info = await serverInfo(host, port, 6500);
+    if (!info && (!request || String(request).trim().toLowerCase() === 'auto')) info = await serverInfo(host, port, 6500);
     const plan = chooseVersion(request, info);
     const endpoint = { host, port, auth, version: plan.client, targetVersion: plan.version };
     if (!plan.translate) return endpoint;

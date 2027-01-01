@@ -72,7 +72,7 @@ export function parseKickReason(reason) {
 
 // Centralized handler for disconnections.
 export function handleDisconnection(agentName, reason) {
-    const { type, msg } = parseKickReason(reason);
+    const { type, msg, isFatal } = parseKickReason(reason);
     
     // Format: [LoginGuard] Error Message
     const finalMsg = `[LoginGuard] ${msg}`;
@@ -80,7 +80,7 @@ export function handleDisconnection(agentName, reason) {
     // Only call log once (it handles console printing)
     log(agentName, finalMsg);
     
-    return { type, msg: finalMsg };
+    return { type, msg: finalMsg, isFatal };
 }
 
 // Validates name format.

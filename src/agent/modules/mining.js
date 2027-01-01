@@ -22,7 +22,7 @@ async function lookup(bot, query) {
 }
 
 async function lookupWorld(bot, query) {
-    if (bot.version !== '1.21.11') throw new Error('Seed lookup supports vanilla Java 1.21.11 only.');
+    if ((bot.targetVersion ?? bot.version) !== '1.21.11') throw new Error('Seed lookup supports vanilla Java 1.21.11 only.');
     const cancelled = () => bot.interrupt_code || !bot.entity || bot.game.dimension !== dimension;
     const pos = bot.entity.position.floored();
     const dimension = bot.game.dimension;

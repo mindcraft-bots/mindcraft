@@ -51,14 +51,16 @@ test('setup accepts blank channel IDs but requires a trusted operator with Manag
     }
 });
 
-test('setup creates a private category, two channels and one reusable launcher with private replies', async () => {
+test('setup creates a private category, three channels and one reusable launcher with private replies', async () => {
     const guild = mockGuild();
     let state = { guildId: config.guildId };
     const save = current => { state = { ...current }; };
-    const { controls, logs } = await provision(guild, config, state, save);
+    const { controls, logs, chat } = await provision(guild, config, state, save);
     const channels = guild.channels.fetch();
-    assert.equal(channels.size, 3);
+    assert.equal(channels.size, 4);
     assert.equal(controls.parentId, logs.parentId);
+    assert.equal(chat.id, state.chatChannelId);
+    assert.equal(chat.parentId, controls.parentId);
     for (const ch of channels.values()) {
         const rules = ch.permissionOverwrites.cache;
         assert.ok(rules.get(guild.id).deny.has(P.ViewChannel));
@@ -70,7 +72,7 @@ test('setup creates a private category, two channels and one reusable launcher w
     await provision(guild, config, state, save);
     assert.equal(controls.sends, 1);
     assert.equal(controls.edits, 1);
-    assert.equal(channels.size, 3);
+    assert.equal(channels.size, 4);
     const i = {
         guildId: config.guildId, user: { id: config.userIds[0] }, channelId: controls.id,
         isChatInputCommand: () => false, customId: controls.payload.components[0].components[0].custom_id,
@@ -82,7 +84,7 @@ test('setup creates a private category, two channels and one reusable launcher w
     channels.delete(logs.id);
     const replacement = await provision(guild, config, state, save);
     assert.notEqual(replacement.logs.id, logs.id);
-    assert.equal(channels.size, 3);
+    assert.equal(channels.size, 4);
     controls.permissionOverwrites.cache.delete(guild.id);
     await assert.rejects(provision(guild, config, state, save), /privacy/);
 });

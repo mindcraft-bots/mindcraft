@@ -1,3 +1,4 @@
+import { listenToGame, sendGameLine } from './game_chat.js';
 import { io } from 'socket.io-client';
 import { setSettings } from './settings.js';
 import { getFullState } from './library/full_state.js';
@@ -54,6 +55,11 @@ class MindServerProxy {
             this.agent.cleanKill('Controller requested restart.', 2);
         });
 		
+        this.socket.on('game-send', (payload, callback) => {
+            try { callback?.(sendGameLine(this.agent?.bot, payload)); }
+            catch (err) { callback?.({ error: err.message }); }
+        });
+
         this.socket.on('send-message', (data) => {
             try {
                 this.agent.respondFunc(data.from, data.message);
@@ -254,6 +260,10 @@ class MindServerProxy {
 
     login() {
         this.socket.emit('login-agent', this.agent.name);
+        if (this.chatBot !== this.agent.bot) {
+            this.chatBot = this.agent.bot;
+            listenToGame(this.chatBot, line => this.socket.volatile.emit('game-chat', line));
+        }
     }
 
     shutdown() {

@@ -42,10 +42,26 @@ const tasks = {
     trading: ['Trade', 'Buy 4 bread from the closest farmer'],
 };
 
+const presets = {
+    carrots: ['farm', { crop: 'carrots' }],
+    wheat: ['farm', { crop: 'wheat' }],
+    potatoes: ['farm', { crop: 'potatoes' }],
+    mending: ['trade', { item: 'enchanted_book[mending=1]', amount: 'all', limit: 20, continuous: true }],
+    diamonds: ['mine', { ore: 'diamond', mode: 'nearby' }],
+    veins: ['mine', { ore: 'diamond', mode: 'locate' }],
+    seed: ['mine', { ore: 'iron', mode: 'seed' }],
+};
+
+const chatButtons = name => [
+    button(name, 'compose', 'Say', Success, 'chat'),
+    button(name, 'compose', 'Whisper', Primary, 'whisper'),
+    button(name, 'compose', 'Game command', Secondary, 'command'),
+];
+
 export function launcher() {
     return card('Mindcraft  /  Agent controls',
         'Open a private dashboard to select your agent, run tasks, switch modes and check the camera.\n' +
-        'Live agent output goes to the logs channel. Use Logs here for earlier entries.', [
+        'See Minecraft messages in #minecraft-chat. Say, Whisper and Game command send directly as the agent.', [
             row(button('', 'open', 'Open dashboard', Success, 'home'),
                 button('', 'open', 'Commands', Primary, 'commands'),
                 button('', 'open', 'Settings', Secondary, 'settings'),
@@ -66,6 +82,8 @@ export function launcher() {
                 button('', 'quickRecover', 'Clear exit', Secondary),
                 button('', 'open', 'Modes', Secondary, 'modes'),
                 button('', 'quickStatus', 'Status', Secondary)),
+            row(button('', 'open', 'Modules', Primary, 'modules'),
+                button('', 'open', 'Game chat', Primary, 'game'), ...chatButtons('')),
         ]);
 }
 
@@ -106,7 +124,7 @@ async function home(server, name, page) {
         row(...Object.entries(tasks).map(([kind, [label]]) => button(name, 'task', label, Primary, kind, !online))),
         row(button(name, 'quick', 'Stop action', Danger, 'stop', !online),
             button(name, 'quick', 'Inventory', Secondary, 'inventory', !online),
-            button(name, 'quick', 'Sleep', Secondary, 'goToBed', !online),
+            button(name, 'modules', 'Modules', Primary),
             button(name, 'commands', 'Commands', Secondary, '', !online),
             button(name, 'modes', 'Modes', Secondary, '', !online)),
         row(button(name, 'home', 'Refresh'), button(name, 'settings', 'Settings'),
@@ -116,7 +134,7 @@ async function home(server, name, page) {
             button(name, 'restart-agent', 'Restart', Secondary, '', !agent.socket_connected),
             button(name, 'stop-agent', 'Disconnect', Danger, '', !agent.socket_connected),
             button(name, 'view', 'Camera', Secondary, '', !online),
-            button(name, 'chat', 'Message', Secondary, '', !online)),
+            button(name, 'game', 'Game chat', Primary)),
     ];
     return card('Mindcraft  /  ' + name, lines.join('\n'), controls, online ? 0x328771 : 0x777777);
 }
@@ -157,6 +175,30 @@ export async function panel(server, name, action, arg = '') {
     const begin = page * 25;
     const title = name + '  /  ' + action;
     if (action === 'home') return home(server, name, page);
+    if (action === 'game') {
+        const recent = server.chat?.get(name)?.join('\n').slice(-3700).replaceAll('\x60', "'");
+        return card(title, recent ? '\x60\x60\x60\n' + recent + '\n\x60\x60\x60' :
+            'Waiting for Minecraft messages. Live chat appears in #minecraft-chat.', [
+            row(...chatButtons(name), button(name, 'chat', 'Ask agent')),
+            row(button(name, 'game', 'Refresh'), button(name, 'modules', 'Modules'), button(name, 'home', 'Dashboard')),
+        ]);
+    }
+    if (action === 'modules') {
+        const direct = (label, cmd) => button(name, 'direct', label, Primary, cmd);
+        const preset = (label, key) => button(name, 'preset', label, Secondary, key);
+        return card(title, 'Direct controls use no AI. Review preset amounts and prices in the form before submitting.', [
+            row(direct('Set Pearl', 'setPearl'), direct('Pull', 'pull'), button(name, 'upload', 'Upload schematic'),
+                button(name, 'schematics', 'Build saved'), button(name, 'modes', 'Modes')),
+            row(direct('Trade', 'trade'), preset('All Mending', 'mending'), direct('Follow', 'follow'),
+                direct('Go to', 'goTo'), direct('Craft', 'craftRecipe')),
+            row(direct('Farm', 'farm'), preset('Carrots', 'carrots'), preset('Wheat', 'wheat'),
+                preset('Potatoes', 'potatoes'), direct('Sleep', 'goToBed')),
+            row(direct('Mine', 'mine'), preset('Diamonds', 'diamonds'), preset('Locate ore', 'veins'),
+                preset('Seed mining', 'seed'), direct('Locate structure', 'locateStructure')),
+            row(button(name, 'home', 'Dashboard'), button(name, 'game', 'Game chat'), direct('Inventory', 'inventory'),
+                direct('Clear exit', 'recover'), button(name, 'direct', 'Stop', Danger, 'stop')),
+        ]);
+    }
     if (action === 'schematics') {
         const { files } = await server.ask('list-schematics', name);
         const items = files.slice(begin, begin + 25);
@@ -208,7 +250,7 @@ export async function panel(server, name, action, arg = '') {
     throw new Error('Unknown panel.');
 }
 
-async function commandForm(server, i, name, value) {
+async function commandForm(server, i, name, value, defaults = {}) {
     const { commands } = await server.ask('get-commands', name);
     const spec = commands.find(c => c.name === value);
     if (!spec) throw new Error('Command no longer available.');
@@ -216,7 +258,7 @@ async function commandForm(server, i, name, value) {
     const many = spec.params.length > 5;
     const fields = many ? [{ name: 'params', multi: true, description: 'Command parameters as JSON',
         value: JSON.stringify(Object.fromEntries(spec.params.map(p => [p.name, p.default ?? '']))) }]
-        : spec.params.map(p => ({ ...p, value: p.default == null ? '' : String(p.default) }));
+        : spec.params.map(p => ({ ...p, value: String(defaults[p.name] ?? p.default ?? '') }));
     await i.showModal(prompt(name, many ? 'json' : 'run', value, name + ' / ' + value, fields));
     return true;
 }
@@ -226,11 +268,11 @@ async function respond(i, server) {
     let [, name, action, arg] = slash ? ['mc', '', 'home', ''] : i.customId.split(':');
     const value = i.values?.[0];
     const input = field => i.fields.getTextInputValue(field).trim();
-    if (slash && i.commandName === 'dashboard') {
+    if (slash && ['dashboard', 'modules'].includes(i.commandName)) {
         const chosen = i.options.getString('agent');
         const a = chosen ? dashboardAgent(server.agents, chosen) : server.agents.find(a => a.in_game) ?? server.agents[0];
         name = a?.name ?? '';
-        action = i.options.getString('page') || 'home';
+        action = i.commandName === 'modules' ? 'modules' : i.options.getString('page') || 'home';
         if (!a || (!a.in_game && ['commands', 'modes', 'history'].includes(action))) action = 'home';
     } else if (slash && i.commandName === 'command') {
         name = pickAgent(server.agents, i.options.getString('agent'));
@@ -265,8 +307,20 @@ async function respond(i, server) {
         await i.deferReply(privateReply);
         return i.editReply(await home(server, server.agents.find(a => a.in_game)?.name, 0));
     }
+    if (action === 'compose') {
+        name = pickAgent(server.agents, name);
+        const command = arg === 'command';
+        return i.showModal(prompt(name, 'gameSubmit', arg, name + ' / Minecraft ' + arg, [
+            ...(arg === 'whisper' ? [{ name: 'Player', description: 'Minecraft username' }] : []),
+            { name: 'Text', description: command ? '/list' : 'Message to send in Minecraft' },
+        ]));
+    }
+    if (action === 'preset' && Object.hasOwn(presets, arg)) {
+        const [cmd, defaults] = presets[arg];
+        return commandForm(server, i, pickAgent(server.agents, name), cmd, defaults);
+    }
     if (action === 'direct') {
-        name = pickAgent(server.agents);
+        name = pickAgent(server.agents, name);
         if (arg !== 'stop' && await commandForm(server, i, name, arg)) return;
         action = 'quick';
     }
@@ -314,7 +368,7 @@ async function respond(i, server) {
     }
     if (action === 'command' && await commandForm(server, i, name, value)) return;
 
-    if (['home', 'settings', 'commands', 'modes', 'mode', 'logs', 'all', 'history', 'console', 'messages', 'sessions', 'autosave', 'schematics'].includes(action)) {
+    if (['home', 'modules', 'game', 'settings', 'commands', 'modes', 'mode', 'logs', 'all', 'history', 'console', 'messages', 'sessions', 'autosave', 'schematics'].includes(action)) {
         if (slash) await i.deferReply(privateReply);
         else await i.deferUpdate();
         if (action === 'mode') {
@@ -332,6 +386,12 @@ async function respond(i, server) {
     // Actions have a separate private reply so the original Stop button stays usable.
     await i.deferReply(privateReply);
     const done = message => i.editReply({ content: clip(redact(message), 1950), allowedMentions: { parse: [] } });
+    if (action === 'gameSubmit') {
+        const { result } = await server.ask('game-send', pickAgent(server.agents, name), {
+            kind: arg, text: input('Text'), player: arg === 'whisper' ? input('Player') : undefined,
+        });
+        return done(result);
+    }
     if (action === 'send') {
         const from = input('Minecraft username');
         if (!/^\w{1,16}$/.test(from)) throw new Error('Enter a Minecraft username.');

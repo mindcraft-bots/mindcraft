@@ -6,7 +6,7 @@ import { walk, walkToUse, waitUntil } from './navigation.js';
 const folder = agent => './bots/' + agent.name + '/chambers';
 const chamberName = /^[a-z0-9_-]{1,32}$/i;
 const validSwitch = b => b && /(_trapdoor|_button)$/.test(b.name) && b.name !== 'iron_trapdoor';
-const worldId = bot => [bot._client.socket?.remoteAddress, bot._client.socket?.remotePort, bot.game.dimension].join('/');
+const worldId = bot => (bot.mindcraftServer ?? [bot._client.socket?.remoteAddress, bot._client.socket?.remotePort].join('/')) + '/' + bot.game.dimension;
 const active = new WeakSet();
 const file = (agent, name) => folder(agent) + '/' + name.toLowerCase() + '.json';
 const faceNormals = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]];

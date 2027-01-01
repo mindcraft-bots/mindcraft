@@ -14,8 +14,8 @@ export function readState(guildId) {
     return { guildId };
 }
 
-function persist({ guildId, categoryId, channelId, logChannelId, messageId }) {
-    const data = JSON.stringify({ guildId, categoryId, channelId, logChannelId, messageId }, null, 2);
+function persist({ guildId, categoryId, channelId, logChannelId, chatChannelId, messageId }) {
+    const data = JSON.stringify({ guildId, categoryId, channelId, logChannelId, chatChannelId, messageId }, null, 2);
     writeFileSync(stateFile + '.tmp', data, { mode: 0o600 });
     renameSync(stateFile + '.tmp', stateFile);
 }
@@ -61,6 +61,7 @@ export async function provision(guild, config, state, save = persist) {
     const category = await ensure('categoryId', 'Mindcraft', ChannelType.GuildCategory);
     const controls = await ensure('channelId', 'mindcraft-control', ChannelType.GuildText, category.id);
     const logs = await ensure('logChannelId', 'mindcraft-logs', ChannelType.GuildText, category.id);
+    const chat = await ensure('chatChannelId', 'minecraft-chat', ChannelType.GuildText, category.id);
     let message;
     if (state.messageId) {
         try { message = await controls.messages.fetch(state.messageId); }
@@ -72,7 +73,7 @@ export async function provision(guild, config, state, save = persist) {
         state.messageId = message.id;
         save(state);
     }
-    return { controls, logs };
+    return { controls, logs, chat };
 }
 
 export function setupHandler(config, state, activate) {
@@ -86,9 +87,9 @@ export function setupHandler(config, state, activate) {
         busy = true;
         try {
             await i.deferReply({ flags: MessageFlags.Ephemeral });
-            const { controls, logs } = await provision(i.guild, config, state);
-            activate(controls.id, logs);
-            await i.editReply('Ready. Open <#' + controls.id + '> for controls and <#' + logs.id + '> for live logs.');
+            const { controls, logs, chat } = await provision(i.guild, config, state);
+            activate(controls.id, logs, chat);
+            await i.editReply('Ready. Open <#' + controls.id + '> for controls and <#' + logs.id + '> for logs. Game chat is in <#' + chat.id + '>.');
         } catch (err) {
             console.error('Discord setup failed.', Number(err.code) || 'Check the channel permissions and local state.');
             if (!i.deferred) return;

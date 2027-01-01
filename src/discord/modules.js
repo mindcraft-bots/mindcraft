@@ -9,6 +9,18 @@ const types = { string: T.String, int: T.Integer, boolean: T.Boolean };
 const agent = { name: 'agent', description: 'Agent name, required when more than one is online', type: T.String };
 
 export const slashCommands = [
+    { name: 'modules', description: 'Open direct module controls and editable presets.', options: [agent] },
+    ...[
+        ['chat', 'Send public Minecraft chat as the agent.'],
+        ['msg', 'Whisper to one Minecraft player.'],
+        ['gamecmd', 'Run a Minecraft server command as the agent, beginning with /.'],
+    ].map(([name, description]) => ({
+        name, description, options: [
+            ...(name === 'msg' ? [{ name: 'player', type: T.String, description: 'Minecraft username', required: true, maxLength: 16 }] : []),
+            { name: name === 'gamecmd' ? 'command' : 'text', type: T.String, description, required: true, maxLength: 256 },
+            agent,
+        ],
+    })),
     ...Object.entries(modules).map(([key, spec]) => ({
         name: key === 'locateStructure' ? 'locate' : key.toLowerCase(),
         description: spec.description,
@@ -33,7 +45,7 @@ export const slashCommands = [
     {
         name: 'dashboard', description: 'Open an agent dashboard page.',
         options: [{ name: 'page', type: T.String, description: 'Page to open',
-            choices: choices(['home', 'commands', 'modes', 'settings', 'logs', 'schematics', 'sessions', 'history', 'console']) }, agent],
+            choices: choices(['home', 'modules', 'game', 'commands', 'modes', 'settings', 'logs', 'schematics', 'sessions', 'history', 'console']) }, agent],
     },
     {
         name: 'control', description: 'Manage the Minecraft connection or stop the current task.',
@@ -124,6 +136,8 @@ export async function slashAction(server, i) {
     }
     const name = pickAgent(server.agents, params.agent);
     delete params.agent;
+    const kind = { chat: 'chat', msg: 'whisper', gamecmd: 'command' }[i.commandName];
+    if (kind) return server.ask('game-send', name, { kind, text: params.text ?? params.command, player: params.player });
     let command = { name: i.commandName === 'locate' ? 'locateStructure' : i.commandName, params };
     if (i.commandName === 'control') command = { name: 'stop', params: {} };
     if (i.commandName === 'setpearl') command.name = 'setPearl';

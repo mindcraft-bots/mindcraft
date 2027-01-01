@@ -1,7 +1,8 @@
 const settings = {
-    "minecraft_version": "1.21.11", // or "auto" or specific version like "1.21.6"
+    "minecraft_version": "auto", // detect the server release or specify a Java version
     "host": "127.0.0.1", // or "localhost", "your.ip.address.here"
     "port": 55916, // set to -1 to automatically scan for open ports
+    "viaproxy_account": -1, // optional ViaProxy GUI account index for translated Microsoft logins
     "auth": "offline", // or "microsoft"
 
     // the mindserver manages all agents and hosts the UI
