@@ -1018,7 +1018,34 @@ function scaffoldSupportReachDistance(bot, support, target) {
         support.z + 0.5 - (target.z + 0.5));
 }
 
-function findGroundConnectedScaffoldPath(bot, start, target, Vec3Class, reviewedSpatialPolicy, maxLength) {
+function safeScaffoldBodyCell(bot, position, Vec3Class, reviewedSpatialPolicy) {
+    return safeAccessAirCell(bot, position, Vec3Class,
+        { ...reviewedSpatialPolicy, groundBounds: reviewedSpatialPolicy?.bounds });
+}
+
+function scaffoldPathSupportStep(bot, position, Vec3Class, reviewedSpatialPolicy, confirmed) {
+    const bounds = reviewedSpatialPolicy?.groundBounds ?? reviewedSpatialPolicy?.bounds;
+    if (!bounds?.min || !bounds?.maxExclusive || !['x', 'y', 'z'].every((axis) =>
+        position[axis] >= bounds.min[axis] && position[axis] < bounds.maxExclusive[axis])) return null;
+    if (reviewedSpatialPolicy?.reservedAccessCells?.some((reserved) =>
+        accessPositionKey(reserved) === accessPositionKey(position))) return null;
+    const head = { ...position, y: position.y + 1 };
+    const upperBody = { ...position, y: position.y + 2 };
+    const existing = solidAccessSupport(bot, position, Vec3Class);
+    if (existing && hasGroundConnectedAccessSupport(bot, position, Vec3Class, reviewedSpatialPolicy, confirmed) &&
+        safeScaffoldBodyCell(bot, head, Vec3Class, reviewedSpatialPolicy) &&
+        safeScaffoldBodyCell(bot, upperBody, Vec3Class, reviewedSpatialPolicy)) {
+        return { position, place: false };
+    }
+    if (safeAccessAirCell(bot, position, Vec3Class, reviewedSpatialPolicy) &&
+        safeScaffoldBodyCell(bot, head, Vec3Class, reviewedSpatialPolicy) &&
+        safeScaffoldBodyCell(bot, upperBody, Vec3Class, reviewedSpatialPolicy)) {
+        return { position, place: true };
+    }
+    return null;
+}
+
+function findGroundConnectedScaffoldPath(bot, start, target, Vec3Class, reviewedSpatialPolicy, maxLength, confirmed) {
     const horizontal = [{ x: -1, z: 0 }, { x: 1, z: 0 }, { x: 0, z: -1 }, { x: 0, z: 1 }];
     const queue = [{ position: start, path: [], cost: 0 }];
     const visited = new Map([[accessPositionKey(start), 0]]);
@@ -1028,18 +1055,20 @@ function findGroundConnectedScaffoldPath(bot, start, target, Vec3Class, reviewed
         const transitions = horizontal.flatMap(({ x, z }) => {
             const level = { x: current.position.x + x, y: current.position.y, z: current.position.z + z };
             const stepUp = { ...level, y: level.y + 1 };
-            return [{ position: level, placements: [level] },
-                { position: stepUp, placements: [level, stepUp] }];
+            const levelStep = scaffoldPathSupportStep(bot, level, Vec3Class, reviewedSpatialPolicy, confirmed);
+            const stepUpStep = scaffoldPathSupportStep(bot, stepUp, Vec3Class, reviewedSpatialPolicy, confirmed);
+            return [
+                ...(levelStep ? [{ position: level, steps: [levelStep] }] : []),
+                ...(levelStep && stepUpStep ? [{ position: stepUp, steps: [levelStep, stepUpStep] }] : []),
+            ];
         }).sort((left, right) => scaffoldSupportReachDistance(bot, left.position, target) -
             scaffoldSupportReachDistance(bot, right.position, target) || left.position.y - right.position.y ||
             left.position.x - right.position.x || left.position.z - right.position.z);
         for (const transition of transitions) {
-            const cost = current.cost + transition.placements.length;
+            const cost = current.cost + transition.steps.filter((step) => step.place).length;
             if (cost > maxLength) continue;
-            const valid = transition.placements.every((step) => safeAccessAirCell(bot, step, Vec3Class, reviewedSpatialPolicy) &&
-                safeAccessAirCell(bot, { ...step, y: step.y + 1 }, Vec3Class, reviewedSpatialPolicy));
             const key = accessPositionKey(transition.position);
-            if (!valid || (visited.has(key) && visited.get(key) <= cost)) continue;
+            if (visited.has(key) && visited.get(key) <= cost) continue;
             visited.set(key, cost);
             queue.push({ position: transition.position, path: [...current.path, transition], cost });
             if (visited.size > 4096) break;
@@ -1323,23 +1352,38 @@ export function createSchematicReachAccessAdapter({ bot, Vec3Class = Vec3, maxAt
                     throw new Error(`ground-connected scaffolding exhausted its bounded temporary-block budget at ${position.x},${position.y},${position.z}`);
                 }
                 const path = findGroundConnectedScaffoldPath(bot, support.position, position, Vec3Class,
-                    reviewedSpatialPolicy, remaining);
+                    reviewedSpatialPolicy, remaining, confirmed);
                 const transition = path?.[0];
                 if (!transition) {
                     throw new Error(`no safe reviewed horizontal or vertical scaffold path reaches ${position.x},${position.y},${position.z} within the bounded temporary-block budget`);
                 }
-                if (placedCount + transition.placements.length > temporaryBlockLimit ||
-                    placedCount + transition.placements.length > SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS) {
+                const transitionPlacements = transition.steps.filter((step) => step.place).length;
+                if (placedCount + transitionPlacements > temporaryBlockLimit ||
+                    placedCount + transitionPlacements > SCHEMATIC_OPERATION_MEMORY_MAX_TEMPORARY_BLOCKS) {
                     throw new Error(`ground-connected scaffolding exhausted its bounded temporary-block budget at ${position.x},${position.y},${position.z}`);
                 }
-                for (const step of transition.placements) {
+                for (const step of transition.steps) {
+                    const stepPosition = step.position;
                     if (![[0, -1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1], [0, 1, 0]]
-                        .some(([x, y, z]) => x === step.x - support.position.x && y === step.y - support.position.y &&
-                            z === step.z - support.position.z && solidAccessSupport(bot, support.position, Vec3Class))) {
-                        throw new Error(`scaffold route lost its confirmed connected support at ${accessPositionKey(step)}`);
+                        .some(([x, y, z]) => x === stepPosition.x - support.position.x && y === stepPosition.y - support.position.y &&
+                            z === stepPosition.z - support.position.z && solidAccessSupport(bot, support.position, Vec3Class))) {
+                        throw new Error(`scaffold route lost its confirmed connected support at ${accessPositionKey(stepPosition)}`);
                     }
-                    support = await placeAndConfirm(step);
-                    placedCount++;
+                    if (step.place) {
+                        support = await placeAndConfirm(stepPosition);
+                        placedCount++;
+                    } else {
+                        assertSchematicAccessCurrent(bot, identity, validateLifecycle);
+                        const existing = solidAccessSupport(bot, stepPosition, Vec3Class);
+                        if (!existing || !hasGroundConnectedAccessSupport(bot, stepPosition, Vec3Class,
+                            reviewedSpatialPolicy, confirmed) ||
+                            !safeScaffoldBodyCell(bot, { ...stepPosition, y: stepPosition.y + 1 }, Vec3Class, reviewedSpatialPolicy) ||
+                            !safeScaffoldBodyCell(bot, { ...stepPosition, y: stepPosition.y + 2 }, Vec3Class, reviewedSpatialPolicy)) {
+                            throw new Error(`reviewed scaffold support changed or is unavailable at ${accessPositionKey(stepPosition)}`);
+                        }
+                        support = existing;
+                        await stepOnto(support);
+                    }
                 }
                 await stepOnto(support);
             }

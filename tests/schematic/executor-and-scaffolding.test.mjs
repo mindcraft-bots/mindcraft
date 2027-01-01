@@ -3866,6 +3866,107 @@ test('survival access builds bounded ground-connected scaffolding and steps only
     assert.equal(exhaustionPlacements, 1, 'budget exhaustion stops before creating an unreserved second step');
 });
 
+test('scaffold traversal steps onto authored cells and reuses confirmed temporary supports', async (t) => {
+    const world = groundedColumn(-1, 0);
+    world.set('0,63,0', 'stone');
+    world.set('1,64,0', 'stone');
+    world.set('3,64,0', 'stone');
+    const f = await productionBuildFixture(t, world, {
+        botPosition: { x: 0.5, y: 64, z: 0.5 }, inventoryItems: [{ name: 'stone', count: 20, type: 1 }],
+    });
+    const registry = minecraftData('1.21.6');
+    f.bot.registry = { ...registry, dimensionsByName: f.bot.registry.dimensionsByName };
+    const authored = { x: 1, y: 64, z: 0 };
+    const trackedTemporary = { x: 3, y: 64, z: 0 };
+    const target = { x: 10, y: 64, z: 0 };
+    const policy = {
+        bounds: { min: { x: -2, y: 63, z: 0 }, maxExclusive: { x: 11, y: 68, z: 1 } },
+        groundBounds: { min: { x: -2, y: 63, z: 0 }, maxExclusive: { x: 11, y: 66, z: 1 } },
+        footprint: [{ name: 'stone', stateId: f.bot.blockAt(authored).stateId, position: authored },
+            { name: 'stone', stateId: f.bot.blockAt(authored).stateId, position: target }],
+        journaledTemporaryBlocks: [{ position: trackedTemporary, expectedState: 'minecraft:stone' }],
+    };
+    const goals = [];
+    let rejectInitialTarget = true;
+    f.bot.pathfinder = {
+        setMovements() {}, setGoal() {},
+        goto(goal) {
+            if (rejectInitialTarget && goal.x === target.x && goal.y === target.y) {
+                rejectInitialTarget = false;
+                throw new Error('the authored route has no direct path');
+            }
+            assert.equal(f.world.get(`${goal.x},${goal.y - 1},${goal.z}`), 'stone',
+                'each route traversal ends on an existing solid support');
+            goals.push({ x: goal.x, y: goal.y, z: goal.z });
+            f.bot.entity.position = { x: goal.x + 0.5, y: goal.y, z: goal.z + 0.5 };
+            return Promise.resolve();
+        },
+    };
+    const placements = [];
+    await createSchematicReachAccessAdapter({ bot: f.bot })({
+        position: target, reviewedSpatialPolicy: policy, temporaryBlockLimit: 8,
+        placeTemporaryBlock: ({ position, validateGroundSupport }) => {
+            validateGroundSupport();
+            assert.notDeepEqual(position, authored, 'temporary dirt never replaces an authored schematic cell');
+            assert.notDeepEqual(position, trackedTemporary, 'confirmed temporary dirt is reused without a duplicate placement');
+            placements.push({ ...position });
+            f.world.set(`${position.x},${position.y},${position.z}`, 'stone');
+            return Promise.resolve();
+        },
+    });
+
+    assert.ok(goals.some(({ x, y, z }) => x === authored.x && y === authored.y + 1 && z === authored.z),
+        'the route safely steps onto the authored walkable cell');
+    assert.ok(goals.some(({ x, y, z }) => x === trackedTemporary.x && y === trackedTemporary.y + 1 && z === trackedTemporary.z),
+        'the route reuses the tracked temporary support as a walkable step');
+    assert.ok(placements.length <= 8, 'authored and already tracked supports do not consume new scaffold placements');
+    assert.equal(f.world.get('1,64,0'), 'stone');
+    assert.equal(f.world.get('3,64,0'), 'stone');
+});
+
+test('scaffold traversal rejects unconfirmed authored and journaled supports', async (t) => {
+    for (const mismatch of ['authored state', 'journaled material']) await t.test(mismatch, async (t) => {
+        const world = groundedColumn(-1, 0);
+        world.set('0,63,0', 'stone');
+        world.set('1,64,0', 'stone');
+        world.set('3,64,0', 'stone');
+        const f = await productionBuildFixture(t, world, {
+            botPosition: { x: 0.5, y: 64, z: 0.5 }, inventoryItems: [{ name: 'stone', count: 20, type: 1 }],
+        });
+        const registry = minecraftData('1.21.6');
+        f.bot.registry = { ...registry, dimensionsByName: f.bot.registry.dimensionsByName };
+        const authored = { x: 1, y: 64, z: 0 };
+        const trackedTemporary = { x: 3, y: 64, z: 0 };
+        const target = { x: 10, y: 64, z: 0 };
+        const stateId = f.bot.blockAt(authored).stateId;
+        const policy = {
+            bounds: { min: { x: -2, y: 63, z: 0 }, maxExclusive: { x: 11, y: 68, z: 1 } },
+            groundBounds: { min: { x: -2, y: 63, z: 0 }, maxExclusive: { x: 11, y: 66, z: 1 } },
+            footprint: [{ name: 'stone', stateId: stateId + (mismatch === 'authored state' ? 1 : 0), position: authored },
+                { name: 'stone', stateId, position: target }],
+            journaledTemporaryBlocks: [{ position: trackedTemporary,
+                expectedState: mismatch === 'journaled material' ? 'minecraft:dirt' : 'minecraft:stone' }],
+        };
+        f.bot.pathfinder = { setMovements() {}, setGoal() {}, goto(goal) {
+            if (goal.x === target.x && goal.y === target.y) throw new Error('direct path is unavailable');
+            f.bot.entity.position = { x: goal.x + 0.5, y: goal.y, z: goal.z + 0.5 };
+            return Promise.resolve();
+        } };
+        await assert.rejects(createSchematicReachAccessAdapter({ bot: f.bot })({
+            position: target, reviewedSpatialPolicy: policy, temporaryBlockLimit: 8,
+            placeTemporaryBlock: ({ position, validateGroundSupport }) => {
+                validateGroundSupport();
+                assert.notDeepEqual(position, authored);
+                assert.notDeepEqual(position, trackedTemporary);
+                world.set(`${position.x},${position.y},${position.z}`, 'stone');
+                return Promise.resolve();
+            },
+        }), /no safe reviewed horizontal or vertical scaffold path/);
+        assert.equal(world.get('1,64,0'), 'stone');
+        assert.equal(world.get('3,64,0'), 'stone');
+    });
+});
+
 test('survival access bridges horizontally to an overhanging cell and removes the bridge in LIFO order', async (t) => {
     const f = await productionBuildFixture(t, groundedColumn(0, 0), {
         botPosition: { x: 0.5, y: 64, z: 1.5 }, inventoryItems: [{ name: 'stone', count: 20, type: 1 }],
