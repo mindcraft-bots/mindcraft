@@ -172,8 +172,9 @@ class AgentConnection {
     }
 }
 
-export function registerAgent(settings) {
+export function registerAgent(settings, stopped = false) {
     let agentConnection = new AgentConnection(settings);
+    agentConnection.stopped = stopped;
     agent_connections[settings.profile.name] = agentConnection;
     if (io) agentsStatusUpdate();
 }

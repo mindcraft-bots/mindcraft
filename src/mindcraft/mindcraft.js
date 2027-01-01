@@ -33,7 +33,7 @@ export async function createAgent(settings, options = {}) {
     }
     settings = JSON.parse(JSON.stringify(settings));
     let agent_name = settings.profile.name;
-    registerAgent(settings);
+    registerAgent(settings, options.start === false);
     let load_memory = options.load_memory ?? (settings.load_memory || false);
     let init_message = options.init_message !== undefined ? options.init_message : (settings.init_message || null);
 

@@ -1,43 +1,54 @@
 import '../utils/project_dir.js';
-import { readFileSync } from 'node:fs';
 import process from 'node:process';
-import { Client, Events, GatewayIntentBits } from 'discord.js';
+import { Client, Events, GatewayIntentBits, PermissionFlagsBits } from 'discord.js';
 import settings from '../../settings.js';
-import { validateConfig } from './config.js';
+import { loadConfig } from './config.js';
 import { connectDashboard, logStream } from './mindserver.js';
 import { interact } from './panel.js';
+import { privateChannel, readState, setupHandler } from './setup.js';
 
 async function start() {
-    let config;
-    try {
-        config = JSON.parse(readFileSync('discord.local.json', 'utf8').replace(/^\uFEFF/, ''));
-    } catch {
-        console.error('Copy discord.example.json to discord.local.json and fill in valid JSON. See README.md.');
-        process.exitCode = 1;
-        return;
-    }
-    validateConfig(config);
-    const port = Number(config.mindserverPort ?? process.env.MINDSERVER_PORT ?? settings.mindserver_port);
+    const config = loadConfig();
+    const state = readState(config.guildId);
+    const port = Number(config.mindserverPort ?? settings.mindserver_port);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid MindServer port.');
     const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: { parse: [] } });
     client.on(Events.Error, () => console.error('Discord connection error.'));
     client.once(Events.ClientReady, async () => {
         try {
             const guild = await client.guilds.fetch(config.guildId);
-            const channel = await guild.channels.fetch(config.channelId);
-            if (!channel?.isTextBased()) throw new Error('Invalid control channel.');
-            const output = config.logChannelId ? await guild.channels.fetch(config.logChannelId) : null;
-            if (config.logChannelId && !output?.isSendable()) throw new Error('Invalid log channel.');
-            await guild.commands.create({ name: 'mindcraft', description: 'Open your private Minecraft agent dashboard' });
-            const stream = output && logStream(payload => output.send(payload));
-            if (stream) setInterval(() => stream.flush(), 2500);
-            const server = connectDashboard(port, line => stream?.push(line));
-            client.on(Events.InteractionCreate, i => {
-                interact(i, server, config).catch(() => console.error('Discord interaction expired or could not be answered.'));
+            const channels = await guild.channels.fetch();
+            let stream;
+            function activate(channelId, output) {
+                config.channelId = channelId;
+                stream = output && logStream(payload => {
+                    const channel = guild.channels.cache.get(output.id);
+                    if (!channel?.isSendable()) return;
+                    if (channel.id === state.logChannelId && !privateChannel(channel, config)) return;
+                    return channel.send(payload);
+                });
+            }
+            const controls = channels.get(state.channelId || config.channelId);
+            const output = channels.get(state.logChannelId || config.logChannelId);
+            activate(controls?.id, output);
+            const setup = setupHandler(config, state, activate);
+            await guild.commands.create({
+                name: 'setup', description: 'Create or repair the private Mindcraft channels and dashboard',
+                defaultMemberPermissions: PermissionFlagsBits.ManageGuild,
             });
-            console.log('Discord controller ready. Open /mindcraft in the configured channel.');
-        } catch {
-            console.error('Discord setup failed. Check the server ID, channel IDs, bot permissions and installation.');
+            await guild.commands.create({ name: 'mindcraft', description: 'Open your private Minecraft agent dashboard' });
+            const server = connectDashboard(port, line => stream?.push(line));
+            server.socket.on('connect', () => console.log('Connected to MindServer.'));
+            server.socket.on('disconnect', () => console.log('Waiting for MindServer to reconnect.'));
+            setInterval(() => stream?.flush(), 2500).unref();
+            client.on(Events.InteractionCreate, i => {
+                const response = i.isChatInputCommand() && i.commandName === 'setup'
+                    ? setup(i) : interact(i, server, config);
+                response.catch(() => console.error('Discord interaction expired or could not be answered.'));
+            });
+            console.log('Discord connected. /setup and /mindcraft registered.');
+        } catch (err) {
+            console.error('Discord registration failed. Check guild and bot permissions.', Number(err.code) || '');
             await client.destroy();
             process.exitCode = 1;
         }
@@ -46,6 +57,6 @@ async function start() {
 }
 
 start().catch(() => {
-    console.error('Discord startup failed. Check discord.local.json, the bot token and the MindServer port.');
+    console.error('Discord startup failed. Check .env, the bot token, local state and MindServer port.');
     process.exitCode = 1;
 });

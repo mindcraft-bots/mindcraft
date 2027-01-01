@@ -7,6 +7,10 @@ import { readFileSync } from 'fs';
 
 function parseArguments() {
     return yargs(hideBin(process.argv))
+        .option('stopped', {
+            type: 'boolean',
+            describe: 'Start the dashboard with agents disconnected until you press Connect',
+        })
         .option('profiles', {
             type: 'array',
             describe: 'List of agent profile paths',
@@ -59,5 +63,5 @@ Mindcraft.init(false, settings.mindserver_port);
 for (let profile of settings.profiles) {
     const profile_json = JSON.parse(readFileSync(profile, 'utf8'));
     settings.profile = profile_json;
-    Mindcraft.createAgent(settings);
+    Mindcraft.createAgent(settings, { start: !args.stopped });
 }
