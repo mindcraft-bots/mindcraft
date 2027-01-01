@@ -51,6 +51,9 @@ const settings = {
     "max_memory_chars": 4000, // length the agent is asked to keep its memory summary under. it is cut off at 1.5 times this
     "num_examples": 2, // number of examples to give to the model
     "max_commands": -1, // max number of commands that can be used in consecutive responses. -1 for no limit
+    "task_only_ai": true, // only farm, build, mine, cut wood or trade with villagers
+    "ai_requests_per_minute": 6, // per agent, rolling minute. 0 disables task AI
+    "ai_requests_per_task": 3, // includes planning and schematic design
     "show_command_syntax": "full", // "full", "shortened", or "none"
     "narrate_behavior": true, // chat simple automatic actions ('Picking up item!')
 

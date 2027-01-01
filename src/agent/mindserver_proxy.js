@@ -1,7 +1,8 @@
 import { io } from 'socket.io-client';
 import { setSettings } from './settings.js';
 import { getFullState } from './library/full_state.js';
-import { getCommandSpec, buildCommand } from './commands/index.js';
+import { getCommandSpec, buildCommand, backgroundCommands } from './commands/index.js';
+import { taskVerbs } from './task_policy.js';
 
 // agent's individual connection to the mindserver
 // always connect to localhost
@@ -49,7 +50,8 @@ class MindServerProxy {
 
         this.socket.on('restart-agent', (agentName) => {
             console.log(`Restarting agent: ${agentName}`);
-            this.agent.cleanKill();
+            if (!this.agent?.bot?.entity) process.exit(2);
+            this.agent.cleanKill('Controller requested restart.', 2);
         });
 		
         this.socket.on('send-message', (data) => {
@@ -85,7 +87,18 @@ class MindServerProxy {
         });
 
         this.socket.on('get-commands', (callback) => {
-            callback(getCommandSpec());
+            callback(getCommandSpec().filter(c => !this.agent.taskPolicy || !backgroundCommands.has('!' + c.name)));
+        });
+
+        this.socket.on('run-task', async ({ kind, detail }, callback) => {
+            if (!Object.hasOwn(taskVerbs, kind) || typeof detail !== 'string' || !detail.trim())
+                return callback({ error: 'Choose a task and provide details.' });
+            try {
+                const result = await this.agent.runTask('ADMIN', kind, taskVerbs[kind] + ' ' + detail.trim());
+                callback({ result: typeof result === 'string' ? result : 'Task ended. See Logs for output.' });
+            } catch (error) {
+                callback({ error: error.message });
+            }
         });
 
         // what the model is shown of the conversation right now: the turns still in context, and the memory the older ones were summarized into

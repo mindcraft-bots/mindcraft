@@ -525,6 +525,7 @@ export const actionsList = [
                 schematic = await loadSchematicFromFile(schematic_file.trim(), bot.version || '1.21.11', agent.name);
             } else {
                 const preferredEntrance = chooseSiteOrientation(bot);
+                agent.taskPolicy?.spend();
                 const designed = await designHouseSchematic(prompt, {
                     agentName: agent.name,
                     model: agent.prompter?.code_model,
@@ -538,7 +539,7 @@ export const actionsList = [
                 savedPath = designed.filePath;
                 skills.log(bot, `Designed schematic "${schematic.meta.title}" (${schematic.meta.category}, ${schematic.meta.style}, ${schematic.totalPlacedBlocks} blocks)${savedPath ? ` -> ${savedPath}` : ''}.`);
             }
-            await constructSchematicInWorld(bot, schematic);
+            if (!bot.interrupt_code) await constructSchematicInWorld(bot, schematic);
         }, false, 10)
     },
     {

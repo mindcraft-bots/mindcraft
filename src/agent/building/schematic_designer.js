@@ -272,9 +272,7 @@ function slugify(name) {
 export async function designHouseSchematic(prompt, context = {}) {
     const version = context.version || '1.21.11';
     const agentName = context.agentName || 'gemini';
-    const model = context.model instanceof Gemini
-        ? context.model
-        : new Gemini('gemini-3-flash-preview', null, { thinkingConfig: { thinkingLevel: 'HIGH' } });
+    const model = context.model ?? new Gemini('gemini-3-flash-preview', null, { thinkingConfig: { thinkingLevel: 'HIGH' } });
 
     const userMsg = [
         `Build Request: ${prompt || 'Build a detailed cozy house'}`,
@@ -293,7 +291,7 @@ export async function designHouseSchematic(prompt, context = {}) {
             : await model.sendRequest([{ role: 'user', content: userMsg }], ARCHITECT_SYSTEM_PROMPT);
         blueprint = parseJsonLoose(raw);
     } catch (err) {
-        console.warn('Gemini architectural reasoning failed, using heuristic blueprint fallback:', err?.message || err);
+        console.warn('Architectural design failed, using heuristic blueprint fallback:', err?.message || err);
         blueprint = heuristicBlueprintFromPrompt(prompt, context);
         usedFallback = true;
     }

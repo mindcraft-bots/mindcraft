@@ -27,6 +27,8 @@ for (let command of commandList) {
 const withBang = (name) => name.startsWith('!') ? name : '!' + name;
 const withoutBang = (name) => name.startsWith('!') ? name.substring(1) : name;
 
+export const backgroundCommands = new Set(['!goal', '!setTimer', '!newAction', '!lookAt']);
+
 export function getCommand(name) {
     return commandMap[withBang(name)];
 }
@@ -432,6 +434,8 @@ export async function executeCommand(agent, command) {
         command = buildCommand(command.name, command.params);
     if (command.error)
         return command.error;
+    if (agent.taskPolicy && backgroundCommands.has(command.commandName))
+        return command.commandName + ' is disabled in task-only mode.';
     console.log('executing command:', command.commandName, command.params);
     return await getCommand(command.commandName).perform(agent, ...command.args);
 }
@@ -467,7 +471,8 @@ export function getCommandDocs(agent) {
         `but don't say you are doing something without the block. Never write the old form with an exclamation mark.\n` +
         TARGET_DOCS;
     for (let command of commandList) {
-        if (command.operatorOnly || agent.blocked_actions?.map(withBang).includes(command.name)) {
+        if (command.operatorOnly || agent.blocked_actions?.map(withBang).includes(command.name) ||
+            (agent.taskPolicy && backgroundCommands.has(command.name))) {
             continue;
         }
         docs += withoutBang(command.name) + ': ' + command.description + '\n';

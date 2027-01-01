@@ -17,6 +17,34 @@
 > [!Caution]
 Do not connect this bot to public servers with coding enabled. This project allows an LLM to write/execute code on your computer. The code is sandboxed, but still vulnerable to injection attacks. Code writing is disabled by default, you can enable it by setting `allow_insecure_coding` to `true` in `settings.js`. Ye be warned.
 
+## Discord controller
+
+The optional Discord process connects to the running dashboard on localhost. It shares the dashboard's agents, commands, settings, modes, sessions and records. Keep MindServer on localhost. No inbound Discord webhook or public dashboard is needed.
+
+1. Run `npm install` in this folder. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications). Follow [Discord's installation guide](https://docs.discord.com/developers/quick-start/getting-started) for **Guild Install** with the `bot` and `applications.commands` scopes. Give it View Channel, Send Messages, Embed Links and Attach Files in a private control channel. Install it on your server. It uses the Guilds intent only.
+2. Copy `discord.example.json` to `discord.local.json` beside `settings.js`. Set `token` to your bot token from the Bot tab. Use Discord Developer Mode to copy your server ID into `guildId`, the control channel ID into `channelId`, and trusted operator IDs into `userIds`, for example `["123456789012345678"]`. Keep IDs quoted. Never paste the token in chat or commit this file.
+3. Leave `logChannelId` empty for private on-demand logs. To mirror live agent output and connection changes, set it to a private channel ID on the same server. Everyone who can read that channel can see mirrored output. The mirror batches messages, disables mentions and can shorten or skip lines during bursts. Console logs, chat history and model prompts may contain sensitive information. Keep the channel and operator list restricted.
+4. Start Minecraft and run `npm start`. In a second terminal in this folder, run `npm run discord`. If you changed the dashboard port through an environment override, use the same `MINDSERVER_PORT` or set `mindserverPort` in the local JSON.
+5. Use **/mindcraft** in the control channel. Only the listed users can operate the panel, including its buttons and forms. These users have dashboard-level control, including changing the server, model, AI restrictions and code settings. Give access only to people you trust to administer the host.
+
+Choose an agent and **Refresh** for health, food, location and current action. **Stop action** interrupts work. **Disconnect** stops that agent's process. **Commands** reads the agent's current command list and opens parameter forms. For targets, try `player:Alex` or `12,64,-3`. **Camera** requests a single frame using the dashboard renderer without asking an AI model. It requires the optional rendering dependencies. **Schematics** builds designs already saved or uploaded through the dashboard.
+
+**Message** sends text through the dashboard chat path. Set the sender to your in-game username for requests like `follow me`. **Settings** edits one field at a time. Changes restart connected agents and apply to disconnected agents on their next start. Values that exceed the Discord form limit or look like credentials must be edited locally. Use **Sessions** to save changes across MindServer restarts. Loading a save replaces the working session for all agents. **Logs** browses agent output, all-agent output, history, bot conversations and the local console log. Long entries are shortened in Discord. Original logs stay under `bots/`.
+
+## Task-only AI
+
+Task-only mode is on by default, including for older sessions without this setting. The five AI buttons are **Farm**, **Build**, **Mine**, **Cut wood** and **Trade**. Minecraft chat and the dashboard recognize English requests such as `harvest wheat`, `build a barn`, `mine 12 iron ore`, `chop 16 oak logs` and `trade with a villager`. Building goes directly to schematic design. Use a specific task button if your wording is missed.
+
+Simple requests such as `stop`, `follow me`, `go to 10 64 -5`, `inventory`, `stay`, `sleep` and `equip iron_sword` run locally. Unrecognized chat is ignored. Direct commands like `!collectBlocks("oak_log", 8)` and saved schematics run without reasoning. A direct `!buildSchematic` without a file uses the design model. Set `only_chat_with` to trusted Minecraft usernames to limit who can request tasks in game.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `task_only_ai` | `true` | Turning it off restores the original unrestricted conversation and background AI behavior and bypasses these task limits. |
+| `ai_requests_per_minute` | `6` | Rolling 60-second allowance per running agent. |
+| `ai_requests_per_task` | `3` | Maximum model calls per task, also subject to `max_commands` for planning turns. |
+
+Set either numeric limit to zero to disable AI tasks. One AI task runs at a time per agent. Failed calls count. Limits reset when the agent process restarts and count Mindcraft model calls, not provider SDK transport retries. During task-only operation greetings, timers, automatic events, embedding selection and memory compaction make no model calls. Memory keeps recent text locally. Speech uses the system voice. Self-prompting goals, generated code and AI vision commands are disabled. Optional language translation still uses the configured translation service.
+
 # Getting Started
 ## Requirements
 

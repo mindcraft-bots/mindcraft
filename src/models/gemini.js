@@ -139,6 +139,7 @@ export class Gemini {
 
     _modelCandidates() {
         const primary = this.model_name || 'gemini-3-flash-preview';
+        if (this.singleAttempt) return [primary];
         const list = [primary, ...FALLBACK_CHAT_MODELS.filter(m => m !== primary)];
         const now = Date.now();
         const ready = list.filter(m => (modelCooldowns.get(m) ?? 0) <= now);

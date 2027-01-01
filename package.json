@@ -8,6 +8,7 @@
         "@google/genai": "^1.15.0",
         "@huggingface/inference": "^2.8.1",
         "@mistralai/mistralai": "^1.1.0",
+        "discord.js": "^14.29.0",
         "eslint": "^9.13.0",
         "eslint-plugin-no-floating-promise": "^2.0.0",
         "express": "^4.18.2",
@@ -40,6 +41,7 @@
     "scripts": {
         "postinstall": "patch-package",
         "start": "node main.js",
+        "discord": "node src/discord/start.js",
         "test": "node --test \"tests/unit/*.test.js\"",
         "test:agent": "node tests/agent/run.js",
         "test:all": "node --test \"tests/unit/*.test.js\" && node tests/agent/run.js",

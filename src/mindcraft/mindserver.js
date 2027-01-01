@@ -283,6 +283,7 @@ export function createMindServer(host_public = false, port = 8080, options = {})
     // Socket.io connection handling
     io.on('connection', (socket) => {
         let curAgentName = null;
+        let connectingName = null;
         console.log('Client connected');
 
         agentsStatusUpdate(socket);
@@ -396,6 +397,7 @@ export function createMindServer(host_public = false, port = 8080, options = {})
 
         socket.on('connect-agent-process', (agentName) => {
             if (agent_connections[agentName]) {
+                connectingName = agentName;
                 agent_connections[agentName].socket = socket;
                 agentsStatusUpdate();
             }
@@ -415,10 +417,11 @@ export function createMindServer(host_public = false, port = 8080, options = {})
         });
 
         socket.on('disconnect', () => {
-            if (agent_connections[curAgentName]) {
-                console.log(`Agent ${curAgentName} disconnected`);
-                agent_connections[curAgentName].in_game = false;
-                agent_connections[curAgentName].socket = null;
+            const name = curAgentName ?? connectingName;
+            if (agent_connections[name]?.socket === socket) {
+                console.log(`Agent ${name} disconnected`);
+                agent_connections[name].in_game = false;
+                agent_connections[name].socket = null;
                 agentsStatusUpdate();
             }
             if (agent_listeners.includes(socket)) {
@@ -430,9 +433,15 @@ export function createMindServer(host_public = false, port = 8080, options = {})
         // socket (asking for it took the whole MindServer down): it keeps them for its next start, which is now
         // with {start: true}. A start that comes of this prompts the agent with its first message, if it has one,
         // in place of the word that it was restarted
-        socket.on('set-agent-settings', (agentName, settings, options) => {
+        socket.on('set-agent-settings', (agentName, settings, options, callback) => {
             const agent = agent_connections[agentName];
-            if (!agent) return;
+            if (!agent) return callback?.({ error: 'Agent not found.' });
+            if (session.busy) return callback?.({ error: 'Session is busy.' });
+            // A controller editing a single field must preserve newer changes made by other clients.
+            if (options?.patch) {
+                const profile = { ...agent.settings.profile, ...settings.profile };
+                settings = { ...agent.settings, ...settings, profile };
+            }
             agent.setSettings(settings);
             const first = typeof settings?.init_message === 'string' && settings.init_message.trim() ? settings.init_message : null;
             if (agent.socket) {
@@ -444,22 +453,29 @@ export function createMindServer(host_public = false, port = 8080, options = {})
                 mindcraft.setRestartMessage(agentName, first);
                 mindcraft.startAgent(agentName);
             }
+            callback?.({ success: true, restarting: !!agent.socket || !!options?.start });
         });
 
-        socket.on('restart-agent', (agentName) => {
+        socket.on('restart-agent', (agentName, callback) => {
+            if (!agent_connections[agentName]?.socket) return callback?.({ error: 'Agent is offline.' });
             console.log(`Restarting agent: ${agentName}`);
             // an agent that is not connected has no socket: asking for it took the whole MindServer down
             agent_connections[agentName]?.socket?.emit('restart-agent');
+            callback?.({ success: true });
         });
 
-        socket.on('stop-agent', (agentName) => {
-            if (agent_connections[agentName]) agent_connections[agentName].stopped = true; // kept with the session
+        socket.on('stop-agent', (agentName, callback) => {
+            if (!agent_connections[agentName]) return callback?.({ error: 'Agent not found.' });
+            agent_connections[agentName].stopped = true; // kept with the session
             mindcraft.stopAgent(agentName);
+            callback?.({ success: true });
         });
 
-        socket.on('start-agent', (agentName) => {
-            if (agent_connections[agentName]) agent_connections[agentName].stopped = false;
+        socket.on('start-agent', (agentName, callback) => {
+            if (!agent_connections[agentName]) return callback?.({ error: 'Agent not found.' });
+            agent_connections[agentName].stopped = false;
             mindcraft.startAgent(agentName);
+            callback?.({ success: true });
         });
 
         socket.on('destroy-agent', (agentName) => {
@@ -490,17 +506,12 @@ export function createMindServer(host_public = false, port = 8080, options = {})
             
         });
 
-		socket.on('send-message', (agentName, data) => {
-			if (!agent_connections[agentName]) {
-				console.warn(`Agent ${agentName} not in game, cannot send message via MindServer.`);
-                return;
-			}
-			try {
-                agent_connections[agentName].socket.emit('send-message', data);
-			} catch (error) {
-				console.error('Error: ', error);
-			}
-		});
+        socket.on('send-message', (agentName, data, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback?.({ error: 'Agent is offline.' });
+            agent.socket.emit('send-message', data);
+            callback?.({ success: true });
+        });
 
         // shows or hides what an agent sees. its camera only runs while frames are asked for, so hiding it frees that
         socket.on('set-view', (agentName, on) => {
@@ -508,6 +519,34 @@ export function createMindServer(host_public = false, port = 8080, options = {})
             if (!agent) return;
             agent.view_on = !!on;
             agentsStatusUpdate();
+        });
+
+        // One snapshot without subscribing to the dashboard's continuous stream.
+        socket.on('get-agent-view', (agentName, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback({ error: 'Agent is offline.' });
+            if (agent.view_pending) return callback({ error: 'Camera busy. Try again.' });
+            agent.view_pending = true;
+            agent.socket.timeout(8000).emit('get-view-frame', (err, view) => {
+                agent.view_pending = false;
+                callback(err ? { error: 'Camera timed out. Try again.' } : view);
+            });
+        });
+
+        socket.on('get-agent-state', (agentName, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback({ error: 'Agent is offline.' });
+            agent.socket.timeout(5000).emit('get-full-state', (err, state) => {
+                callback(err || !state ? { error: 'Agent state unavailable.' } : { state });
+            });
+        });
+
+        socket.on('run-task', (agentName, task, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback?.({ error: 'Agent is offline.' });
+            agent.socket.timeout(720000).emit('run-task', task, (err, res) => {
+                callback?.(err ? { error: 'Task timed out or agent disconnected. Check Logs.' } : res);
+            });
         });
 
         // the commands an agent has, as data, so the page can build a form for each without knowing them

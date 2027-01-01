@@ -10,6 +10,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { selectAPI, createModel } from './_model_map.js';
 import { profileDefaults } from '../utils/profiles.js';
+import { taskHints } from '../agent/task_policy.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,39 +41,36 @@ export class Prompter {
         if (this.profile.max_tokens)
             max_tokens = this.profile.max_tokens;
 
-        let chat_model_profile = selectAPI(this.profile.model);
-        this.chat_model = createModel(chat_model_profile);
-
-        if (this.profile.code_model) {
-            let code_model_profile = selectAPI(this.profile.code_model);
-            this.code_model = createModel(code_model_profile);
-        }
-        else {
-            this.code_model = this.chat_model;
-        }
-
-        if (this.profile.vision_model) {
-            let vision_model_profile = selectAPI(this.profile.vision_model);
-            this.vision_model = createModel(vision_model_profile);
-        }
-        else {
-            this.vision_model = this.chat_model;
-        }
-
-        
-        let embedding_model_profile = null;
-        if (this.profile.embedding) {
-            try {
-                embedding_model_profile = selectAPI(this.profile.embedding);
-            } catch (e) {
-                embedding_model_profile = null;
+        if (agent.taskPolicy) {
+            // Local controls also work before a provider key is configured.
+            // Only initialize a client when an authorized task first needs it.
+            const lazyModel = key => {
+                let model;
+                return () => {
+                    if (!model) {
+                        model = createModel(selectAPI(this.profile[key]));
+                        model.singleAttempt = true;
+                    }
+                    return model;
+                };
+            };
+            const chat = lazyModel('model');
+            Object.defineProperties(this, {
+                chat_model: { get: chat },
+                code_model: { get: this.profile.code_model ? lazyModel('code_model') : chat },
+                vision_model: { get: this.profile.vision_model ? lazyModel('vision_model') : chat },
+            });
+            this.embedding_model = null; // rank examples and docs by word overlap, even at startup
+        } else {
+            const chat = selectAPI(this.profile.model);
+            this.chat_model = createModel(chat);
+            this.code_model = this.profile.code_model ? createModel(selectAPI(this.profile.code_model)) : this.chat_model;
+            this.vision_model = this.profile.vision_model ? createModel(selectAPI(this.profile.vision_model)) : this.chat_model;
+            let embedding;
+            if (this.profile.embedding) {
+                try { embedding = selectAPI(this.profile.embedding); } catch { /* fall back to chat provider */ }
             }
-        }
-        if (embedding_model_profile) {
-            this.embedding_model = createModel(embedding_model_profile);
-        }
-        else {
-            this.embedding_model = createModel({api: chat_model_profile.api});
+            this.embedding_model = createModel(embedding ?? { api: chat.api });
         }
 
         this.skill_libary = new SkillLibrary(agent, this.embedding_model);
@@ -188,7 +186,8 @@ export class Prompter {
         this.most_recent_msg_time = Date.now();
         let current_msg_time = this.most_recent_msg_time;
 
-        for (let i = 0; i < 3; i++) { // try 3 times to avoid hallucinations
+        const policy = this.agent.taskPolicy;
+        for (let i = 0; i < (policy ? 1 : 3); i++) {
             await this.checkCooldown();
             if (current_msg_time !== this.most_recent_msg_time) {
                 return '';
@@ -196,6 +195,11 @@ export class Prompter {
 
             let prompt = this.profile.conversing;
             prompt = await this.replaceStrings(prompt, messages, this.convo_examples);
+            if (policy) {
+                policy.spend();
+                const { kind, calls } = policy.current();
+                prompt += `\nWork only on the latest ${kind} request. You have ${policy.perTask - calls + 1} turn(s) including this one. ${taskHints[kind] ?? ''} Never set a goal or a timer. Stop once finished.`;
+            }
             this.last_system_prompt = prompt; // kept for the MindServer page, which shows it as it was sent
             let generation;
 
@@ -210,6 +214,7 @@ export class Prompter {
 
             } catch (error) {
                 console.error('Error during message generation or file writing:', error);
+                if (policy) return 'AI task failed. Check the agent log.';
                 continue;
             }
 
@@ -230,6 +235,7 @@ export class Prompter {
     }
 
     async promptCoding(messages) {
+        this.agent.taskPolicy?.spend();
         if (this.awaiting_coding) {
             console.warn('Already awaiting coding response, returning no response.');
             return '```//no response```';
@@ -250,6 +256,7 @@ export class Prompter {
     }
 
     async promptMemSaving(to_summarize) {
+        if (this.agent.taskPolicy) return '';
         await this.checkCooldown();
         let prompt = this.profile.saving_memory;
         prompt = await this.replaceStrings(prompt, null, null, to_summarize);
@@ -263,6 +270,7 @@ export class Prompter {
     }
 
     async promptVision(messages, imageBuffer) {
+        this.agent.taskPolicy?.spend();
         await this.checkCooldown();
         let prompt = this.profile.image_analysis;
         prompt = await this.replaceStrings(prompt, messages);
