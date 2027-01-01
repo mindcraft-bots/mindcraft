@@ -1464,6 +1464,93 @@ test('access hooks are bounded and route temporary scaffolding through the share
     assert.equal(saved.temporaryBlocks[0].status, 'removed');
 });
 
+test('removed access scaffolds can be reused while active and protected overlaps remain rejected', async (t) => {
+    await t.test('a removed coordinate is reusable by a later access scaffold', async (t2) => {
+        const f = elevatedExecutionFixture({ inventory: 20, names: ['stone_slab', 'stone_slab'] });
+        const slabItem = { id: 51, name: 'stone_slab' };
+        f.bot.registry.items[51] = slabItem;
+        f.bot.registry.itemsByName.stone_slab = slabItem;
+        f.schematic.size = { x: 3, y: 1, z: 1 };
+        f.schematic.cells = [
+            { index: 0, position: { x: 0, y: 64, z: 0 }, name: 'stone_slab',
+                stateId: f.bot.registry.blocksByName.stone_slab.stateId, properties: { type: 'top' } },
+            { index: 1, position: { x: 1, y: 64, z: 0 }, name: 'air',
+                stateId: f.bot.registry.blocksByName.air.stateId, properties: {} },
+            { index: 2, position: { x: 2, y: 64, z: 0 }, name: 'stone_slab',
+                stateId: f.bot.registry.blocksByName.stone_slab.stateId, properties: { type: 'top' } },
+        ];
+        f.world.set('2,63,0', f.block('stone'));
+        const root = await temporaryRoot(t2);
+        const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+        const reusedPosition = { x: 1, y: 64, z: 0 };
+        let accessPlacements = 0;
+        await executeSchematic(f.bot, f.schematic, {
+            Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+            placementOptions: { mode: 'delicate' }, operationMemory: memory,
+            operationRecord: testOperationRecord('reuse-removed-access-scaffold'),
+            ensureAccess: async ({ placeTemporaryBlock }) => {
+                await placeTemporaryBlock({ position: reusedPosition, expectedState: 'cobblestone' });
+                accessPlacements++;
+                return true;
+            },
+            placeCell: async ({ bot, cell, position, temporary, access, confirmAuthoredTarget,
+                removeAccessTemporaryBlock }) => {
+                f.world.set(pointKey(position), { ...f.block(cell.name), properties: cell.properties,
+                    getProperties: () => cell.properties });
+                if (temporary && access) return;
+                if (temporary) return;
+                if (position.y === 64 && [0, 2].includes(position.x)) {
+                    await confirmAuthoredTarget({ supports: [reusedPosition] });
+                    await removeAccessTemporaryBlock({ position: reusedPosition, expectedState: 'cobblestone',
+                        supportedPosition: position });
+                    if (position.x === 0) {
+                        const saved = (await memory.read()).record;
+                        assert.equal(saved.temporaryBlocks.find(({ position: recorded }) =>
+                            pointKey(recorded) === pointKey(reusedPosition)).status, 'removed');
+                    }
+                }
+            },
+            removeTemporaryBlock: ({ position }) => f.world.set(pointKey(position), f.block('air')),
+            verifyTemporaryOwnership: () => true,
+        });
+        assert.equal(accessPlacements, 2, 'the second access request places a scaffold at the removed coordinate');
+        const saved = (await memory.read()).record;
+        const reusedEntries = saved.temporaryBlocks.filter(({ position }) => pointKey(position) === pointKey(reusedPosition));
+        assert.deepEqual(reusedEntries.map(({ status }) => status), ['removed', 'removed']);
+    });
+
+    const rejectionCases = [
+        { name: 'active temporary block', expected: 'active_temporary_block', position: { x: 1, y: 64, z: 0 },
+            placeFirst: true },
+        { name: 'final schematic cell', expected: 'final_cell', position: { x: 0, y: 66, z: 0 } },
+        { name: 'ground anchor', expected: 'anchor', position: { x: 0, y: 63, z: 0 } },
+        { name: 'bot body', expected: 'bot_body', position: { x: 3, y: 64, z: 3 },
+            botPosition: { x: 3.5, y: 64, z: 3.5 } },
+    ];
+    for (const scenario of rejectionCases) await t.test(`${scenario.name} overlap is reported`, async (t2) => {
+        const f = elevatedExecutionFixture({ inventory: 20 });
+        if (scenario.botPosition) f.bot.entity = { position: scenario.botPosition, width: 0.6, height: 1.8 };
+        const root = await temporaryRoot(t2);
+        const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+        await assert.rejects(executeSchematic(f.bot, f.schematic, {
+            Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+            placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+            operationRecord: testOperationRecord(`reject-${scenario.expected}`),
+            ensureAccess: async ({ placeTemporaryBlock }) => {
+                if (scenario.placeFirst) {
+                    await placeTemporaryBlock({ position: scenario.position, expectedState: 'cobblestone' });
+                }
+                await placeTemporaryBlock({ position: scenario.position, expectedState: 'cobblestone' });
+                return true;
+            },
+            placeCell: ({ cell, position }) => f.world.set(pointKey(position), f.block(cell.name)),
+            removeTemporaryBlock: ({ position }) => f.world.set(pointKey(position), f.block('air')),
+            verifyTemporaryOwnership: () => true,
+        }), (error) => error.code === 'SCHEMATIC_ACCESS_FAILED' &&
+            error.message.includes(scenario.expected));
+    });
+});
+
 test('elevated pillars and later access scaffolding consume one shared disposable inventory budget', async (t) => {
     const f = elevatedExecutionFixture({ inventory: 2 });
     let available = 2;

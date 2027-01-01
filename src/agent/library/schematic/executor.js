@@ -931,10 +931,13 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const baseOrigin = candidate.site.plan.baseOrigin ?? candidate.site.plan.origin;
         const groundAnchor = { x: baseOrigin.x, y: baseOrigin.y - 1, z: baseOrigin.z };
         const plannedAnchor = candidate.site.pillar?.anchor;
-        if (finalPositions.has(key) || positionKey(groundAnchor) === key ||
-            plannedAnchor && positionKey(plannedAnchor) === key || temporaryBlockOccupiesBotBody(bot, position) ||
-            temporaryBlocks.some((entry) => positionKey(entry.position) === key)) {
-            throw executionError('SCHEMATIC_ACCESS_FAILED', `Access scaffolding overlaps a final or temporary block at ${key}`);
+        const overlapReason = finalPositions.has(key) ? 'final_cell' :
+            temporaryBlocks.some((entry) => entry.status !== 'removed' && positionKey(entry.position) === key) ?
+                'active_temporary_block' :
+                positionKey(groundAnchor) === key || plannedAnchor && positionKey(plannedAnchor) === key ? 'anchor' :
+                    temporaryBlockOccupiesBotBody(bot, position) ? 'bot_body' : null;
+        if (overlapReason) {
+            throw executionError('SCHEMATIC_ACCESS_FAILED', `Access scaffolding overlaps ${overlapReason} at ${key}`);
         }
         const bounds = verifiedSchematicDimensionBounds(bot);
         if (!bounds || position.y < bounds.minY || position.y >= bounds.maxYExclusive) {
@@ -1030,7 +1033,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     };
     const removeAccessTemporaryBlock = async ({ position, expectedState, supportedPosition } = {}) => {
         check();
-        const entry = temporaryBlocks.find((candidateEntry) => positionKey(candidateEntry.position) === positionKey(position));
+        const entry = temporaryBlocks.find((candidateEntry) => candidateEntry.status !== 'removed' &&
+            positionKey(candidateEntry.position) === positionKey(position));
         let dependentCell = null;
         const safeStateName = (state) => {
             const name = persistedStateName(state);

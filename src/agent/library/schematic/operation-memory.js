@@ -150,7 +150,7 @@ function validateVersion2Record(value) {
             throw memoryError('corrupt');
         }
     }
-    const seenPositions = new Set();
+    const seenPositions = new Map();
     record.temporaryBlocks = Object.freeze(entries.map((entry) => {
         const entryDescriptors = ownPlainData(entry, TEMPORARY_BLOCK_KEYS);
         const position = validateOrigin(entryDescriptors.position.value);
@@ -158,11 +158,12 @@ function validateVersion2Record(value) {
         const priorState = entryDescriptors.priorState.value;
         const expectedState = entryDescriptors.expectedState.value;
         const status = entryDescriptors.status.value;
-        if (seenPositions.has(positionKey) || !boundedLabel(priorState, 256)
+        if (seenPositions.has(positionKey) && seenPositions.get(positionKey) !== 'removed' ||
+            !boundedLabel(priorState, 256)
             || !boundedLabel(expectedState, 256) || !TEMPORARY_BLOCK_STATUSES.has(status)) {
             throw memoryError('corrupt');
         }
-        seenPositions.add(positionKey);
+        seenPositions.set(positionKey, status);
         return Object.freeze({ position, priorState, expectedState, status });
     }));
     record.origin = effectiveOrigin;
