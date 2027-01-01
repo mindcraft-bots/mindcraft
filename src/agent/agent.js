@@ -6,14 +6,51 @@ import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
 import { watchAggro, isHostile } from './library/mobs.js';
 import { installReflexes } from './reflexes.js';
-import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands } from './commands/index.js';
+import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands, buildCommand } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
+import { cancelSchematicBuild, invalidateSchematicSiteMemory } from './commands/actions.js';
+import { parseSchematicRequest } from './commands/schematic-request.js';
 import { SelfPrompter } from './self_prompter.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
 import { serverProxy, sendOutputToServer } from './mindserver_proxy.js';
 import settings from './settings.js';
 import { speak } from './speak.js';
 import { log, validateNameFormat, handleDisconnection } from './connection_handler.js';
+
+const SCHEMATIC_ACTION_COMMANDS = new Set(['!buildSchematic', '!continueSchematic', '!findSchematicSite']);
+const SCHEMATIC_USER_COMMANDS = new Set([...SCHEMATIC_ACTION_COMMANDS, '!listSchematics', '!previewSchematicMaterials']);
+
+function parseFormattedWhisper(message, botName, position) {
+    const text = String(message ?? '').replace(/\u00a7[0-9a-fk-orx]/gi, '').trim();
+    const match = /^\[([^\]\r\n]+?)\s*(?:->|\u2192)\s*([^\]\r\n]+?)\]\s*(.*)$/s.exec(text);
+    const source = match?.[1]?.trim();
+    const recipientText = match?.[2]?.trim();
+    const recipient = recipientText?.toLowerCase();
+    const botRecipients = new Set([String(botName).trim().toLowerCase(), 'you', 'me']);
+    if (!source || !/^\S+$/.test(source) || !recipientText || !/^\S+$/.test(recipientText)) return null;
+    if (position === 'system') {
+        if (source.toLowerCase() === String(botName).trim().toLowerCase()) return null;
+    } else if (position !== 'chat' || !botRecipients.has(recipient)) return null;
+    const content = match[3].trim();
+    return content ? { source, message: content } : null;
+}
+
+function chatComponentText(component) {
+    if (typeof component === 'string') return component;
+    if (!component || typeof component !== 'object') return '';
+    if (typeof component.toString === 'function' && component.toString !== Object.prototype.toString) {
+        const text = component.toString();
+        if (text && text !== '[object Object]') return text;
+    }
+    if (typeof component.text === 'string') {
+        return component.text + (Array.isArray(component.extra) ? component.extra.map(chatComponentText).join('') : '');
+    }
+    if (Array.isArray(component)) return component.map(chatComponentText).join('');
+    return '';
+}
+
+// Run synchronous work immediately while retaining promise rejection and return semantics.
+const promiseFromSync = fn => new Promise(resolve => resolve(fn()));
 
 export class Agent {
     /**
@@ -23,6 +60,7 @@ export class Agent {
      *     recent behaviors log, and reaches the agent with its next prompt, whenever that comes.
      */
     async start(load_mem=false, init_message=null, note=null) {
+        invalidateSchematicSiteMemory(this, 'session-lost');
         // messages from other bots (!messageBot) that wait for this agent's next prompt, and the ones that wake it
         this.bot_messages = [];
         this.bot_interrupts = [];
@@ -36,6 +74,8 @@ export class Agent {
         // what players said within settings.listen_cooldown of each other, waiting to be answered together
         this.player_messages = [];
         this.player_message_timer = null;
+        this._schematicCommandSource = null;
+        this._schematicClearPrompt = null;
         // timers the agent set for itself with !setTimer: {seconds, message, at, handle}. Saved with the memory
         this.timers = [];
         this._disconnectHandled = false;
@@ -147,7 +187,7 @@ export class Agent {
             "Gamerule "
         ];
         
-        const respondFunc = async (username, message) => {
+        const respondFunc = async (username, message, channelContext = undefined) => {
             if (message === "") return;
             if (username === this.name) return;
             // bots talk to each other with !messageBot only: what another bot says in chat is not for this one
@@ -161,23 +201,59 @@ export class Agent {
                 console.log(this.name, 'received message from', username, ':', message);
 
                 let translation = await handleEnglishTranslation(message);
-                this.gatherMessage(username, translation);
+                return this.gatherMessage(username, translation, channelContext);
             } catch (error) {
                 console.error('Error handling message:', error);
             }
-        }
+        };
 
 		this.respondFunc = respondFunc;
 
-        this.bot.on('whisper', respondFunc);
-        
-        this.bot.on('chat', (username, message, translate) => {
+        const respondOrConfirmSchematic = (username, message, channelContext = undefined) => {
+            if (this.consumeSchematicConsentReply(username, message, channelContext)) return;
+            return respondFunc(username, message, channelContext);
+        };
+        const handledWhisperMessages = new WeakSet();
+        const respondToWhisper = (username, message, chatMessage = null) => {
+            if (chatMessage && (typeof chatMessage === 'object' || typeof chatMessage === 'function')) {
+                if (handledWhisperMessages.has(chatMessage)) return;
+                handledWhisperMessages.add(chatMessage);
+            }
+            return respondOrConfirmSchematic(username, message, { channel: 'whisper', direct: true });
+        };
+        this.bot.on('whisper', (username, message, _translate, chatMessage) =>
+            respondToWhisper(username, message, chatMessage));
+        // Some server chat formats, including EssentialsX/Purpur's [Player -> BotName] form,
+        // do not match Mineflayer's built-in whisper pattern. Parse that addressed format before
+        // Mineflayer's patterns run; the shared chat-message identity prevents duplicate handling
+        // if a built-in pattern also emits `whisper` or misclassifies the line as public chat.
+        const addWhisperFallback = this.bot.prependListener?.bind(this.bot) ?? this.bot.on.bind(this.bot);
+        addWhisperFallback('messagestr', (message, position, jsonMsg) => {
+            if (position !== 'chat' && position !== 'system') return;
+            let parsed = null;
+            if (jsonMsg?.translate === 'commands.message.display.incoming' && Array.isArray(jsonMsg.with) &&
+                jsonMsg.with.length === 2) {
+                const source = chatComponentText(jsonMsg.with[0]).trim();
+                const content = chatComponentText(jsonMsg.with[1]).trim();
+                if (source && content) parsed = { source, message: content };
+            }
+            parsed ??= parseFormattedWhisper(message, this.name, position);
+            if (!parsed) return;
+            const players = this.bot?.players;
+            if (players && typeof players === 'object' && Object.keys(players).length > 0 &&
+                !Object.hasOwn(players, parsed.source)) return;
+            if (parsed.message.startsWith('Action output:') || parsed.message.startsWith('*')) return;
+            return respondToWhisper(parsed.source, parsed.message, jsonMsg);
+        });
+
+        this.bot.on('chat', (username, message, translate, chatMessage) => {
+            if (chatMessage && handledWhisperMessages.has(chatMessage)) return;
             // the output of another player's command, like "[steve: Set the time to 1000]", looks like chat from them
             if (translate === 'chat.type.admin') return;
             // open chat is answered only by a bot that is the one agent in the game: with more, every one of them
             // would answer, so they are whispered to. An agent that is not in the game does not count
             if (serverProxy.getNumOtherAgents() > 0) return;
-            respondFunc(username, message);
+            return respondOrConfirmSchematic(username, message, { channel: 'public', direct: false });
         });
 
         // Set up auto-eat
@@ -191,7 +267,7 @@ export class Agent {
         // auto-eat started one at 14 food with a zombie in its face. It waits until nothing hostile is in reach
         // and no fight is on; a bot that is starving eats all the same
         const eat = this.bot.autoEat.eat;
-        this.bot.autoEat.eat = async (...args) => {
+        this.bot.autoEat.eat = (...args) => promiseFromSync(() => {
             const bot = this.bot;
             if (bot.food > 6 && bot.entity) {
                 if (bot.in_combat || this.actions.currentActionLabel === 'action:attack') return false;
@@ -201,7 +277,7 @@ export class Agent {
                 }
             }
             return eat(...args);
-        };
+        });
 
         if (save_data?.self_prompt) {
             if (init_message) {
@@ -218,6 +294,7 @@ export class Agent {
     }
 
     requestInterrupt() {
+        this.cancelSchematicConsent();
         this.bot.interrupt_code = true;
         this.bot.stopDigging();
         this.bot.collectBlock.cancelTask();
@@ -228,6 +305,95 @@ export class Agent {
     clearBotLogs() {
         this.bot.output = '';
         this.bot.interrupt_code = false;
+    }
+
+    cancelSchematicConsent() {
+        this._schematicClearPrompt?.finish(false);
+    }
+
+    consumeSchematicConsentReply(source, message, channelContext = undefined) {
+        const answer = String(message).trim().toLowerCase();
+        const reply = /^(yes|y|no|n)(?:\s+(schematic-consent-\d+))?$/.exec(answer);
+        if (!reply || !['web', 'whisper'].includes(channelContext?.channel)) return false;
+        const pending = this._schematicClearPrompt;
+        if (!pending || pending.source !== source || pending.channel !== channelContext?.channel) return true;
+        if (reply[2] !== pending.replyToken) return true;
+        if (!pending.deliveryReady) return true;
+        let current = false;
+        try { current = pending.isCurrent(); } catch { /* fail closed */ }
+        if (!current || this.bot?.interrupt_code || !(Date.now() < pending.expiresAt)) pending.finish(false);
+        else pending.finish(reply[1] === 'yes' || reply[1] === 'y');
+        return true;
+    }
+
+    requestSchematicClearConsent({ source, isCurrent }) {
+        return this.requestSchematicConsent({ source, isCurrent,
+            message: 'This schematic site contains reviewed vegetation. Clear only those approved plants for this build?' });
+    }
+
+    requestSchematicContinuationConsent({ source, isCurrent, record }) {
+        const detail = record ? `${record.pack}/${record.name}@${record.release} (${record.mode}, ${record.orientation})` : 'the remembered schematic';
+        return this.requestSchematicConsent({ source, isCurrent,
+            message: `Continue ${detail} at its remembered site after fresh validation? No previous clearing approval is reused.` });
+    }
+
+    async requestSchematicConsent({ source, isCurrent, message }) {
+        const channel = source === 'ADMIN' ? 'web' : 'whisper';
+        const allowedSource = typeof source === 'string' && source.length > 0 && source !== this.name &&
+            !serverProxy.isOtherAgent(source) &&
+            (settings.only_chat_with.length === 0 || settings.only_chat_with.includes(source));
+        if (!allowedSource || (channel === 'whisper' && typeof this.bot?.whisper !== 'function') ||
+            typeof isCurrent !== 'function' ||
+            this.bot.interrupt_code || !isCurrent()) return false;
+        if (this._schematicClearPrompt) return false;
+        this._schematicConsentSequence = (this._schematicConsentSequence ?? 0) + 1;
+        const replyToken = `schematic-consent-${this._schematicConsentSequence}`;
+        const promptMessage = `${message} Reply "yes ${replyToken}" or "no ${replyToken}" within 30 seconds.`;
+        return await new Promise((resolve) => {
+            let settled = false;
+            let timeout;
+            let poll;
+            const finish = (approved) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeout);
+                clearInterval(poll);
+                if (this._schematicClearPrompt?.finish === finish) this._schematicClearPrompt = null;
+                let current = false;
+                try { current = isCurrent(); } catch { /* fail closed */ }
+                resolve(approved === true && current && !this.bot.interrupt_code);
+            };
+            this._schematicClearPrompt = { source, channel, replyToken, message: promptMessage,
+                actionIdentity: isCurrent, isCurrent,
+                expiresAt: Date.now() + 30_000, deliveryReady: false, finish, expire: () => finish(false) };
+            timeout = setTimeout(() => finish(false), 30_000);
+            poll = setInterval(() => {
+                let current = false;
+                try { current = isCurrent(); } catch { /* fail closed */ }
+                if (!current || this.bot.interrupt_code) finish(false);
+            }, 100);
+            void (async () => {
+                try {
+                    await this.history.add(this.name, promptMessage);
+                    if (!await sendOutputToServer(this.name, promptMessage)) throw new Error('MindServer web output is unavailable');
+                    if (channel === 'whisper') await this.bot.whisper(source, promptMessage);
+                    if (settled || this._schematicClearPrompt?.finish !== finish) return;
+                    let current = false;
+                    try { current = isCurrent(); } catch { /* fail closed */ }
+                    if (!current || this.bot.interrupt_code) finish(false);
+                    else this._schematicClearPrompt.deliveryReady = true;
+                } catch (error) {
+                    finish(false);
+                    const diagnostic = `Schematic consent was not obtained because prompt delivery failed${error?.message ? `: ${error.message}` : '.'}`;
+                    try { await this.history.add(this.name, diagnostic); } catch { /* remain fail closed */ }
+                    if (channel === 'web') {
+                        try { this.bot.chat?.(diagnostic); } catch { /* no safe in-game route */ }
+                    } else {
+                        await sendOutputToServer(this.name, diagnostic);
+                    }
+                }
+            })();
+        });
     }
 
     shutUp() {
@@ -241,7 +407,7 @@ export class Agent {
         }
     }
 
-    async handleMessage(source, message, max_responses=null) {
+    async handleMessage(source, message, max_responses=null, channelContext=undefined) {
         if (!source || !message) {
             console.warn('Received empty message from', source);
             return false;
@@ -259,13 +425,35 @@ export class Agent {
         const from_other_bot = serverProxy.isOtherAgent(source);
 
         if (!self_prompt && !from_other_bot) { // from a player, who can type commands the old way, like !stop
+            const schematicRequest = parseSchematicRequest(message, {
+                botName: this.name,
+                knownBotNames: (serverProxy.getAgents?.() ?? []).map((agent) => agent.name),
+                direct: channelContext?.direct === true,
+            });
+            if (schematicRequest.kind === 'other-bot') return false;
+            if (schematicRequest.kind === 'error' || schematicRequest.kind === 'request') {
+                await this.history?.add?.(source, message);
+                this.history?.save?.();
+                await sendOutputToServer(source, message);
+            }
+            if (schematicRequest.kind === 'error') {
+                await this.history?.add?.(this.name, schematicRequest.message);
+                this.history?.save?.();
+                await this.routeResponse(source, schematicRequest.message, null, channelContext);
+                return false;
+            }
+            if (schematicRequest.kind === 'request') {
+                await this.runUserCommand(source, buildCommand(schematicRequest.commandName, schematicRequest.params), message,
+                    channelContext);
+                return true;
+            }
             const user_command_name = containsLegacyCommand(message);
             if (user_command_name) {
                 if (!commandExists(user_command_name)) {
-                    this.routeResponse(source, `Command '${user_command_name}' does not exist.`);
+                    this.routeResponse(source, `Command '${user_command_name}' does not exist.`, null, channelContext);
                     return false;
                 }
-                await this.runUserCommand(source, parseLegacyCommand(message), message);
+                await this.runUserCommand(source, parseLegacyCommand(message), message, channelContext);
                 return true;
             }
         }
@@ -309,7 +497,7 @@ export class Agent {
             console.log(`${this.name} full response to ${source}: ""${res}""`);
 
             if (res.trim().length === 0) {
-                console.warn('no response')
+                console.warn('no response');
                 break; // empty response ends loop
             }
 
@@ -324,7 +512,7 @@ export class Agent {
                     // a hallucinated command, bad JSON or wrong params: the model gets the error and tries again
                     console.warn('Agent wrote a bad command:', command.error);
                     if (pre_message.length > 0)
-                        this.routeResponse(source, pre_message);
+                        this.routeResponse(source, pre_message, null, channelContext);
                     await this.history.add('system', command.error);
                     continue;
                 }
@@ -332,9 +520,17 @@ export class Agent {
                 if (checkInterrupt()) break;
                 this.self_prompter.handleUserPromptedCmd(self_prompt, isAction(command.commandName));
 
-                this.routeResponse(source, pre_message, command);
+                if (isAction(command.commandName) && !SCHEMATIC_ACTION_COMMANDS.has(command.commandName)) {
+                    cancelSchematicBuild(this, command.commandName === '!stop' ? 'explicit-stop' : 'replacement');
+                }
 
-                let execute_res = await executeCommand(this, command);
+                this.routeResponse(source, pre_message, command, channelContext);
+
+                const previousSource = this._schematicCommandSource;
+                this._schematicCommandSource = source;
+                let execute_res;
+                try { execute_res = await executeCommand(this, command); }
+                finally { this._schematicCommandSource = previousSource; }
                 const command_name = command.commandName;
 
                 console.log('Agent executed:', command_name, 'and got:', execute_res);
@@ -346,7 +542,7 @@ export class Agent {
                     break;
             }
             else { // conversation response
-                this.routeResponse(source, res);
+                this.routeResponse(source, res, null, channelContext);
                 await this.history.add(this.name, res);
                 break;
             }
@@ -365,12 +561,16 @@ export class Agent {
      * @param {string} message - what they wrote, if they typed it. Defaults to a newAction's prompt.
      * @returns {Promise<string | undefined>} what the command reported.
      */
-    async runUserCommand(source, command, message = null) {
+    async runUserCommand(source, command, message = null, channelContext = undefined) {
         if (command.error) {
-            this.routeResponse(source, command.error);
+            if (SCHEMATIC_USER_COMMANDS.has(command.commandName)) {
+                await this.history?.add?.(source, command.error);
+                this.history?.save?.();
+            }
+            await this.routeResponse(source, command.error, null, channelContext);
             return command.error;
         }
-        this.routeResponse(source, `*${source} used ${command.commandName.substring(1)}*`);
+        await this.routeResponse(source, `*${source} used ${command.commandName.substring(1)}*`, null, channelContext);
         // the model does not see a command someone else runs on it. It is told with its next prompt, in the recent
         // behaviors log, or it would not know why it is standing still or has stopped talking
         this.bot.modes.behavior_log += `${source} ran the command ${formatCommand(command)} on you.\n`;
@@ -378,28 +578,54 @@ export class Agent {
             // the model only sees this one of the commands a player gives, since it writes the code from it
             await this.history.add(source, message ?? command.params.prompt);
         }
-        const result = await executeCommand(this, command);
-        if (result)
-            this.routeResponse(source, result);
+        if (isAction(command.commandName) && !SCHEMATIC_ACTION_COMMANDS.has(command.commandName)) {
+            cancelSchematicBuild(this, command.commandName === '!stop' ? 'explicit-stop' : 'replacement');
+        }
+        const previousSource = this._schematicCommandSource;
+        const previousChannel = this._schematicCommandChannel;
+        this._schematicCommandSource = source;
+        this._schematicCommandChannel = channelContext?.channel ?? (source === 'ADMIN' ? 'web' : 'whisper');
+        let result;
+        try { result = await executeCommand(this, command); }
+        finally {
+            this._schematicCommandSource = previousSource;
+            this._schematicCommandChannel = previousChannel;
+        }
+        if (result) {
+            await this.routeResponse(source, result, null, channelContext);
+            if (SCHEMATIC_USER_COMMANDS.has(command.commandName)) {
+                await this.history?.add?.('system', result);
+                this.history?.save?.();
+            }
+        }
         return result;
     }
 
     /**
      * Says what the bot answered in the game chat.
-     * @param {string} to_player - who it answers. Not used: every answer goes to open chat.
+     * @param {string} to_player - who it answers.
      * @param {string} message - what the bot said.
      * @param {Object} command - the command it used, if any, shown after the message as settings.show_command_syntax says.
      */
-    async routeResponse(to_player, message, command=null) {
-        if (this.shut_up) return;
-        let command_text = '';
-        if (command && settings.show_command_syntax === 'full')
-            command_text = `*${formatCommand(command)}*`;
-        else if (command && settings.show_command_syntax === 'shortened')
-            command_text = `*used ${command.commandName.substring(1)}*`;
+    routeResponse(to_player, message, command=null, channelContext=undefined) {
+        return promiseFromSync(async () => {
+            if (this.shut_up) return;
+            let command_text = '';
+            if (command && settings.show_command_syntax === 'full')
+                command_text = `*${formatCommand(command)}*`;
+            else if (command && settings.show_command_syntax === 'shortened')
+                command_text = `*used ${command.commandName.substring(1)}*`;
 
-        if (message || command_text)
-            this.openChat(message, command_text);
+            if (!message && !command_text) return;
+            if (channelContext?.channel === 'whisper') {
+                const translated = (await handleTranslation(message ?? '')).trim();
+                const reply = [translated, command_text].filter(Boolean).join(' ').replaceAll('\n', ' ');
+                await this.bot.whisper(to_player, reply);
+                await sendOutputToServer(this.name, reply);
+                return;
+            }
+            return this.openChat(message, command_text);
+        });
     }
 
     /**
@@ -415,6 +641,7 @@ export class Agent {
 
         if (settings.only_chat_with.length > 0) {
             for (let username of settings.only_chat_with) {
+                if (username === 'ADMIN') continue;
                 this.bot.whisper(username, message);
             }
             sendOutputToServer(this.name, message);
@@ -494,7 +721,7 @@ export class Agent {
                 this.cleanKill(msg);
             }
         });
-        this.bot.on('messagestr', async (message, _, jsonMsg) => {
+        this.bot.on('messagestr', (message, _, jsonMsg) => promiseFromSync(() => {
             if (jsonMsg.translate && jsonMsg.translate.startsWith('death') && message.startsWith(this.name)) {
                 console.log('Agent died: ', message);
                 let death_pos = this.bot.entity.position;
@@ -505,7 +732,7 @@ export class Agent {
                 let dimention = this.bot.game.dimension;
                 this.handleMessage('system', `You died at position ${death_pos_text || "unknown"} in the ${dimention} dimension with the final message: '${message}'. Previous actions were stopped and you have respawned.`);
             }
-        });
+        }));
         this.bot.on('idle', () => {
             this.bot.clearControlStates();
             this.bot.pathfinder.stop(); // clear any lingering pathfinder
@@ -551,10 +778,10 @@ export class Agent {
      * answer and not one each. A command a player typed (like !stop) is not held back, and with a cooldown of 0
      * nothing is.
      */
-    gatherMessage(source, message) {
+    gatherMessage(source, message, channelContext = undefined) {
         const cooldown = settings.listen_cooldown ?? 1000;
-        if (!(cooldown > 0) || containsLegacyCommand(message)) return this.handleMessage(source, message);
-        this.player_messages.push({ source, message });
+        if (!(cooldown > 0) || containsLegacyCommand(message)) return this.handleMessage(source, message, null, channelContext);
+        this.player_messages.push({ source, message, channelContext });
         this.player_message_timer ??= setTimeout(async () => {
             this.player_message_timer = null;
             const messages = this.player_messages.splice(0);
@@ -563,7 +790,7 @@ export class Agent {
             try {
                 // the earlier ones go into the history as they were said, and the last one is what gets answered
                 for (const m of messages) await this.history.add(m.source, m.message);
-                await this.handleMessage(last.source, last.message);
+                await this.handleMessage(last.source, last.message, null, last.channelContext);
             } catch (error) {
                 console.error('Error handling message:', error);
             }
