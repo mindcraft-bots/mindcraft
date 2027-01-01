@@ -888,6 +888,116 @@ test('elevated execution journals, confirms bottom-to-top pillar placement, buil
     assert.equal(f.world.get('0,66,0').name, 'stone', 'final schematic blocks survive temporary cleanup');
 });
 
+test('temporary access removal failures and timeouts preserve active journal ownership', async (t) => {
+    for (const outcome of ['dig failure', 'dig timeout', 'unconfirmed removal']) await t.test(outcome, async (t2) => {
+        const f = elevatedExecutionFixture({ names: ['oak_log'] });
+        const item = { id: 50, name: 'oak_log' };
+        f.bot.registry.items[50] = item;
+        f.bot.registry.itemsByName.oak_log = item;
+        f.bot.inventory.items = () => [{ type: 40, count: 2 }, { type: item.id, count: 1 }];
+        f.schematic.cells[0].properties = { axis: 'y' };
+        const root = await temporaryRoot(t2);
+        const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+        let removalAttempts = 0;
+
+        await assert.rejects(executeSchematic(f.bot, f.schematic, {
+            Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+            placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+            operationRecord: testOperationRecord(`temporary-removal-${outcome.replaceAll(' ', '-')}`),
+            placeCell: async ({ cell, position, temporary, removeAccessTemporaryBlock, confirmAuthoredTarget }) => {
+                if (temporary) {
+                    f.world.set(pointKey(position), f.block(cell.name));
+                    return;
+                }
+                const properties = { axis: 'y' };
+                f.world.set(pointKey(position), { ...f.block(cell.name), properties, getProperties: () => properties });
+                await confirmAuthoredTarget({ supports: [{ x: 0, y: 65, z: 0 }] });
+                await removeAccessTemporaryBlock({ position: { x: 0, y: 65, z: 0 },
+                    expectedState: 'cobblestone', supportedPosition: position });
+            },
+            removeTemporaryBlock: async ({ position, validateBeforeDig }) => {
+                removalAttempts++;
+                await validateBeforeDig();
+                if (outcome === 'dig failure') throw new Error('dig rejected');
+                if (outcome === 'dig timeout') throw new Error('dig timed out');
+                if (position.y !== 65 || outcome !== 'unconfirmed removal') f.world.set(pointKey(position), f.block('air'));
+            },
+            verifyTemporaryOwnership: () => true,
+        }));
+
+        const saved = (await memory.read()).record;
+        const support = saved.temporaryBlocks.find((entry) => entry.position.y === 65);
+        assert.equal(support.status, 'removal_pending', `${outcome} remains active in the write-ahead journal`);
+        assert.equal(f.world.get('0,65,0').name, 'cobblestone', `${outcome} preserves the still-present support`);
+        assert.equal(removalAttempts, 1, 'failed removal is not silently retried during the same cleanup pass');
+    });
+});
+
+test('confirmed temporary removal clears stale coordinate invalidation before reuse and final site validation', async (t) => {
+    const f = elevatedExecutionFixture({ inventory: 4 });
+    f.schematic = { ...f.schematic, size: { x: 2, y: 1, z: 1 }, cells: [
+        { index: 0, name: 'stone', stateId: f.bot.registry.blocksByName.stone.stateId,
+            properties: { axis: 'y' }, position: { x: 0, y: 64, z: 0 } },
+        { index: 1, name: 'air', stateId: f.bot.registry.blocksByName.air.stateId, properties: {}, position: { x: 1, y: 64, z: 0 } },
+    ] };
+    const root = await temporaryRoot(t);
+    const memory = createSchematicOperationMemory({ rootDir: root, warn: () => {} });
+    const removedUpdates = [];
+    let reused = false;
+    const result = await executeSchematic(f.bot, f.schematic, {
+        Vec3Class: f.Vec3Class, config: {}, now: () => 0, cleanup: () => {},
+        placementOptions: { mode: 'delicate', elevation: 2 }, operationMemory: memory,
+        operationRecord: testOperationRecord('temporary-coordinate-reuse'),
+        ensureAccess: () => true,
+        settle: async ({ position, temporary, phase }) => {
+            if (temporary && phase === 'remove') {
+                assert.equal(f.world.get(pointKey(position)).name, 'air',
+                    'the prior air state is freshly observable before the removed status is persisted');
+                const current = (await memory.read()).record.temporaryBlocks.find((entry) =>
+                    pointKey(entry.position) === pointKey(position) && entry.status !== 'removed');
+                assert.ok(current, 'the journal remains active until the fresh prior-state confirmation');
+                removedUpdates.push(pointKey(position));
+            }
+        },
+        placeCell: async ({ cell, position, temporary, placeTemporaryBlock, removeAccessTemporaryBlock, confirmAuthoredTarget }) => {
+            if (temporary) {
+                f.world.set(pointKey(position), f.block(cell.name));
+                return;
+            }
+            const properties = { axis: 'y' };
+            f.world.set(pointKey(position), { ...f.block(cell.name), properties, getProperties: () => properties });
+            await confirmAuthoredTarget({ supports: [{ x: 0, y: 65, z: 0 }] });
+            if (!reused) {
+                await removeAccessTemporaryBlock({ position: { x: 0, y: 65, z: 0 },
+                    expectedState: 'cobblestone', supportedPosition: position });
+                await placeTemporaryBlock({ position: { x: 0, y: 65, z: 0 },
+                    expectedState: 'cobblestone', priorState: 'air' });
+                const entries = (await memory.read()).record.temporaryBlocks.filter(({ position: blockPosition }) =>
+                    pointKey(blockPosition) === '0,65,0');
+                assert.deepEqual(entries.map(({ status }) => status), ['removed', 'confirmed_placed'],
+                    'reuse retains a distinct active ownership entry');
+                assert.equal(f.world.get('0,65,0').name, 'cobblestone');
+                reused = true;
+            }
+        },
+        removeTemporaryBlock: async ({ bot, position, validateBeforeDig }) => {
+            await validateBeforeDig();
+            const oldBlock = f.world.get(pointKey(position)) ?? f.block('air');
+            f.world.set(pointKey(position), f.block('air'));
+            bot.emit('blockUpdate', { ...oldBlock, position: { ...position } },
+                { ...f.block('air'), position: { ...position } });
+        },
+        verifyTemporaryOwnership: () => true,
+    });
+
+    assert.equal(result.status, 'completed', 'active support outside the authored volume passes final site revalidation');
+    assert.equal(reused, true, 'a confirmed-removed coordinate is safely appended as a new active ownership entry');
+    assert.ok(removedUpdates.includes('0,65,0'), 'both removal and cleanup journal only after prior-air confirmation');
+    const sameCoordinate = (await memory.read()).record.temporaryBlocks.filter(({ position }) => pointKey(position) === '0,65,0');
+    assert.deepEqual(sameCoordinate.map(({ status }) => status), ['removed', 'removed'],
+        'old removed history remains distinct from the new support lifecycle');
+});
+
 test('immediate support removal reports its exact guards and permits safe authored adjacency after confirmation', async (t) => {
     const scenarios = [
         { name: 'safe authored target adjacency with retreat', footing: true, retreat: 'move', expected: null },

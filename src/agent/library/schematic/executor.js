@@ -687,6 +687,7 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
     let candidate = continuationCandidate;
     let temporaryBlocks = [];
     const invalidatedTemporaryOwnership = new Set();
+    const failedTemporaryRemovals = new Set();
     const confirmedTemporaryStates = new Map();
     const onTemporaryBlockUpdate = (oldBlock, newBlock) => {
         const position = newBlock?.position ?? oldBlock?.position;
@@ -811,7 +812,15 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
                     }
                     const observed = readExact(bot, Vec3Class, entry.position);
                     if (schematicAirNames.has(observed.name)) {
+                        if (!temporaryStateMatches(observed, entry.priorState) || !temporaryPriorIsAir(entry.priorState) ||
+                            failedTemporaryRemovals.has(key)) {
+                            temporaryCleanupComplete = false;
+                            cleanupDiagnostics.push(`${key}: removal was not confirmed against the journaled prior state`);
+                            continue;
+                        }
                         entry.status = 'removed';
+                        invalidatedTemporaryOwnership.delete(key);
+                        failedTemporaryRemovals.delete(key);
                         temporaryRecord = freezeTemporaryRecord(temporaryRecord, temporaryBlocks);
                         if (!await operationMemory.update(memoryIdentity, temporaryRecord)) {
                             temporaryCleanupComplete = false;
@@ -1018,6 +1027,8 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         const entry = { position: { x: position.x, y: position.y, z: position.z },
             priorState: expectedPrior, expectedState: expectedState.startsWith('minecraft:') ? expectedState : `minecraft:${expectedState}`,
             status: 'planned' };
+        invalidatedTemporaryOwnership.delete(key);
+        failedTemporaryRemovals.delete(key);
         temporaryBlocks.push(entry);
         await persistTemporaryState();
         entry.status = 'placement_pending';
@@ -1196,10 +1207,12 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         await settle({ bot, position, temporary: true, phase: 'remove' });
         check();
         const removedSupport = readExact(bot, Vec3Class, position);
-        if (!schematicAirNames.has(removedSupport.name)) {
+        if (!temporaryStateMatches(removedSupport, entry.priorState) || !temporaryPriorIsAir(entry.priorState)) {
             throw removalFailure('support_removal_was_not_confirmed', { observedSupport: removedSupport, targetState: readDependentCell(),
                 targetStatus: 'present' });
         }
+        invalidatedTemporaryOwnership.delete(positionKey(position));
+        failedTemporaryRemovals.delete(positionKey(position));
         entry.status = 'removed';
         temporaryRecord = freezeTemporaryRecord(temporaryRecord, temporaryBlocks);
         if (!await operationMemory.update(memoryIdentity, temporaryRecord)) {
@@ -1213,7 +1226,11 @@ async function executeMode(bot, schematic, options, mode, continuationCandidate 
         try {
             return await removeAccessTemporaryBlock(request);
         } catch (error) {
-            if (request.position) invalidatedTemporaryOwnership.add(positionKey(request.position));
+            if (request.position) {
+                const key = positionKey(request.position);
+                invalidatedTemporaryOwnership.add(key);
+                failedTemporaryRemovals.add(key);
+            }
             throw error;
         }
     };
