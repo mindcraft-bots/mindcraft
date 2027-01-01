@@ -1,3 +1,4 @@
+import { seedValue } from '../agent/modules/spec.js';
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import process from 'node:process';
@@ -59,6 +60,7 @@ export function settingPatch(key, raw) {
     const { type, options } = fields[key];
     const input = raw.trim();
     let value = input;
+    if (key === 'world_seed' && input) value = seedValue(input);
     if (type === 'boolean') {
         if (!/^(true|false)$/i.test(input)) throw new Error('Use true or false.');
         value = input.toLowerCase() === 'true';

@@ -1,0 +1,23 @@
+name: MindcraftCommands
+version: '1.0.0'
+main: mindcraft.MindcraftCommands
+api-version: '1.21'
+commands:
+  farm:
+    permission: mindcraft.control
+    usage: /farm carrots [amount] [radius]
+  trade:
+    permission: mindcraft.control
+    usage: /trade bread [amount] [payment] [price_limit] [continuous]
+  pearl:
+    permission: mindcraft.control
+    usage: /pearl name [x y z]
+  mine:
+    permission: mindcraft.control
+    usage: /mine diamond [amount] [nearby|seed|locate]
+  findstructure:
+    permission: mindcraft.control
+    usage: /findstructure village
+permissions:
+  mindcraft.control:
+    default: op

@@ -86,6 +86,11 @@
         "description": "Number of examples to select to help prompt better LLM responses",
         "default": 2
     },
+    "world_seed": {
+        "type": "string",
+        "description": "Signed numeric Java 1.21.11 world seed. Used only for local seed lookups.",
+        "default": ""
+    },
     "task_only_ai": {
         "type": "boolean",
         "description": "Use AI only for farming, building, mining, woodcutting and villager trading. Turning this off restores unrestricted conversation and background AI.",

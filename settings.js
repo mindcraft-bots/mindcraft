@@ -6,6 +6,7 @@ const settings = {
 
     // the mindserver manages all agents and hosts the UI
     "mindserver_port": 8080,
+    "world_seed": "", // signed Java seed as a string, used only by the local reference server
     
     "base_profile": "assistant", // survival, assistant, creative, or god_mode
     "profiles": [

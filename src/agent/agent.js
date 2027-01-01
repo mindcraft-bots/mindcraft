@@ -9,6 +9,7 @@ import { installReflexes } from './reflexes.js';
 import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands, buildCommand } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
 import { routeTask, TaskPolicy, TaskLimit } from './task_policy.js';
+import { parseModuleMessage } from './modules/spec.js';
 import { SelfPrompter } from './self_prompter.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
 import { applyMinecraftHint } from './minecraft_lingo.js';
@@ -163,7 +164,7 @@ export class Agent {
 
                 console.log(this.name, 'received message from', username, ':', message);
 
-                let translation = await handleEnglishTranslation(message);
+                let translation = /^[!/]/.test(message) ? message : await handleEnglishTranslation(message);
                 await this.gatherMessage(username, translation);
             } catch (error) {
                 console.error('Error handling message:', error);
@@ -254,6 +255,11 @@ export class Agent {
         const from_other_bot = serverProxy.isOtherAgent(source);
 
         if (!self_prompt && !from_other_bot) { // from a player, who can type commands the old way, like !stop
+            const direct = parseModuleMessage(message);
+            if (direct) {
+                await this.runUserCommand(source, direct.error ? direct : buildCommand(direct.name, direct.params));
+                return true;
+            }
             const user_command_name = containsLegacyCommand(message);
             if (user_command_name) {
                 if (!commandExists(user_command_name)) {
@@ -607,7 +613,7 @@ export class Agent {
      * nothing is.
      */
     gatherMessage(source, message) {
-        if (this.taskPolicy) return this.handleMessage(source, message);
+        if (this.taskPolicy || parseModuleMessage(message)) return this.handleMessage(source, message);
         const cooldown = settings.listen_cooldown ?? 1000;
         if (!(cooldown > 0) || containsLegacyCommand(message)) return this.handleMessage(source, message);
         this.player_messages.push({ source, message });

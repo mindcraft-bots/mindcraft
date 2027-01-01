@@ -174,7 +174,7 @@ class MindServerProxy {
                     success: !!buildResult?.built,
                     summary: buildResult?.built
                         ? `Built "${schematic.meta?.title}" (${schematic.size.x}x${schematic.size.y}x${schematic.size.z}, ${schematic.totalPlacedBlocks} blocks) in ${buildResult.elapsedSec}s.`
-                        : `Build stopped (${buildResult?.interrupted ? 'interrupted' : 'failed'}).`,
+                        : buildResult?.reason || `Build stopped (${buildResult?.interrupted ? 'interrupted' : 'failed'}).`,
                     meta: schematic.meta,
                     size: schematic.size,
                     totalPlacedBlocks: schematic.totalPlacedBlocks,

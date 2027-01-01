@@ -1,4 +1,9 @@
 import * as skills from '../library/skills.js';
+import { modules } from '../modules/spec.js';
+import { farm } from '../modules/farm.js';
+import { trade } from '../modules/trade.js';
+import { pearl } from '../modules/pearl.js';
+import { mine, locateStructure } from '../modules/mining.js';
 import * as world from '../library/world.js';
 import settings from '../settings.js';
 import { serverProxy } from '../mindserver_proxy.js';
@@ -37,6 +42,20 @@ async function forEachItem(agent, items, fn) {
 }
 
 export const actionsList = [
+    ...Object.entries({ pearl, trade, farm, mine, locateStructure }).map(([name, execute]) => ({
+        name: '!' + name,
+        ...modules[name],
+        operatorOnly: ['pearl', 'locateStructure'].includes(name),
+        perform: runAsAction(async (agent, ...args) => {
+            try {
+                const result = await execute(agent, ...args);
+                if (result) skills.log(agent.bot, result);
+            } catch (err) {
+                console.warn(name + ' stopped:', err.message);
+                skills.log(agent.bot, name + ' stopped: ' + err.message);
+            }
+        }, false, 10),
+    })),
     {
         name: '!newAction',
         description: 'Perform new and unknown custom behaviors that are not available as a command.', 

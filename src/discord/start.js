@@ -4,7 +4,8 @@ import { Client, Events, GatewayIntentBits, PermissionFlagsBits } from 'discord.
 import settings from '../../settings.js';
 import { loadConfig } from './config.js';
 import { connectDashboard, logStream } from './mindserver.js';
-import { interact } from './panel.js';
+import { interact, launcher } from './panel.js';
+import { slashCommands } from './modules.js';
 import { privateChannel, readState, setupHandler } from './setup.js';
 
 async function start() {
@@ -37,6 +38,15 @@ async function start() {
                 defaultMemberPermissions: PermissionFlagsBits.ManageGuild,
             });
             await guild.commands.create({ name: 'mindcraft', description: 'Open your private Minecraft agent dashboard' });
+            for (const command of slashCommands) await guild.commands.create(command);
+            if (state.messageId && privateChannel(controls, config)) {
+                try {
+                    const message = await controls.messages.fetch(state.messageId);
+                    if (message.author.id === client.user.id) await message.edit(launcher());
+                } catch {
+                    console.warn('Could not refresh the launcher. Run /setup to repair it.');
+                }
+            }
             const server = connectDashboard(port, line => stream?.push(line));
             server.socket.on('connect', () => console.log('Connected to MindServer.'));
             server.socket.on('disconnect', () => console.log('Waiting for MindServer to reconnect.'));

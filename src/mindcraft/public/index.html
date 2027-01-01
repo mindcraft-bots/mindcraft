@@ -821,8 +821,8 @@
                 placeholder="Or paste schematic JSON, blueprint JSON, or /setblock &amp; /fill commands here…"
                 oninput="onDialogSchematicTextInput(this.value)"></textarea>
             <div class="schem-actions">
-                <label class="schem-opt" title="Build block-by-block physically instead of fast /fill and /setblock commands">
-                    <input type="checkbox" id="schemDlgPhysical"> Physical mode
+                <label class="schem-opt" title="Inventory only. The server must confirm each placement.">
+                    <input type="checkbox" checked disabled> Physical mode
                 </label>
                 <span class="schem-opt" style="cursor: default;">Tip: Upload &amp; Save works even before the bot joins Minecraft.</span>
             </div>
@@ -1189,8 +1189,8 @@
                                 ondragover='event.preventDefault()'
                                 ondrop='dropSchematicFile(${q}, event)'>${esc(schematicBinary[agent.name] ? '' : (schematicDraft[agent.name] || ''))}</textarea>
                             <div class="schem-actions">
-                                <label class="schem-opt" title="Build block-by-block physically instead of fast /fill and /setblock commands">
-                                    <input type="checkbox" data-part="schemPhysical" ${schematicPhysical[agent.name] ? 'checked' : ''} onchange='schematicPhysical[${q}] = this.checked'> Physical mode
+                                <label class="schem-opt" title="Inventory only. The server must confirm each placement.">
+                                    <input type="checkbox" checked disabled> Physical mode
                                 </label>
                                 <div class="btns">
                                     <button type="button" class="quiet" onclick='clearSchematicDraft(${q})'>Clear</button>
@@ -2074,7 +2074,6 @@
         const schematicDraft = {};
         const schematicFile = {};
         const schematicBinary = {};
-        const schematicPhysical = {};
         const MAX_DISPLAY_TEXT = 250000;
         const schemDlgState = { agent: 'gemini', filename: '', content: '', isBinary: false };
 
@@ -2246,7 +2245,7 @@
             socket.emit('build-schematic', n, {
                 content,
                 filename: schematicFile[n] || '',
-                forcePhysical: !!schematicPhysical[n],
+
             }, res => {
                 if (res?.error) return setSchematicResult(n, res.error, true);
                 setSchematicResult(n, res?.summary || 'Build finished.', !res?.success);
@@ -2420,7 +2419,7 @@
             socket.emit('build-schematic', schemDlgState.agent, {
                 content,
                 filename: schemDlgState.filename || '',
-                forcePhysical: !!byId('schemDlgPhysical')?.checked,
+
             }, res => {
                 if (res?.error) {
                     setDialogSchemStatus('Build failed', true);

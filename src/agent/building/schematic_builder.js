@@ -1,9 +1,9 @@
 import { Vec3 } from 'vec3';
 import * as world from '../library/world.js';
 import * as skills from '../library/skills.js';
-import * as mc from '../../utils/mcdata.js';
+import pf from 'mineflayer-pathfinder';
 import settings from '../settings.js';
-import { compressPhaseToCommands } from './schematic_compiler.js';
+import { walk, waitUntil } from '../modules/navigation.js';
 
 export const MAX_SAFE_REACH = 4.2;
 const BOT_HALF_WIDTH = 0.31;
@@ -260,92 +260,6 @@ export function chooseSiteOrientation(bot) {
     return 'south';
 }
 
-async function canUseServerCommands(bot) {
-    if (bot.modes?.isOn?.('cheat')) return true;
-    // Probe one harmless /fill air above build height when in creative mode
-    if (bot.game?.gameMode !== 'creative') return false;
-    const p = bot.entity.position.floored();
-    const probeY = Math.min(318, p.y + 40);
-    const existing = bot.blockAt(new Vec3(p.x, probeY, p.z));
-    if (existing && existing.name !== 'air') return false;
-    const reply = await skills.runCommand(bot, `/fill ${p.x} ${probeY} ${p.z} ${p.x} ${probeY} ${p.z} air`);
-    if (!reply) return true;
-    return !/unknown|incomplete|permission|not allowed|must be.*op/i.test(reply);
-}
-
-async function runCommandRateLimited(bot, cmd, delayMs = 20) {
-    if (bot.interrupt_code) return false;
-    bot.chat(cmd);
-    if (delayMs > 0) {
-        await new Promise(resolve => setTimeout(resolve, delayMs));
-    }
-    return true;
-}
-
-async function buildWithCommands(bot, schematic, origin) {
-    const ox = origin.x, oy = origin.y, oz = origin.z;
-    const blocks = schematic.blocks;
-    let commandCount = 0;
-
-    // 0. Clear build envelope in 1 batched /fill command (or Y-slices if > 32768 blocks)
-    if (schematic.clearBox) {
-        const cb = schematic.clearBox;
-        const area = (cb.x2 - cb.x1 + 1) * (cb.z2 - cb.z1 + 1);
-        const maxSliceH = Math.max(1, Math.floor(32768 / Math.max(1, area)));
-        for (let y = cb.y1; y <= cb.y2; y += maxSliceH) {
-            if (bot.interrupt_code) return { built: false, interrupted: true, commandCount };
-            const yEnd = Math.min(cb.y2, y + maxSliceH - 1);
-            await runCommandRateLimited(
-                bot,
-                `/fill ${ox + cb.x1} ${oy + y} ${oz + cb.z1} ${ox + cb.x2} ${oy + yEnd} ${oz + cb.z2} air`,
-                25
-            );
-            commandCount++;
-        }
-    }
-
-    // 1. Stilts: only fill where ground underneath perimeter is open/replaceable
-    const stiltBlocks = blocks.filter(b => {
-        if (!b.stilt) return false;
-        const existing = bot.blockAt(new Vec3(ox + b.x, oy + b.y, oz + b.z));
-        return !existing || isReplaceableName(existing.name);
-    });
-    for (const s of stiltBlocks) {
-        if (bot.interrupt_code) return { built: false, interrupted: true, commandCount };
-        await runCommandRateLimited(bot, `/setblock ${ox + s.x} ${oy + s.y} ${oz + s.z} ${s.block}`, 15);
-        commandCount++;
-    }
-
-    // 2. Phases 0..3 using 3D greedy /fill boxes + remaining single /setblock commands
-    for (const phase of [0, 1, 2, 3]) {
-        const { fills, singles } = compressPhaseToCommands(blocks, phase);
-        for (const box of fills) {
-            if (bot.interrupt_code) return { built: false, interrupted: true, commandCount };
-            // Minecraft /fill allows max 32768 blocks per command
-            const cmd = `/fill ${ox + box.x1} ${oy + box.y1} ${oz + box.z1} ${ox + box.x2} ${oy + box.y2} ${oz + box.z2} ${box.block}`;
-            await runCommandRateLimited(bot, cmd, 25);
-            commandCount++;
-        }
-
-        // Pair doors (lower + upper) and beds (head + foot) back-to-back without tick gaps
-        for (let i = 0; i < singles.length; i++) {
-            if (bot.interrupt_code) return { built: false, interrupted: true, commandCount };
-            const s = singles[i];
-            const isDoorLower = s.block.includes('_door') && s.block.includes('half=lower');
-            const isDoorUpper = s.block.includes('_door') && s.block.includes('half=upper');
-            const isBedPart = s.block.includes('_bed');
-            const delay = (isDoorLower || isBedPart) ? 0 : 18;
-            await runCommandRateLimited(bot, `/setblock ${ox + s.x} ${oy + s.y} ${oz + s.z} ${s.block}`, delay);
-            commandCount++;
-            if (isDoorUpper) {
-                await new Promise(resolve => setTimeout(resolve, 18));
-            }
-        }
-    }
-
-    return { built: true, mode: 'commands', commandCount };
-}
-
 function wrapAngleRad(angle) {
     while (angle > Math.PI) angle -= Math.PI * 2;
     while (angle < -Math.PI) angle += Math.PI * 2;
@@ -388,16 +302,6 @@ async function smoothLookAt(bot, targetPoint) {
     }
 }
 
-function jitteredClickPoint(clickPoint, face) {
-    const j1 = (Math.random() - 0.5) * 0.16;
-    const j2 = (Math.random() - 0.5) * 0.16;
-    return new Vec3(
-        clickPoint.x + (face.x === 0 ? j1 : 0),
-        clickPoint.y + (face.y === 0 ? (face.x === 0 ? j2 : j1) : 0),
-        clickPoint.z + (face.z === 0 ? j2 : 0)
-    );
-}
-
 async function waitForGroundSettle(bot, timeoutMs = 180) {
     const start = Date.now();
     while (bot.entity && !bot.entity.onGround && !bot.entity.isInWater && Date.now() - start < timeoutMs) {
@@ -406,204 +310,143 @@ async function waitForGroundSettle(bot, timeoutMs = 180) {
     }
 }
 
-async function stepAwayFromTarget(bot, wx, wy, wz) {
-    const candidates = [
-        [2, 0], [-2, 0], [0, 2], [0, -2],
-        [2, 2], [-2, 2], [2, -2], [-2, -2],
-    ];
-    for (const [dx, dz] of candidates) {
-        const sx = wx + dx, sz = wz + dz;
-        const feet = bot.blockAt(new Vec3(sx, wy, sz));
-        const head = bot.blockAt(new Vec3(sx, wy + 1, sz));
-        const floor = bot.blockAt(new Vec3(sx, wy - 1, sz));
-        if (floor && !isReplaceableName(floor.name) && isReplaceableName(feet?.name) && isReplaceableName(head?.name)) {
-            await skills.goToPosition(bot, sx, wy, sz, 0.7);
-            return true;
-        }
-    }
-    return false;
-}
-
-async function waitForBlockChange(bot, pos, expectedBaseName, timeoutMs = 140) {
-    const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-        const cur = bot.blockAt(pos);
-        if (cur && cur.name === expectedBaseName) return true;
-        await sleep(25);
-    }
-    const cur = bot.blockAt(pos);
-    return !!cur && cur.name === expectedBaseName;
-}
-
 function getSafeDelayMs(options = {}) {
     const configured = Number(options.placeDelayMs ?? settings.block_place_delay ?? 0);
     const base = Math.max(DEFAULT_PLACE_DELAY_MS, Number.isFinite(configured) ? configured : 0);
     return base + Math.floor(Math.random() * DEFAULT_PLACE_JITTER_MS);
 }
 
-async function placeBlockWithPhysics(bot, blockSpec, wx, wy, wz, options = {}) {
-    const baseName = blockSpec.split('[')[0];
-    const targetPos = new Vec3(wx, wy, wz);
-    if (baseName === 'air') {
-        const existing = bot.blockAt(targetPos);
-        if (!existing || isReplaceableName(existing.name)) return { ok: true };
-        const broke = await skills.breakBlockAt(bot, wx, wy, wz);
-        return { ok: !!broke, retry: !broke };
-    }
-
-    const existing = bot.blockAt(targetPos);
-    if (existing && existing.name === baseName) return { ok: true };
-    if (existing && !isReplaceableName(existing.name)) {
-        await skills.breakBlockAt(bot, wx, wy, wz);
-    }
-
-    // Never place a solid block inside the bot's own physics hitbox (SelfPlace / Phase flag)
-    if (overlapsBotHitbox(bot.entity?.position, wx, wy, wz)) {
-        await stepAwayFromTarget(bot, wx, wy, wz);
-        if (overlapsBotHitbox(bot.entity?.position, wx, wy, wz)) {
-            return { ok: false, retry: true };
-        }
-    }
-
-    let itemName = baseName;
-    if (itemName.startsWith('potted_')) itemName = 'flower_pot';
-    if (itemName === 'farmland') itemName = 'dirt';
-    let item = bot.inventory.findInventoryItem(itemName);
-    if (!item && bot.game?.gameMode === 'creative') {
-        const made = mc.makeItem(itemName, 1);
-        if (!made) return { ok: false, retry: false };
-        await bot.creative.setInventorySlot(36, made);
-        await sleep(55);
-        item = bot.inventory.findInventoryItem(itemName);
-    }
-    if (!item) return { ok: false, retry: false };
-
-    const getBlock = (p) => bot.blockAt(p);
-    const raycastFn = bot.world?.raycast ? (o, d, len) => bot.world.raycast(o, d, len) : null;
-    const eyeNow = () => bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
-
-    let placement = selectPlacementFace(eyeNow(), targetPos, getBlock, raycastFn, MAX_SAFE_REACH);
-    if (!placement) {
-        // Walk within honest survival reach using real pathfinder physics (never fly-teleport!)
-        const distNow = eyeNow().distanceTo(targetPos.offset(0.5, 0.5, 0.5));
-        if (distNow > MAX_SAFE_REACH - 0.3 || distNow < 1.2) {
-            await skills.goToPosition(bot, wx, wy, wz, 2.6);
-            await waitForGroundSettle(bot);
-            placement = selectPlacementFace(eyeNow(), targetPos, getBlock, raycastFn, MAX_SAFE_REACH);
-        }
-        // Try once without occlusion only if the target itself is directly adjacent (< 2.5m)
-        if (!placement) {
-            return { ok: false, retry: true };
-        }
-    }
-
-    let sneakingForBlock = false;
-    try {
-        await waitForGroundSettle(bot);
-        if (!bot.heldItem || bot.heldItem.name !== item.name) {
-            await bot.equip(item, 'hand');
-            await sleep(SLOT_SETTLE_MS);
-        }
-
-        const aimPoint = jitteredClickPoint(placement.clickPoint, placement.face);
-        await smoothLookAt(bot, aimPoint);
-
-        if (isInteractiveBlock(placement.buildOff.name)) {
-            bot.setControlState('sneak', true);
-            sneakingForBlock = true;
-            await sleep(55);
-        }
-
-        bot.swingArm?.('right');
-        await bot.placeBlock(placement.buildOff, placement.face);
-        const confirmed = await waitForBlockChange(bot, targetPos, itemName, 140);
-        await sleep(getSafeDelayMs(options));
-        return { ok: confirmed || (bot.blockAt(targetPos)?.name === baseName), retry: !confirmed };
-    } catch {
-        return { ok: false, retry: true };
-    } finally {
-        if (sneakingForBlock) {
-            bot.setControlState('sneak', false);
-        }
-    }
+function parseSpec(spec) {
+    const [name, raw] = spec.replace(/^minecraft:/, '').split('[');
+    const props = Object.fromEntries(raw ? raw.replace(']', '').split(',').map(pair => pair.split('=')) : []);
+    return { name, props };
 }
 
-async function buildPhysically(bot, schematic, origin, options = {}) {
-    const ox = origin.x, oy = origin.y, oz = origin.z;
-    const prevPhysics = bot.physicsEnabled;
-    bot.physicsEnabled = true;
+export function matchesBlock(block, spec) {
+    const { name, props } = parseSpec(spec);
+    if (block?.name !== name) return false;
+    const actual = block.getProperties?.() ?? {};
+    return Object.entries(props).every(([key, value]) => String(actual[key]) === value);
+}
 
-    const ordered = orderBlocksForPhysicalBuild(schematic.blocks);
+function placementOptions(name, props) {
+    const options = { range: MAX_SAFE_REACH, LOS: true };
+    const axis = props.axis;
+    const half = props.half ?? props.type;
+    if (['top', 'bottom'].includes(half)) options.half = half;
+    const dirs = NEIGHBOR_DIRS.map(n => n.d).filter(d =>
+        (!axis || Math.abs(d[axis]) === 1) && (half !== 'top' || d.y >= 0) && (half !== 'bottom' || d.y <= 0));
+    options.faces = dirs;
+    if (props.facing) {
+        const opposite = { north: 'south', south: 'north', west: 'east', east: 'west' };
+        options.facing = /_(stairs|door|bed)$/.test(name) ? opposite[props.facing] : props.facing;
+    }
+    return options;
+}
 
-    if (bot.game?.gameMode !== 'creative') {
-        const inv = world.getInventoryCounts(bot);
-        const missing = [];
-        for (const [mat, needed] of Object.entries(schematic.materialCounts || {})) {
-            const have = inv[mat] || 0;
-            if (have < needed) missing.push(`${mat}: need ${needed}, have ${have}`);
-        }
-        if (missing.length > 0) {
-            skills.log(bot, `Missing materials for survival schematic build: ${missing.slice(0, 8).join('; ')}.`);
+async function place(bot, pos, spec, options) {
+    const { name, props } = parseSpec(spec);
+    if (matchesBlock(bot.blockAt(pos), spec)) return true;
+    const item = bot.inventory.items().find(i => i.name === name);
+    if (!item || !isReplaceableName(bot.blockAt(pos)?.name)) return false;
+    const goal = new pf.goals.GoalPlaceBlock(pos, bot.world, placementOptions(name, props));
+    if (!goal.facesPos.length) return false;
+    const face = () => goal.getFaceAndRef(bot.entity.position.offset(0, 1.62, 0));
+    // A third layer can be placed from a jump when the top face is hidden at standing height.
+    const jumpFace = () => goal.getFaceAndRef(bot.entity.position.offset(0, 2.55, 0));
+    if (overlapsBotHitbox(bot.entity.position, pos.x, pos.y, pos.z) || (!face() && !jumpFace())) {
+        if (!await walk(bot, goal, 8000)) return false;
+    }
+    await waitForGroundSettle(bot);
+    if (bot.interrupt_code || overlapsBotHitbox(bot.entity.position, pos.x, pos.y, pos.z)) return false;
+    if (bot.heldItem?.name !== item.name) {
+        await bot.equip(item, 'hand');
+        await sleep(SLOT_SETTLE_MS);
+    }
+    let hit = face();
+    if (!hit && bot.entity.onGround && jumpFace()) {
+        await smoothLookAt(bot, jumpFace().to);
+        if (bot.interrupt_code) return false;
+        bot.setControlState('jump', true);
+        try {
+            await waitUntil(face, 500, bot);
+            hit = face();
+        } finally {
+            bot.setControlState('jump', false);
         }
     }
-
-    let placed = 0;
-    let skipped = 0;
-    let queue = ordered;
-
+    if (!hit || bot.interrupt_code) return false;
+    const support = bot.blockAt(hit.ref);
+    if (!support || isReplaceableName(support.name)) return false;
+    const sneak = isInteractiveBlock(support.name);
     try {
-        for (let pass = 0; pass < 2 && queue.length > 0; pass++) {
-            const deferred = [];
-            let passPlaced = 0;
-            for (const b of queue) {
-                if (bot.interrupt_code) return { built: false, interrupted: true, placed, skipped };
-                const res = await placeBlockWithPhysics(bot, b.block, ox + b.x, oy + b.y, oz + b.z, options);
-                if (res.ok) {
-                    placed++;
-                    passPlaced++;
-                } else if (res.retry && pass === 0) {
-                    deferred.push(b);
-                } else {
-                    skipped++;
-                }
-            }
-            if (passPlaced === 0) {
-                skipped += deferred.length;
-                break;
-            }
-            queue = deferred;
+        if (bot.entity.onGround) await smoothLookAt(bot, hit.to);
+        if (sneak) {
+            bot.setControlState('sneak', true);
+            await sleep(75);
         }
+        if (bot.interrupt_code || !isReplaceableName(bot.blockAt(pos)?.name)) return false;
+        await bot._placeBlockWithOptions(support, hit.face.scaled(-1), {
+            delta: hit.to.minus(hit.ref), swingArm: 'right', forceLook: false,
+        });
+        await sleep(getSafeDelayMs(options));
+        return await waitUntil(() => matchesBlock(bot.blockAt(pos), spec), 450, bot);
+    } catch {
+        return matchesBlock(bot.blockAt(pos), spec);
     } finally {
-        bot.setControlState?.('sneak', false);
-        if (prevPhysics !== undefined) bot.physicsEnabled = prevPhysics;
+        if (sneak) bot.setControlState('sneak', false);
     }
-
-    return { built: true, mode: 'physical', placed, skipped };
 }
 
 export async function constructSchematicInWorld(bot, schematic, options = {}) {
-    const startMs = Date.now();
-    const { origin } = detectBuildSite(bot, schematic);
-    const useCommands = options.forcePhysical ? false : await canUseServerCommands(bot);
-
-    skills.log(
-        bot,
-        `Building "${schematic.meta?.title || 'House'}" (${schematic.meta?.style}, ${schematic.meta?.footprint}, ${schematic.meta?.roof_type} roof, ${schematic.totalPlacedBlocks} blocks) at (${origin.x}, ${origin.y}, ${origin.z}) via ${useCommands ? 'fast command schematic mode' : 'physical mode'}.`
-    );
-
-    const res = useCommands
-        ? await buildWithCommands(bot, schematic, origin)
-        : await buildPhysically(bot, schematic, origin, options);
-
-    const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(1);
-    if (res.interrupted) {
-        skills.log(bot, `Build interrupted after ${elapsedSec}s.`);
-        return { ...res, origin, elapsedSec };
+    const start = Date.now();
+    const origin = options.origin ?? detectBuildSite(bot, schematic).origin;
+    const position = b => origin.offset(b.x, b.y, b.z);
+    const required = new Map();
+    const blocked = [];
+    const todo = [];
+    const requested = schematic.blocks.filter(b => !b.stilt || isReplaceableName(bot.blockAt(position(b))?.name));
+    for (const b of requested) {
+        const current = bot.blockAt(position(b));
+        if (matchesBlock(current, b.block)) continue;
+        if (!current || !isReplaceableName(current.name)) { blocked.push(position(b)); continue; }
+        const { name, props } = parseSpec(b.block);
+        // Upper door halves and bed heads are created together with the other half.
+        if (props.half === 'upper' || props.part === 'head') continue;
+        required.set(name, (required.get(name) ?? 0) + 1);
+        todo.push({ ...b, stilt: false });
+    }
+    const have = world.getInventoryCounts(bot);
+    const missing = [];
+    for (const [name, count] of required) {
+        const needed = bot.game.gameMode === 'creative' ? 1 : count;
+        if ((have[name] ?? 0) < needed) missing.push(name + ' × ' + (needed - (have[name] ?? 0)));
+    }
+    if (blocked.length || missing.length || !requested.length) {
+        const reason = [!requested.length && 'Empty design', blocked.length && 'Occupied, wrong state or unloaded at ' + blocked.slice(0, 3).join(', '),
+            missing.length && 'Missing inventory or unsupported items: ' + missing.slice(0, 12).join(', ')].filter(Boolean).join('. ');
+        skills.log(bot, 'Build paused before placement. ' + reason);
+        return { built: false, reason, origin, placed: 0, skipped: todo.length + blocked.length };
     }
 
-    skills.log(
-        bot,
-        `Finished "${schematic.meta?.title}" in ${elapsedSec}s at (${origin.x}, ${origin.y}, ${origin.z}) (${useCommands ? `${res.commandCount} batched commands` : `${res.placed} blocks placed, ${res.skipped} skipped`}).`
-    );
-    return { ...res, origin, elapsedSec };
+    skills.log(bot, 'Physical build at ' + origin + ' • ' + todo.length + ' placements.');
+    let queue = orderBlocksForPhysicalBuild(todo);
+    let placed = 0;
+    for (let pass = 0; pass < 3 && queue.length; pass++) {
+        const retry = [];
+        for (const b of queue) {
+            if (bot.interrupt_code) return { built: false, interrupted: true, placed, origin };
+            if (await place(bot, position(b), b.block, options)) placed++;
+            else retry.push(b);
+        }
+        if (retry.length === queue.length) break;
+        queue = retry;
+    }
+    const wrong = requested.filter(b => !matchesBlock(bot.blockAt(position(b)), b.block));
+    const elapsedSec = ((Date.now() - start) / 1000).toFixed(1);
+    const reason = wrong.length ? wrong.length + ' unverified blocks. ' +
+        wrong.slice(0, 4).map(b => b.block + ' at ' + position(b)).join(', ') : '';
+    skills.log(bot, reason || 'Verified all ' + requested.length + ' blocks in ' + elapsedSec + 's.');
+    return { built: !wrong.length, reason, mode: 'physical', placed, skipped: wrong.length, origin, elapsedSec };
 }
+

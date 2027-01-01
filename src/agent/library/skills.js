@@ -2130,6 +2130,10 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
      * @example
      * await skills.collectBlock(bot, "oak_log");
      **/
+    return await collectFromTarget(bot, blockType, num, exclude);
+}
+
+export async function collectFromTarget(bot, blockType, num, exclude, preferred=null) {
     if (num < 1) {
         log(bot, `Invalid number of blocks to collect: ${num}.`);
         return false;
@@ -2335,6 +2339,11 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             // blocks that let no liquid out come before any that do, however near those are
             if (blocks.length > 0 && !isLiquid && blocks.every(block => danger(block) > 0))
                 blocks.push(...world.getNearestBlocksWhere(bot, block => wanted(block) && (!block.position || danger(block) === 0), 64, 24));
+        }
+        if (preferred && !isLiquid) {
+            const target = bot.blockAt(preferred);
+            if (wanted(target) && danger(target) === 0) blocks = [target];
+            preferred = null;
         }
         found = blocks.map(block => block.position);
         const distance = (block) => block.position.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position);

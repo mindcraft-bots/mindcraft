@@ -8,3 +8,4 @@ discord.local.json
 .env.*
 discord-state.json*
 discord-*.log
+tmp/

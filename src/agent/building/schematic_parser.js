@@ -8,6 +8,12 @@ import {
 
 const DEFAULT_MC_VERSION = '1.21.11';
 
+function exactBlock(raw, version) {
+    const normalized = normalizeBlockName(raw, null, version);
+    if (!normalized) throw new Error('Unknown schematic block ' + raw + ' for Java ' + version);
+    return normalized;
+}
+
 function isAirName(blockSpec) {
     const base = String(blockSpec || '').split('[')[0].replace(/^minecraft:/, '').toLowerCase();
     return base === 'air' || base === 'cave_air' || base === 'void_air';
@@ -16,7 +22,7 @@ function isAirName(blockSpec) {
 function formatBlockFromNbtState(entry, version) {
     if (!entry) return null;
     if (typeof entry === 'string') {
-        return isAirName(entry) ? null : normalizeBlockName(entry, 'stone', version);
+        return isAirName(entry) ? null : exactBlock(entry, version);
     }
     const name = String(entry.Name || '').replace(/^minecraft:/, '');
     if (!name || isAirName(name)) return null;
@@ -24,7 +30,7 @@ function formatBlockFromNbtState(entry, version) {
         ? Object.entries(entry.Properties).map(([k, v]) => `${k}=${v}`)
         : [];
     const spec = props.length > 0 ? `${name}[${props.join(',')}]` : name;
-    return normalizeBlockName(spec, 'stone', version);
+    return exactBlock(spec, version);
 }
 
 function decodeVarints(bytes) {
@@ -97,7 +103,7 @@ async function parseBinaryNbtSchematic(buffer, filename = '', version = DEFAULT_
         const rawData = sponge.Blocks?.Data || sponge.BlockData;
         const idToBlock = {};
         for (const [blockStr, id] of Object.entries(rawPalette || {})) {
-            idToBlock[Number(id)] = isAirName(blockStr) ? null : normalizeBlockName(blockStr, 'stone', version);
+            idToBlock[Number(id)] = isAirName(blockStr) ? null : exactBlock(blockStr, version);
         }
         const indices = decodeVarints(rawData || []);
         for (let y = 0; y < height; y++) {
@@ -162,7 +168,7 @@ async function parseBinaryNbtSchematic(buffer, filename = '', version = DEFAULT_
                     const id = blocksArr[idx] & 0xff;
                     if (id === 0) continue;
                     const blkInfo = legacyData.blocks?.[id];
-                    const name = blkInfo?.name ? normalizeBlockName(blkInfo.name, 'stone', version) : 'stone';
+                    const name = exactBlock(blkInfo?.name, version);
                     put(x, y, z, name);
                 }
             }
@@ -199,7 +205,7 @@ function parseJsonSchematicObject(parsed, filename = '', version = DEFAULT_MC_VE
             }
             if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y)) || !Number.isFinite(Number(z)) || !rawBlock) continue;
             if (isAirName(rawBlock)) continue;
-            const blk = normalizeBlockName(String(rawBlock), 'stone', version);
+            const blk = exactBlock(String(rawBlock), version);
             const ix = Math.round(Number(x)), iy = Math.round(Number(y)), iz = Math.round(Number(z));
             voxels.set(`${ix},${iy},${iz}`, { x: ix, y: iy, z: iz, block: blk });
         }
@@ -256,7 +262,7 @@ function parseCommandsText(text, filename = '', version = DEFAULT_MC_VERSION) {
                 if (isAirName(rawBlk)) {
                     voxels.delete(`${x},${y},${z}`);
                 } else {
-                    const blk = normalizeBlockName(rawBlk, 'stone', version);
+                    const blk = exactBlock(rawBlk, version);
                     voxels.set(`${x},${y},${z}`, { x, y, z, block: blk });
                 }
             }
@@ -277,7 +283,7 @@ function parseCommandsText(text, filename = '', version = DEFAULT_MC_VERSION) {
                 }
                 matched++;
                 const air = isAirName(rawBlk);
-                const blk = air ? 'air' : normalizeBlockName(rawBlk, 'stone', version);
+                const blk = air ? 'air' : exactBlock(rawBlk, version);
                 for (let y = ay; y <= by; y++) {
                     for (let x = ax; x <= bx; x++) {
                         for (let z = az; z <= bz; z++) {

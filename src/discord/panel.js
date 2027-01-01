@@ -2,6 +2,7 @@ import { MessageFlags, ButtonStyle, ComponentType } from 'discord.js';
 import { taskVerbs } from '../agent/task_policy.js';
 import { authorized, settingsFields, settingPatch, settingText, redact } from './config.js';
 import { consolePage } from './mindserver.js';
+import { pickAgent, slashAction, slashCommands } from './modules.js';
 
 const { Primary, Secondary, Success, Danger } = ButtonStyle;
 const privateReply = { flags: MessageFlags.Ephemeral };
@@ -50,6 +51,16 @@ export function launcher() {
                 button('', 'open', 'Settings', Secondary, 'settings'),
                 button('', 'open', 'Logs', Secondary, 'logs'),
                 button('', 'open', 'Sessions', Secondary, 'sessions')),
+            row(button('', 'direct', 'Pearl', Primary, 'pearl'),
+                button('', 'open', 'Schematics', Secondary, 'schematics'),
+                button('', 'direct', 'Trade', Primary, 'trade'),
+                button('', 'direct', 'Farm', Success, 'farm'),
+                button('', 'direct', 'Mine', Primary, 'mine')),
+            row(button('', 'direct', 'Locate structure', Secondary, 'locateStructure'),
+                button('', 'direct', 'Follow', Secondary, 'follow'),
+                button('', 'direct', 'Go to', Secondary, 'goTo'),
+                button('', 'direct', 'Craft', Secondary, 'craftRecipe'),
+                button('', 'direct', 'Stop', Danger, 'stop')),
         ]);
 }
 
@@ -209,6 +220,16 @@ async function respond(i, server) {
     let [, name, action, arg] = slash ? ['mc', '', 'home', ''] : i.customId.split(':');
     const value = i.values?.[0];
     const input = field => i.fields.getTextInputValue(field).trim();
+    if (slash && i.commandName !== 'mindcraft') {
+        await i.deferReply(privateReply);
+        const { result } = await slashAction(server, i);
+        return i.editReply({ content: clip(redact(result || 'Action ended. Check Logs for output.'), 1950), allowedMentions: { parse: [] } });
+    }
+    if (action === 'direct') {
+        name = pickAgent(server.agents);
+        if (arg !== 'stop' && await commandForm(server, i, name, arg)) return;
+        action = 'quick';
+    }
     if (action === 'open') {
         await i.deferReply(privateReply);
         const first = server.agents.find(a => a.in_game) ?? server.agents[0];
@@ -332,7 +353,8 @@ async function respond(i, server) {
 }
 
 export async function interact(i, server, config) {
-    if (i.isChatInputCommand() ? i.commandName !== 'mindcraft' : !i.customId?.startsWith('mc:')) return;
+    if (i.isChatInputCommand() ? i.commandName !== 'mindcraft' && !slashCommands.some(c => c.name === i.commandName)
+        : !i.customId?.startsWith('mc:')) return;
     if (!authorized(i, config)) {
         const hint = i.guildId === config.guildId && config.userIds.includes(i.user.id)
             ? config.channelId ? 'Open the controller in <#' + config.channelId + '>.' : 'Run /setup first.'
