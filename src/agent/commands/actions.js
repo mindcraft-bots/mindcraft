@@ -1475,6 +1475,19 @@ export async function placeSchematicCell({ bot, cell, position, Vec3Class, valid
         }
     }
     if (!item) throw new Error(`required inventory item unavailable: ${itemName}`);
+    const findAvailablePlacementItem = () => {
+        let currentItem = bot.inventory?.findInventoryItem?.(itemName);
+        if (currentItem?.slot === CREATIVE_TEMPORARY_SLOT && !temporary) currentItem = null;
+        return currentItem;
+    };
+    const refreshPlacementItem = async () => {
+        let currentItem = findAvailablePlacementItem();
+        if (!currentItem && typeof ensureCreativeScaffoldItem === 'function') {
+            currentItem = await ensureCreativeScaffoldItem(itemName, temporary && creativeMode);
+        }
+        if (!currentItem) throw new Error(`required inventory item unavailable: ${itemName}`);
+        item = currentItem;
+    };
     if (typeof bot.equip !== 'function' || (typeof bot.placeBlock !== 'function' && typeof bot._genericPlace !== 'function')) {
         throw new Error('connected bot does not expose safe single-cell placement APIs');
     }
@@ -1618,7 +1631,8 @@ export async function placeSchematicCell({ bot, cell, position, Vec3Class, valid
     }
     const reference = support;
     const facingYaw = schematicPlacementYaw(cell);
-    const preparePlacement = async () => {
+    const preparePlacement = async ({ refreshItem = false } = {}) => {
+        if (refreshItem) await refreshPlacementItem();
         await bot.equip(item, 'hand');
         validateLifecycle();
         if (bot.interrupt_code) throw new Error('schematic placement interrupted while equipping');
@@ -1652,7 +1666,7 @@ export async function placeSchematicCell({ bot, cell, position, Vec3Class, valid
         const accepted = await ensureAccess({ bot, cell, position, validateLifecycle, purpose: 'scaffold-retreat',
             reviewedSpatialPolicy, forceMovement: true });
         validateLifecycle();
-        if (accepted === false || schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH || bodyOverlapsTarget()) {
+        if (accepted === false || schematicReachDistance(bot, position) > SCHEMATIC_EDIT_REACH || bodyNearTarget()) {
             throw new Error(`safe placement retreat did not establish a standoff at ${position.x},${position.y},${position.z}`);
         }
     };
@@ -1664,6 +1678,16 @@ export async function placeSchematicCell({ bot, cell, position, Vec3Class, valid
         return feet.x + halfWidth > position.x && feet.x - halfWidth < position.x + 1 &&
             feet.y + bodyHeight > position.y && feet.y < position.y + 1 &&
             feet.z + halfWidth > position.z && feet.z - halfWidth < position.z + 1;
+    };
+    const bodyNearTarget = () => {
+        const feet = bot.entity?.position;
+        if (!feet || ![feet.x, feet.y, feet.z].every(Number.isFinite)) return false;
+        const halfWidth = Number.isFinite(bot.entity.width) && bot.entity.width > 0 ? bot.entity.width / 2 : 0.3;
+        const bodyHeight = Number.isFinite(bot.entity.height) && bot.entity.height > 0 ? bot.entity.height : 1.8;
+        const gapX = Math.max(position.x - (feet.x + halfWidth), feet.x - halfWidth - (position.x + 1), 0);
+        const gapY = Math.max(position.y - (feet.y + bodyHeight), feet.y - (position.y + 1), 0);
+        const gapZ = Math.max(position.z - (feet.z + halfWidth), feet.z - halfWidth - (position.z + 1), 0);
+        return gapX ** 2 + gapY ** 2 + gapZ ** 2 < (0.2 - 1e-6) ** 2;
     };
     const placementEvidence = (currentSupport) => {
         const feet = bot.entity?.position;
@@ -1710,20 +1734,30 @@ export async function placeSchematicCell({ bot, cell, position, Vec3Class, valid
     let placement = null;
     try {
         let prepared = await preparePlacement();
-        if (!bot.modes?.isOn?.('cheat') && bodyOverlapsTarget()) {
+        if (!bot.modes?.isOn?.('cheat') && (bodyOverlapsTarget() || bodyNearTarget())) {
             retried = true;
             await retreatToStandoff();
             prepared = await preparePlacement();
         }
         registerTemporaryConfirmation();
+        let usedVanillaPlaceBlock = false;
         const placeOnce = async ({ currentSupport }) => {
+            usedVanillaPlaceBlock = false;
             if (facingYaw !== undefined && typeof bot._genericPlace === 'function') {
                 await bot._genericPlace(currentSupport, reference.face, { ...placementOptions, forceLook: 'ignore' });
             } else if (Object.keys(placementOptions).length > 0 && typeof bot._genericPlace === 'function') {
                 await bot._genericPlace(currentSupport, reference.face, placementOptions);
             } else {
+                usedVanillaPlaceBlock = true;
                 await bot.placeBlock(currentSupport, reference.face);
             }
+        };
+        const isStillAirRefusal = (error) => {
+            const message = String(error?.message ?? error);
+            const prefix = 'Server refused to place ';
+            const suffix = ` at ${targetPosition}: the block is still air`;
+            return message.startsWith(prefix) && message.endsWith(suffix) &&
+                /^[a-z0-9_]+$/.test(message.slice(prefix.length, -suffix.length));
         };
         try {
             await placeOnce(prepared);
@@ -1731,25 +1765,57 @@ export async function placeSchematicCell({ bot, cell, position, Vec3Class, valid
         } catch (error) {
             const eventPrefix = `Event blockUpdate:${targetPosition} did not fire within timeout of `;
             const message = String(error?.message ?? error);
-            const unwrapped = message.startsWith(`Server did not answer the placement at ${targetPosition}: `)
-                ? message.slice(`Server did not answer the placement at ${targetPosition}: `.length) : message;
-            const targetTimedOut = unwrapped.startsWith(eventPrefix) && /^\d+ms$/.test(unwrapped.slice(eventPrefix.length));
-            if (temporary && targetTimedOut) {
-                const latePlacement = bot.blockAt(targetPosition);
-                if (latePlacement?.name?.replace(/^minecraft:/, '') === cell.name.replace(/^minecraft:/, '')) {
-                    pendingTemporaryConfirmations.delete(temporaryKey);
-                    onTemporaryPlaced?.({ position, expectedState: expectedStateName });
-                    return;
+            if (usedVanillaPlaceBlock && isStillAirRefusal(error) && !bot.modes?.isOn?.('cheat')) {
+                let retryError = error;
+                let recovered = false;
+                for (let retries = 0; retries < 2; retries++) {
+                    validateLifecycle();
+                    if (bot.interrupt_code) throw retryError;
+                    const currentTarget = bot.blockAt(targetPosition);
+                    const currentSupport = bot.blockAt(targetPosition.offset(...reference.offset));
+                    if (!samePlacementState(target, currentTarget) || !schematicAir.has(currentTarget?.name) ||
+                        !samePlacementState(reference.block, currentSupport) || !isSafeSupportReference(bot, currentSupport) ||
+                        !findAvailablePlacementItem()) throw retryError;
+                    validateGroundSupport?.();
+                    if (temporary) pendingTemporaryConfirmations.delete(temporaryKey);
+                    await retreatToStandoff();
+                    await new Promise((resolve) => setImmediate(resolve));
+                    prepared = await preparePlacement({ refreshItem: true });
+                    registerTemporaryConfirmation();
+                    try {
+                        await placeOnce(prepared);
+                        placement = placementEvidence(prepared.currentSupport);
+                        recovered = true;
+                        break;
+                    } catch (nextError) {
+                        retryError = nextError;
+                        if (!usedVanillaPlaceBlock || !isStillAirRefusal(nextError) || retries === 1) {
+                            throw nextError;
+                        }
+                    }
                 }
+                if (!recovered) throw retryError;
+            } else {
+                const unwrapped = message.startsWith(`Server did not answer the placement at ${targetPosition}: `)
+                    ? message.slice(`Server did not answer the placement at ${targetPosition}: `.length) : message;
+                const targetTimedOut = unwrapped.startsWith(eventPrefix) && /^\d+ms$/.test(unwrapped.slice(eventPrefix.length));
+                if (temporary && targetTimedOut) {
+                    const latePlacement = bot.blockAt(targetPosition);
+                    if (latePlacement?.name?.replace(/^minecraft:/, '') === cell.name.replace(/^minecraft:/, '')) {
+                        pendingTemporaryConfirmations.delete(temporaryKey);
+                        onTemporaryPlaced?.({ position, expectedState: expectedStateName });
+                        return;
+                    }
+                }
+                if (bot.modes?.isOn?.('cheat') || retried || !targetTimedOut) throw error;
+                if (temporary) pendingTemporaryConfirmations.delete(temporaryKey);
+                retried = true;
+                await retreatToStandoff();
+                prepared = await preparePlacement();
+                registerTemporaryConfirmation();
+                await placeOnce(prepared);
+                placement = placementEvidence(prepared.currentSupport);
             }
-            if (bot.modes?.isOn?.('cheat') || retried || !targetTimedOut) throw error;
-            if (temporary) pendingTemporaryConfirmations.delete(temporaryKey);
-            retried = true;
-            await retreatToStandoff();
-            prepared = await preparePlacement();
-            registerTemporaryConfirmation();
-            await placeOnce(prepared);
-            placement = placementEvidence(prepared.currentSupport);
         }
     } catch (error) {
         if (temporary) pendingTemporaryConfirmations.delete(temporaryKey);

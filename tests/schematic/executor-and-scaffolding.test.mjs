@@ -8,9 +8,10 @@ import test from 'node:test';
 import process from 'node:process';
 import minecraftData from 'minecraft-data';
 import pathfinderPlugin from 'mineflayer-pathfinder';
+import { Vec3 as MinecraftVec3 } from 'vec3';
 import { buildCommand, executeCommand } from '../../src/agent/commands/index.js';
 import { createSchematicCreativeItemAllocator, createSchematicReachAccessAdapter,
-    removeTemporarySchematicBlock, verifyTemporaryOwnership } from '../../src/agent/commands/actions.js';
+    placeSchematicCell, removeTemporarySchematicBlock, verifyTemporaryOwnership } from '../../src/agent/commands/actions.js';
 import { createSchematicOperationMemory } from '../../src/agent/library/schematic/operation-memory.js';
 import { resolveSchematicPlacementItemName } from '../../src/agent/library/schematic/placement-item.js';
 import { cancelSchematicExecution, executeSchematic } from '../../src/agent/library/schematic/executor.js';
@@ -2838,6 +2839,42 @@ test('production placement mismatch reports sanitized selected-support and bot m
     assert.match(result, /"creativeMode":false,"flying":false/);
 });
 
+test('placement overlapping or within 0.2 blocks of the target AABB retreats before placing', async (t) => {
+    const scenarios = [
+        { name: 'near target', botPosition: { x: 1.31, y: 64, z: 0.5 } },
+        { name: 'overlapping target', botPosition: { x: 0.5, y: 64, z: 0.5 } },
+        { name: 'near temporary support', botPosition: { x: 1.31, y: 64, z: 0.5 }, temporary: true },
+    ];
+    for (const scenario of scenarios) await t.test(scenario.name, async (subtest) => {
+        const target = { x: 0, y: 64, z: 0 };
+        const standoff = { x: -0.51, y: 64, z: 0.5 };
+        const f = await productionBuildFixture(subtest, new Map([['0,63,0', 'stone']]), {
+            botPosition: scenario.botPosition,
+        });
+        const requests = [];
+        const placeBlock = f.bot.placeBlock.bind(f.bot);
+        f.bot.placeBlock = (...args) => {
+            assert.deepEqual(f.bot.entity.position, standoff, 'placement occurs from a standoff beyond the 0.2-block margin');
+            return placeBlock(...args);
+        };
+
+        await placeSchematicCell({ bot: f.bot, cell: { name: 'stone', properties: {} }, position: target,
+            Vec3Class: MinecraftVec3, temporary: scenario.temporary, pendingTemporaryConfirmations: new Map(),
+            ensureAccess: (request) => {
+                requests.push({ purpose: request.purpose, forceMovement: request.forceMovement });
+                if (request.purpose === 'scaffold-retreat') f.bot.entity.position = { ...standoff };
+                return true;
+            } });
+
+        assert.deepEqual(requests, [
+            { purpose: scenario.temporary ? 'temporary-placement' : 'schematic-placement', forceMovement: undefined },
+            { purpose: 'scaffold-retreat', forceMovement: true },
+        ]);
+        assert.equal(f.counts().placements, 1);
+        assert.equal(f.world.get('0,64,0'), 'stone');
+    });
+});
+
 test('non-cheat placement retreats and retries once after a Mineflayer blockUpdate timeout', async (t) => {
     const flights = [];
     const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), {
@@ -2867,12 +2904,47 @@ test('non-cheat placement retreats and retries once after a Mineflayer blockUpda
     assert.equal(f.world.get('0,64,0'), 'stone');
 });
 
+test('non-cheat placement retreats and recovers from a transient still-air refusal', async (t) => {
+    const flights = [];
+    const f = await productionBuildFixture(t, new Map([['0,63,0', 'stone']]), {
+        botPosition: { x: 2.5, y: 64, z: 0.5 },
+        onFly: ({ bot, position }) => {
+            flights.push({ x: position.x, y: position.y, z: position.z });
+            bot.entity.position = { x: position.x, y: position.y, z: position.z };
+        },
+    });
+    f.bot.entity.isFlying = true;
+    const placeBlock = f.bot.placeBlock.bind(f.bot);
+    let attempts = 0;
+    f.bot.placeBlock = (...args) => {
+        attempts++;
+        if (attempts === 1) throw new Error('Server refused to place stone at (0, 64, 0): the block is still air');
+        return placeBlock(...args);
+    };
+
+    const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
+        pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
+    }));
+
+    assert.match(result, /completed/);
+    assert.equal(attempts, 2, 'the transient still-air refusal is retried only once');
+    assert.ok(flights.length > 0, 'the bot steps aside through the bounded access adapter before retrying');
+    assert.equal(f.world.get('0,64,0'), 'stone', 'the executor confirms the retried placement');
+});
+
 test('placement retry is limited to the target blockUpdate timeout and one attempt', async (t) => {
     const targetTimeout = 'Event blockUpdate:(0, 64, 0) did not fire within timeout of 5000ms';
     const cases = [
         { name: 'unrelated event timeout', error: 'Event message did not fire within timeout of 5000ms', attempts: 1, flights: 0 },
         { name: 'other block timeout', error: 'Event blockUpdate:(1, 64, 0) did not fire within timeout of 5000ms', attempts: 1, flights: 0 },
         { name: 'placement refusal', error: 'Server refused to place stone', attempts: 1, flights: 0 },
+        { name: 'unrelated still-air phrase', error: 'diagnostic: the block is still air after an unrelated error', attempts: 1, flights: 0 },
+        { name: 'wrong refusal target', error: 'Server refused to place stone at (1, 64, 0): the block is still air', attempts: 1, flights: 0 },
+        { name: 'wrong refusal case', error: 'Server refused to place stone at (0, 64, 0): The block is still air', attempts: 1, flights: 0 },
+        { name: 'extra refusal suffix', error: 'Server refused to place stone at (0, 64, 0): the block is still air again', attempts: 1, flights: 0 },
+        { name: 'repeated still-air refusal', error: 'Server refused to place stone at (0, 64, 0): the block is still air', attempts: 3, flights: 2 },
+        { name: 'unrelated error after refusal', errors: ['Server refused to place stone at (0, 64, 0): the block is still air',
+            'diagnostic: the block is still air after an unrelated error'], attempts: 2, flights: 1 },
         { name: 'repeated target timeout', error: targetTimeout, attempts: 2, flights: 1 },
     ];
     for (const scenario of cases) {
@@ -2884,7 +2956,7 @@ test('placement retry is limited to the target blockUpdate timeout and one attem
             });
             f.bot.entity.isFlying = true;
             let attempts = 0;
-            f.bot.placeBlock = () => { attempts++; throw new Error(scenario.error); };
+            f.bot.placeBlock = () => { attempts++; throw new Error(scenario.errors?.[attempts - 1] ?? scenario.error); };
             const result = await executeCommand(f.agent, buildCommand('!buildSchematic', {
                 pack: 'pack', name: 'house', x: 0, y: 64, z: 0,
             }));
@@ -3392,7 +3464,7 @@ test('single temporary slab support retreats before removal and stays intact whe
             const f = await productionBuildFixture(t2, new Map([
                 ['0,63,0', 'stone'], ['-1,63,0', 'stone'], ['-2,63,0', 'stone'],
             ]), { schematicState: 'jungle_slab[type=top]', allowTemporaryRemoval: true,
-                botPosition: { x: -0.5, y: 65, z: 0.5 },
+                botPosition: { x: -2.5, y: 65, z: 0.5 },
                 onFly: ({ bot, position, world }) => {
                     if (scenario === 'stalled') return;
                     bot.entity.position = { ...position };
