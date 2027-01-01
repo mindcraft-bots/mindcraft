@@ -2,7 +2,8 @@ import * as skills from '../library/skills.js';
 import { modules } from '../modules/spec.js';
 import { farm } from '../modules/farm.js';
 import { trade } from '../modules/trade.js';
-import { pearl } from '../modules/pearl.js';
+import { recover } from '../modules/recovery.js';
+import { pearl, setPearl, pull } from '../modules/pearl.js';
 import { mine, locateStructure } from '../modules/mining.js';
 import * as world from '../library/world.js';
 import settings from '../settings.js';
@@ -42,10 +43,10 @@ async function forEachItem(agent, items, fn) {
 }
 
 export const actionsList = [
-    ...Object.entries({ pearl, trade, farm, mine, locateStructure }).map(([name, execute]) => ({
+    ...Object.entries({ pearl, setPearl, pull, recover, trade, farm, mine, locateStructure }).map(([name, execute]) => ({
         name: '!' + name,
         ...modules[name],
-        operatorOnly: ['pearl', 'locateStructure'].includes(name),
+        operatorOnly: ['pearl', 'setPearl', 'pull', 'recover', 'locateStructure'].includes(name),
         perform: runAsAction(async (agent, ...args) => {
             try {
                 const result = await execute(agent, ...args);

@@ -14,11 +14,29 @@ export const modules = {
             z: integer('Switch Z, only for registration', -30000000, 30000000),
         },
     },
+    setPearl: {
+        description: 'Register a button or trapdoor. Optionally approve an online player for private pull messages.',
+        params: {
+            name: string('Chamber name'),
+            x: { ...integer('Switch X', -30000000, 30000000), optional: false },
+            y: { ...integer('Switch Y', -64, 319), optional: false },
+            z: { ...integer('Switch Z', -30000000, 30000000), optional: false },
+            author: string('Online Minecraft username for /msg agent pull. Blank disables whispers.', ''),
+        },
+    },
+    pull: {
+        description: 'Walk to and trigger the named switch or the most recently registered one.',
+        params: { name: string('Chamber name, blank for the most recent', '') },
+    },
+    recover: {
+        description: 'Find an exit, clearing up to two safe terrain blocks when boxed in.',
+        params: {},
+    },
     trade: {
         description: 'Buy an exact item from nearby villagers, with a cap per offer and optional chaining.',
         params: {
             item: string('Output ID, e.g. minecraft:bread or enchanted_book[mending=1]'),
-            amount: integer('Number of offer uses, not individual output items', 1, 256, 1),
+            amount: { ...integer('Number of offer uses (1 to 256) or all for every affordable use', 1, 256, 1), allowAll: true },
             pay: string('First input item ID. Book offers may also consume one ordinary book.', 'emerald'),
             limit: integer('Maximum payment per offer use', 1, 64, 64),
             continuous: { type: 'boolean', description: 'Move to the next villager until the requested count is met', optional: true, default: true },
@@ -36,7 +54,7 @@ export const modules = {
         description: 'Collect nearby ores, locate predicted veins or mine a confirmed seed target.',
         params: {
             ore: string('Ore ID, e.g. diamond, iron, gold or ancient_debris'),
-            amount: integer('Number of drops to collect', 1, 256, 1),
+            amount: integer('Drops to collect or coordinates to show (up to 50 in locate mode)', 1, 256, 1),
             mode: string('nearby, seed or locate', 'nearby'),
         },
     },

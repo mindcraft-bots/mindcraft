@@ -1,3 +1,4 @@
+import { installPull } from './modules/pearl.js';
 import { History } from './history.js';
 import { Coder } from './coder.js';
 import { VisionInterpreter } from './vision/vision_interpreter.js';
@@ -173,7 +174,11 @@ export class Agent {
 
 		this.respondFunc = respondFunc;
 
-        this.bot.on('whisper', respondFunc);
+        installPull(this, settings.only_chat_with);
+        this.bot.on('whisper', (user, text) => {
+            if (/^[!/]?(pull|pearl)(?:\s|$)/i.test(text.trim())) return;
+            return respondFunc(user, text);
+        });
         
         this.bot.on('chat', (username, message, translate) => {
             // the output of another player's command, like "[steve: Set the time to 1000]", looks like chat from them
@@ -417,7 +422,9 @@ export class Agent {
      * @param {string} message - what they wrote, if they typed it. Defaults to a newAction's prompt.
      * @returns {Promise<string | undefined>} what the command reported.
      */
-    async runUserCommand(source, command, message = null) {
+    async runUserCommand(source, command, message = null, controller = false) {
+        if (!controller && ['!setPearl', '!pearl', '!pull', '!recover'].includes(command.commandName))
+            return 'Use the private controller, or whisper pull from the registered player.';
         if (this.taskPolicy) {
             if (command.commandName === '!buildSchematic' && !command.params.schematic_file?.trim())
                 return this.runTask(source, 'building', command.params.prompt);

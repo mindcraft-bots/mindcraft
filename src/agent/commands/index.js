@@ -172,6 +172,7 @@ function describeType(param) {
 function convertArg(command, name, param, value) {
     const commandName = withoutBang(command.name);
     let arg = value;
+    if (param.allowAll && typeof arg === 'string' && arg.trim().toLowerCase() === 'all') return { value: 'all' };
     switch (param.type) {
         case 'int':
         case 'float': {
@@ -452,7 +453,7 @@ export function getCommandSpec() {
         action: isAction(command.name),
         params: commandParams(command).map(([name, param]) => ({
             name,
-            type: param.type,
+            type: param.allowAll ? 'string' : param.type,
             description: param.description,
             optional: !!param.optional,
             ...(param.default !== undefined && { default: param.default }),

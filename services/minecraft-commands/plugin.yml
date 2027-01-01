@@ -8,10 +8,10 @@ commands:
     usage: /farm carrots [amount] [radius]
   trade:
     permission: mindcraft.control
-    usage: /trade bread [amount] [payment] [price_limit] [continuous]
+    usage: /trade bread [amount|all] [payment] [price_limit] [continuous]
   pearl:
     permission: mindcraft.control
-    usage: /pearl name [x y z]
+    usage: /pearl name
   mine:
     permission: mindcraft.control
     usage: /mine diamond [amount] [nearby|seed|locate]

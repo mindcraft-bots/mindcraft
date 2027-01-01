@@ -2,7 +2,7 @@ import { MessageFlags, ButtonStyle, ComponentType } from 'discord.js';
 import { taskVerbs } from '../agent/task_policy.js';
 import { authorized, settingsFields, settingPatch, settingText, redact } from './config.js';
 import { consolePage } from './mindserver.js';
-import { pickAgent, slashAction, slashCommands } from './modules.js';
+import { pickAgent, slashAction, slashCommands, dashboardAgent, uploadFile } from './modules.js';
 
 const { Primary, Secondary, Success, Danger } = ButtonStyle;
 const privateReply = { flags: MessageFlags.Ephemeral };
@@ -51,7 +51,7 @@ export function launcher() {
                 button('', 'open', 'Settings', Secondary, 'settings'),
                 button('', 'open', 'Logs', Secondary, 'logs'),
                 button('', 'open', 'Sessions', Secondary, 'sessions')),
-            row(button('', 'direct', 'Pearl', Primary, 'pearl'),
+            row(button('', 'direct', 'Set Pearl', Primary, 'setPearl'),
                 button('', 'open', 'Schematics', Secondary, 'schematics'),
                 button('', 'direct', 'Trade', Primary, 'trade'),
                 button('', 'direct', 'Farm', Success, 'farm'),
@@ -61,6 +61,11 @@ export function launcher() {
                 button('', 'direct', 'Go to', Secondary, 'goTo'),
                 button('', 'direct', 'Craft', Secondary, 'craftRecipe'),
                 button('', 'direct', 'Stop', Danger, 'stop')),
+            row(button('', 'direct', 'Pull', Success, 'pull'),
+                button('', 'upload', 'Upload schematic', Primary),
+                button('', 'quickRecover', 'Clear exit', Secondary),
+                button('', 'open', 'Modes', Secondary, 'modes'),
+                button('', 'quickStatus', 'Status', Secondary)),
         ]);
 }
 
@@ -159,6 +164,7 @@ export async function panel(server, name, action, arg = '') {
             'No saved designs. Upload a schematic through the dashboard or use Build.', [
             ...(items.length ? [menu(name, 'schematic', 'Choose a saved design', items.map(f =>
                 option(f.title || f.name, f.name, f.blocks + ' blocks')))] : []),
+            row(button(name, 'upload', 'Upload schematic', Primary)),
             navigation(name, action, page, files.length),
         ]);
     }
@@ -220,10 +226,44 @@ async function respond(i, server) {
     let [, name, action, arg] = slash ? ['mc', '', 'home', ''] : i.customId.split(':');
     const value = i.values?.[0];
     const input = field => i.fields.getTextInputValue(field).trim();
-    if (slash && i.commandName !== 'mindcraft') {
+    if (slash && i.commandName === 'dashboard') {
+        const chosen = i.options.getString('agent');
+        const a = chosen ? dashboardAgent(server.agents, chosen) : server.agents.find(a => a.in_game) ?? server.agents[0];
+        name = a?.name ?? '';
+        action = i.options.getString('page') || 'home';
+        if (!a || (!a.in_game && ['commands', 'modes', 'history'].includes(action))) action = 'home';
+    } else if (slash && i.commandName === 'command') {
+        name = pickAgent(server.agents, i.options.getString('agent'));
+        arg = i.options.getString('name').replace(/^!/, '');
+        if (await commandForm(server, i, name, arg)) return;
+        action = 'quick';
+    } else if (slash && i.commandName !== 'mindcraft') {
         await i.deferReply(privateReply);
         const { result } = await slashAction(server, i);
         return i.editReply({ content: clip(redact(result || 'Action ended. Check Logs for output.'), 1950), allowedMentions: { parse: [] } });
+    }
+    if (action === 'upload') {
+        name = dashboardAgent(server.agents, name).name;
+        return i.showModal({
+            title: 'Save a schematic for ' + name, custom_id: id(name, 'saveFile'),
+            components: [{ type: ComponentType.Label, label: 'Choose one schematic, up to 8 MiB',
+                component: { type: ComponentType.FileUpload, custom_id: 'file', min_values: 1, max_values: 1, required: true } }],
+        });
+    }
+    if (action === 'saveFile') {
+        await i.deferReply(privateReply);
+        dashboardAgent(server.agents, name);
+        await uploadFile(server, name, i.fields.getUploadedFiles('file', true).first());
+        return i.editReply(await panel(server, name, 'schematics'));
+    }
+    if (action === 'quickRecover') {
+        name = pickAgent(server.agents);
+        action = 'quick';
+        arg = 'recover';
+    }
+    if (action === 'quickStatus') {
+        await i.deferReply(privateReply);
+        return i.editReply(await home(server, server.agents.find(a => a.in_game)?.name, 0));
     }
     if (action === 'direct') {
         name = pickAgent(server.agents);
@@ -233,7 +273,7 @@ async function respond(i, server) {
     if (action === 'open') {
         await i.deferReply(privateReply);
         const first = server.agents.find(a => a.in_game) ?? server.agents[0];
-        const target = !first || (arg === 'commands' && !first.in_game) ? 'home' : arg;
+        const target = !first || (['commands', 'modes'].includes(arg) && !first.in_game) ? 'home' : arg;
         return i.editReply(await panel(server, first?.name || '', target));
     }
     if (action === 'select') {

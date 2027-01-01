@@ -1,3 +1,4 @@
+import prismarineItem from 'prismarine-item';
 import { Vec3 } from 'vec3';
 import * as world from '../library/world.js';
 import * as skills from '../library/skills.js';
@@ -428,10 +429,17 @@ export async function constructSchematicInWorld(bot, schematic, options = {}) {
     }
     const have = world.getInventoryCounts(bot);
     const missing = [];
+    const supply = [];
+    const cheat = bot.modes?.isOn?.('cheat') && ['survival', 'creative'].includes(bot.game.gameMode);
+    const free = bot.inventory.slots.slice(9, 45).flatMap((item, index) => item ? [] : [index + 9]).reverse();
     for (const [name, count] of required) {
         const needed = bot.game.gameMode === 'creative' ? 1 : count;
-        if ((have[name] ?? 0) < needed) missing.push(name + ' × ' + (needed - (have[name] ?? 0)));
+        if ((have[name] ?? 0) >= needed) continue;
+        if (cheat && bot.registry.itemsByName[name]?.id) {
+            if (!have[name]) supply.push(name);
+        } else missing.push(name + ' × ' + (needed - (have[name] ?? 0)));
     }
+    if (supply.length > free.length) missing.push('Free up ' + (supply.length - free.length) + ' inventory slots for creative items');
     if (blocked.length || missing.length || !requested.length) {
         const reason = [!requested.length && 'Empty design', blocked.length && 'Occupied, wrong state or unloaded at ' + blocked.slice(0, 3).join(', '),
             missing.length && 'Missing inventory or unsupported items: ' + missing.slice(0, 12).join(', ')].filter(Boolean).join('. ');
@@ -439,6 +447,41 @@ export async function constructSchematicInWorld(bot, schematic, options = {}) {
         return { built: false, reason, origin, placed: 0, skipped: todo.length + blocked.length };
     }
 
+    const temporary = cheat && bot.game.gameMode === 'survival' && [...required].some(([name, count]) => (have[name] ?? 0) < count);
+    try {
+        if (temporary) {
+            bot.chat('/gamemode creative');
+            if (!await waitUntil(() => bot.game.gameMode === 'creative', 3500, bot))
+                throw new Error('Creative mode unavailable. Check permission or supply survival materials.');
+        }
+        if (supply.length) {
+            const Item = prismarineItem(bot.registry);
+            for (const name of supply) {
+                const slot = free.shift();
+                if (bot.interrupt_code || !bot.modes.isOn('cheat') || bot.game.gameMode !== 'creative' || bot.inventory.slots[slot])
+                    throw new Error('Creative supply interrupted. Check slots and mode.');
+                const item = new Item(bot.registry.itemsByName[name].id, 1);
+                // Check serialization before Mineflayer marks the slot as busy.
+                Item.toNotch(item);
+                await bot.creative.setInventorySlot(slot, item);
+                if (bot.inventory.slots[slot]?.name !== name) throw new Error('Creative item rejected: ' + name);
+            }
+        }
+        return await placePlan(bot, options, origin, position, todo, requested, start);
+    } catch (error) {
+        const reason = 'Build stopped. ' + error.message;
+        skills.log(bot, reason);
+        return { built: false, reason, origin };
+    } finally {
+        if (temporary && bot.entity) {
+            bot.chat('/gamemode survival');
+            if (!await waitUntil(() => bot.game.gameMode === 'survival', 3000, {}))
+                skills.log(bot, 'Could not confirm restoration of survival mode. Check your game mode.');
+        }
+    }
+}
+
+async function placePlan(bot, options, origin, position, todo, requested, start) {
     skills.log(bot, 'Physical build at ' + origin + ' • ' + todo.length + ' placements.');
     let queue = orderBlocksForPhysicalBuild(todo);
     let placed = 0;

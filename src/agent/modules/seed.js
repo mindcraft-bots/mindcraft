@@ -81,7 +81,7 @@ export async function startReference(seed, { test = false, cancelled = () => fal
         await writeFile(path.join(root, 'server.properties'), [
             'server-ip=127.0.0.1', 'server-port=' + port, 'online-mode=false', 'enforce-secure-profile=false',
             'white-list=true', 'enable-rcon=false', 'enable-query=false', 'spawn-protection=0',
-            'difficulty=peaceful', 'max-players=1', 'view-distance=3', 'simulation-distance=3',
+            'difficulty=peaceful', test ? 'max-players=2' : 'max-players=1', 'view-distance=3', 'simulation-distance=3',
             'pause-when-empty-seconds=-1', 'level-name=' + level, 'level-seed=' + seedValue(seed),
             'sync-chunk-writes=true', 'generate-structures=true', 'max-tick-time=120000', '',
         ].join('\n'));

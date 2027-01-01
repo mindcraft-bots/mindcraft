@@ -1,7 +1,7 @@
-import pf from 'mineflayer-pathfinder';
-import { walk, waitUntil } from './navigation.js';
+import { walkToUse, waitUntil } from './navigation.js';
 
 export function itemSelector(text, registry) {
+    if (/^(?:minecraft:)?mending$/i.test(text)) text = 'enchanted_book[mending=1]';
     const m = /^(?:minecraft:)?([a-z0-9_]+)(?:\[(?:minecraft:)?([a-z0-9_]+)=(\d{1,3})\])?$/.exec(text.toLowerCase());
     if (!m || !Object.hasOwn(registry.itemsByName, m[1])) throw new Error('Use a valid item ID, e.g. minecraft:bread or enchanted_book[mending=1].');
     if (m[2] && !Object.hasOwn(registry.enchantmentsByName, m[2])) throw new Error('Unknown enchantment.');
@@ -48,21 +48,26 @@ const countOutput = (window, matches) => window.slots.slice(window.inventoryStar
     .reduce((sum, item) => sum + (item && matches(item) ? item.count : 0), 0);
 
 export async function trade({ bot }, item, amount, pay, limit, continuous) {
+    const all = amount === 'all';
+    const requested = all ? Infinity : Number(amount);
+    if (!all && (!Number.isInteger(requested) || requested < 1 || requested > 256))
+        return 'Use a trade count from 1 to 256 or all.';
     const matches = itemSelector(item, bot.registry);
     pay = pay.replace(/^minecraft:/, '');
     if (!Object.hasOwn(bot.registry.itemsByName, pay)) return 'Unknown payment item.';
     const visited = new Set();
     let completed = 0, received = 0, spent = 0, books = 0;
     let reason = '';
-    while (completed < amount && !bot.interrupt_code && visited.size < 32) {
+    while (completed < requested && !bot.interrupt_code && visited.size < 32) {
+        if (!bot.inventory.items().some(i => i.name === pay)) { reason = 'Out of ' + pay + '.'; break; }
         const distance = e => bot.entity.position.distanceTo(e.position);
         const entity = Object.values(bot.entities).filter(e => e.name === 'villager' && e.isValid &&
             !visited.has(e.id) && distance(e) <= 48 && !e.isBaby)
             .sort((a, b) => distance(a) - distance(b))[0];
         if (!entity) break;
         visited.add(entity.id);
-        if (distance(entity) > 2.8) await walk(bot, new pf.goals.GoalFollow(entity, 2));
-        if (!entity.isValid || distance(entity) > 3 || bot.interrupt_code) continue;
+        if (!await walkToUse(bot, () => entity.position.offset(0, 1.3, 0), null, 2.9)) continue;
+        if (!entity.isValid || bot.interrupt_code) continue;
         let window;
         let trading = false;
         try {
@@ -73,7 +78,7 @@ export async function trade({ bot }, item, amount, pay, limit, continuous) {
             await bot.lookAt(target);
             if (bot.interrupt_code) break;
             window = await openMerchant(bot, entity);
-            while (completed < amount && !bot.interrupt_code && bot.currentWindow === window) {
+            while (completed < requested && !bot.interrupt_code && bot.currentWindow === window) {
                 const offer = available(window, matches, pay, limit);
                 if (!offer) break;
                 if (!window.emptySlotCount()) { reason = 'Inventory full.'; break; }
@@ -97,7 +102,7 @@ export async function trade({ bot }, item, amount, pay, limit, continuous) {
         }
         if (reason || (!continuous && completed)) break;
     }
-    return completed + '/' + amount + ' trades, received ' + received + ' ' + item + ', spent ' + spent + ' ' +
+    return completed + (all ? '' : '/' + amount) + ' trades, received ' + received + ' ' + item + ', spent ' + spent + ' ' +
         pay + (books ? ' and ' + books + ' books' : '') + ' across ' + visited.size + ' villagers. ' +
-        (reason || (completed < amount ? 'No more eligible offers in reach.' : ''));
+        (reason || (visited.size >= 32 ? 'Villager scan limit reached.' : completed < requested && (continuous || !completed) ? 'No more affordable matching stock in reach.' : ''));
 }

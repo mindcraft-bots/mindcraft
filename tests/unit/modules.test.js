@@ -76,7 +76,7 @@ test('all basic Discord controls resolve to validated Minecraft commands', () =>
         assert.equal(buildCommand(name, params).error, undefined, action);
     }
     assert.throws(() => basicCommand({ action: 'craftRecipe' }));
-    assert.deepEqual(launcher().components.map(row => row.components.length), [5, 5, 5]);
+    assert.deepEqual(launcher().components.map(row => row.components.length), [5, 5, 5, 5]);
 });
 
 test('Discord selects a single online agent and routes direct actions without the model', async () => {

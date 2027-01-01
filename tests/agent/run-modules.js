@@ -8,11 +8,11 @@ import { startReference } from '../../src/agent/modules/seed.js';
 async function run() {
     const server = await startReference('87654321', { test: true });
     try {
-        await server.command('whitelist add skill_tester\nop skill_tester');
+        await server.command('whitelist add skill_tester\nop skill_tester\nwhitelist add pulltester');
         const child = spawn(process.execPath, [
             'tests/agent/run.js', '--host', '127.0.0.1', '--port', String(server.port),
             '--only', 'skills', '--filter', 'modules', '--at', '0,0',
-        ], { stdio: 'inherit', windowsHide: true });
+        ], { stdio: 'inherit', windowsHide: true, env: { ...process.env, MINDCRAFT_MODULE_FIXTURE: '1' } });
         const [status] = await once(child, 'exit');
         process.exitCode = status ?? 1;
     } finally {

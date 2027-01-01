@@ -39,27 +39,36 @@ In the private Discord controls channel, use the launcher buttons or the command
 
 | Task | Discord | In-game chat |
 | --- | --- | --- |
-| Register a loaded chamber switch | `/pearl name:base x:12 y:64 z:-5` | `!pearl base 12 64 -5` |
-| Trigger the switch | `/pearl name:base` | `!pearl base` |
-| Build a saved design | `/build schematic:cabin.json` | `!buildSchematic("cabin", "cabin.json")` |
+| Register a chamber switch | `/setpearl name:base x:12 y:64 z:-5 author:Alex` | Join as Alex before registration |
+| Trigger the switch | `/pull name:base` | `/msg gemini pull` or `/msg gemini pull base` |
+| Upload a design | `/upload file:` and attach the file | Use the dashboard to preview it |
+| Build a design | `/build file:` and attach the file | `!buildSchematic("cabin", "cabin.json")` for a saved design |
 | Buy from multiple villagers | `/trade item:minecraft:bread amount:10 pay:emerald limit:1 continuous:true` | `!trade minecraft:bread 10 emerald 1 true` |
-| Buy a specific enchanted book | `/trade item:enchanted_book[mending=1] amount:1 limit:20` | `!trade enchanted_book[mending=1] 1 emerald 20` |
+| Buy every affordable Mending book | `/trade item:enchanted_book[mending=1] amount:all limit:20 continuous:true` | `!trade mending all emerald 20 true` |
 | Harvest and replant | `/farm crop:carrots amount:32 radius:16` | `!farm carrots 32 16` |
 | Mine loaded ore | `/mine ore:diamond amount:3` | `!mine diamond 3` |
-| Predict nearby ore positions | `/mine ore:diamond mode:locate` | `!mine diamond 1 locate` |
+| Predict nearby ore positions | `/mine ore:diamond amount:10 mode:locate` | `!mine diamond 10 locate` |
 | Prioritize a verified prediction | `/mine ore:iron amount:4 mode:seed` | `!mine iron 4 seed` |
 | Predict a structure | `/locate structure:village` | `!locate village` |
 | Stop | `/basic action:stop` | `!stop` |
+
+`/dashboard` opens the agent panel. Choose a page such as `settings`, `logs`, `modes` or `commands`. Use `/control action:status` to check a connection. Other control actions include `connect`, `disconnect`, `restart` and `stop`. Use `/command name:goTo` to open a command form by name. Commands without parameters run immediately.
 
 `/basic` includes inventory, stats, nearby entities and blocks, chest inspection, sleep, stay, follow, travel, equip, consume, crafting, smelting, giving and collecting. Use `target:player:Alex` for follow and `target:12,64,-3` for travel. You can also use the **Commands** forms.
 
 **Minecraft chat.** Set `only_chat_with` to your trusted Minecraft usernames. An empty list accepts commands from everyone. With vanilla Java, use `!farm carrots` or whisper `/msg gemini /farm carrots`. Replace `gemini` with the agent's username. A whisper targets one agent when several are connected. Vanilla servers intercept bare slash commands. To type `/farm carrots` directly on a Paper or Spigot server, install the optional plugin below.
 
-**Chambers.** Register the actual block coordinates of a button or hand-operated trapdoor. Registration saves the name under the agent's local folder without clicking. Triggering checks the server address, port, dimension and block type, then verifies a switch state change. A loaded pearl and working chamber are required for teleportation. Re-register after changing worlds or LAN ports.
+**Chambers.** Select **Set Pearl** while the approved player is online. Use the exact coordinates of the button or hand-operated trapdoor. The agent saves the server, dimension, switch type and approved player name and UUID. Leaving the author blank disables whisper access for that chamber. The old `/pearl` controller command still works for controller-only bindings. Re-register after changing worlds or LAN ports.
 
-**Building.** Use a filename listed under **Schematics**. Check the material list, choose a clear site and provide building access. The agent walks, equips inventory blocks, clicks reachable faces and verifies requested states. Obstructions or missing items stop the build before placement. Inaccessible upper layers can require scaffolding from you. Unsupported blocks, special interactions and complex redstone may leave a partial build. Check the reported coordinates. A failed design request leaves a fallback for review without automatically placing it.
+The approved player can whisper `/msg gemini pull` for their most recent binding. Add the chamber name to select another. With a nonempty `only_chat_with` list, include that player too. Public messages cannot trigger this action. The server must supply player identity in vanilla whisper metadata. Offline servers can allow impersonation, so use authenticated servers for identity assurance. The controller can also use **Pull**. The agent uses Mineflayer's A* planner, checks line of sight and verifies the switch changed. Teleportation requires a working chamber with a loaded pearl.
 
-**Trading and farming.** Trade amounts count offer uses. A two-bread offer used ten times gives twenty bread. The price cap applies per use to the first item. Enchanted books can also cost one ordinary book each. Continuous trading tries up to 32 villagers within 48 blocks and stops at the requested amount. The A* planner avoids digging through halls. Farming makes one pass over ripe carrots, potatoes, wheat, beetroots or nether wart. Carry spare seeds or planting items and leave inventory space.
+**Building.** Attach a file to `/build` for immediate construction. **Upload schematic** and `/upload` save a file up to 8 MiB for later review under **Schematics**. The agent walks, equips items, clicks reachable faces and verifies requested states. Choose a clear site and provide access to upper layers. Unsupported blocks, special interactions and complex redstone may leave a partial build. Check reported coordinates. A failed design request leaves a fallback for review.
+
+By default missing materials pause construction. With `/mode name:cheat enabled:true`, a survival bot missing materials requests creative mode, takes needed block types in empty inventory slots, and requests survival again after the build. The server must grant game-mode permission. A bot already in creative stays in creative. Check its game mode if disconnected during a build. Cheat mode affects other skills too, so turn it off after use.
+
+**Trading and farming.** Trade amounts count offer uses. A two-bread offer used ten times gives twenty bread. The price cap applies per use to the first item. Enchanted books can also cost one ordinary book each. Use `amount:all` for current stock. With `continuous:true` the agent moves to the next merchant and tries up to 32 villagers within 48 blocks. It stops for exhausted supplies, full inventory or unconfirmed results. It does not wait for restocks. Farming sweeps ripe plots row by row, reversing direction after each row. Carry spare planting items and leave inventory space.
+
+**Recovery.** Use **Clear exit** or `/recover` to try moving out. If boxed in, the bot can remove up to two adjacent terrain blocks above a stable floor. Automatic recovery ignores seed searches and trading windows and avoids digging during farming, trading, pearl operation or building. Switch it off with `/mode name:unstuck enabled:false`.
 
 ### Local seed predictions
 
@@ -73,7 +82,7 @@ Run `node tests/agent/run-modules.js` to test the modules on loopback port 25641
 
 ### Optional in-game slash commands
 
-With a Java 21 JDK and a Spigot 1.21.11 API jar, run `./services/minecraft-commands/build.ps1 -ApiJar ./tmp/spigot-api.jar` in PowerShell. Copy `tmp/MindcraftCommands.jar` into your Paper or Spigot server's `plugins` directory and restart that server. Set `agent` in `plugins/MindcraftCommands/config.yml` to the bot's username and restart after changing it. The plugin forwards `/farm`, `/trade`, `/mine`, `/pearl` and `/findstructure` as player whispers. Permission `mindcraft.control` defaults to operators. The agent's chat allowlist also applies.
+With a Java 21 JDK and a Spigot 1.21.11 API jar, run `./services/minecraft-commands/build.ps1 -ApiJar ./tmp/spigot-api.jar` in PowerShell. Copy `tmp/MindcraftCommands.jar` into your Paper or Spigot server's `plugins` directory and restart that server. Set `agent` in `plugins/MindcraftCommands/config.yml` to the bot's username and restart after changing it. The plugin forwards `/farm`, `/trade`, `/mine`, `/pearl name` and `/findstructure` as player whispers. Permission `mindcraft.control` defaults to operators. The agent's chat allowlist and chamber approval also apply.
 
 ## Task-only AI
 

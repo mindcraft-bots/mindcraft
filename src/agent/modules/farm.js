@@ -6,21 +6,46 @@ const crops = {
     beetroots: ['beetroot_seeds', 3], nether_wart: ['nether_wart', 3],
 };
 
+// Sweep the longest crop axis, reversing at the end of each row.
+export function rowOrder(points, origin) {
+    if (!points.length) return [];
+    const span = axis => Math.max(...points.map(p => p[axis])) - Math.min(...points.map(p => p[axis]));
+    const along = span('x') >= span('z') ? 'x' : 'z';
+    const across = along === 'x' ? 'z' : 'x';
+    const rows = new Map();
+    for (const p of points) {
+        const key = p.y + '/' + p[across];
+        if (!rows.has(key)) rows.set(key, []);
+        rows.get(key).push(p);
+    }
+    const ordered = [...rows.values()].sort((a, b) => a[0].y - b[0].y || a[0][across] - b[0][across]);
+    const distance = row => Math.min(...row.map(p => origin.distanceTo(p)));
+    if (distance(ordered.at(-1)) < distance(ordered[0])) ordered.reverse();
+    let reverse;
+    return ordered.flatMap(row => {
+        row.sort((a, b) => a[along] - b[along]);
+        if (reverse === undefined) reverse = origin.distanceTo(row.at(-1)) < origin.distanceTo(row[0]);
+        if (reverse) row.reverse();
+        reverse = !reverse;
+        return row;
+    });
+}
+
 export async function farm({ bot }, crop, amount, radius) {
     crop = crop.replace(/^minecraft:/, '').toLowerCase();
+    if (crop === 'potato') crop = 'potatoes';
     if (!Object.hasOwn(crops, crop) && Object.hasOwn(crops, crop + 's')) crop += 's';
     if (!Object.hasOwn(crops, crop)) return 'Choose carrots, potatoes, wheat, beetroots or nether_wart.';
     const [seed, age] = crops[crop];
     const soil = crop === 'nether_wart' ? 'soul_sand' : 'farmland';
     const ripe = block => block?.name === crop && Number(block.getProperties().age) >= age;
     const origin = bot.entity.position.clone();
-    const targets = bot.findBlocks({ point: origin, matching: bot.registry.blocksByName[crop].id,
-        maxDistance: radius, count: 1024, useExtraInfo: ripe });
+    const targets = rowOrder(bot.findBlocks({ point: origin, matching: bot.registry.blocksByName[crop].id,
+        maxDistance: radius, count: 4096, useExtraInfo: ripe }), origin).reverse();
     let harvested = 0, replanted = 0, missed = 0;
     const seeds = () => bot.inventory.items().find(i => i.name === seed);
     while (targets.length && harvested < amount && !bot.interrupt_code) {
         const here = bot.entity.position;
-        targets.sort((a, b) => here.distanceTo(b) - here.distanceTo(a));
         const pos = targets.pop();
         const block = bot.blockAt(pos);
         if (!ripe(block) || bot.blockAt(pos.offset(0, -1, 0))?.name !== soil) continue;
