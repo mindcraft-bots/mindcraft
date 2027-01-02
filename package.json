@@ -8,7 +8,7 @@
         "@google/genai": "^1.15.0",
         "@huggingface/inference": "^2.8.1",
         "@mistralai/mistralai": "^1.1.0",
-        "canvas": "^3.1.0",
+        "discord.js": "^14.29.0",
         "eslint": "^9.13.0",
         "eslint-plugin-no-floating-promise": "^2.0.0",
         "express": "^4.18.2",
@@ -23,9 +23,9 @@
         "mineflayer-collectblock": "^1.4.1",
         "mineflayer-pathfinder": "^2.4.5",
         "mineflayer-pvp": "^1.3.2",
-        "node-canvas-webgl": "^0.3.0",
         "openai": "^4.4.0",
         "prismarine-item": "^1.15.0",
+        "prismarine-nbt": "^2.8.0",
         "prismarine-viewer": "^1.32.0",
         "replicate": "^0.29.4",
         "ses": "^1.9.1",
@@ -42,6 +42,8 @@
     "scripts": {
         "postinstall": "patch-package",
         "start": "node main.js",
+        "discord": "node src/discord/start.js",
+        "minecraft:login": "node src/mindcraft/viaproxy.js --login",
         "test": "node --test \"tests/unit/*.test.js\"",
         "test:agent": "node tests/agent/run.js",
         "test:all": "node --test \"tests/unit/*.test.js\" && node tests/agent/run.js",
@@ -51,5 +53,9 @@
     },
     "devDependencies": {
         "patch-package": "^8.0.0"
+    },
+    "optionalDependencies": {
+        "canvas": "^3.1.0",
+        "node-canvas-webgl": "^0.3.0"
     }
 }

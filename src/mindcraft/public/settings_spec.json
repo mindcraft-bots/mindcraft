@@ -9,6 +9,11 @@
         "description": "The version of Minecraft to use. Set to 'auto' to automatically detect the version.",
         "default": "auto"
     },
+    "viaproxy_account": {
+        "type": "number",
+        "description": "ViaProxy account index for Microsoft sign-in on translated Java versions. -1 leaves this disabled.",
+        "default": -1
+    },
     "host": {
         "type": "string",
         "description": "The minecraft server host address to connect to",
@@ -85,6 +90,26 @@
         "type": "number",
         "description": "Number of examples to select to help prompt better LLM responses",
         "default": 2
+    },
+    "world_seed": {
+        "type": "string",
+        "description": "Signed numeric Java 1.21.11 world seed. Used only for local seed lookups.",
+        "default": ""
+    },
+    "task_only_ai": {
+        "type": "boolean",
+        "description": "Use AI only for farming, building, mining, woodcutting and villager trading. Turning this off restores unrestricted conversation and background AI.",
+        "default": true
+    },
+    "ai_requests_per_minute": {
+        "type": "number",
+        "description": "Task-only mode, maximum model calls per agent in a rolling minute. Set to 0 to turn task AI off.",
+        "default": 6
+    },
+    "ai_requests_per_task": {
+        "type": "number",
+        "description": "Task-only mode, maximum model calls per task, including schematic design.",
+        "default": 3
     },
     "max_commands": {
         "type": "number",

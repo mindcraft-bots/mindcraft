@@ -12,6 +12,7 @@ import { hideBin } from 'yargs/helpers';
 import { connect, buildSite, removeSite, makeContext, sleep, waitFor, SITE_SIZE } from './site.js';
 import { startAgent } from './harness.js';
 import { tests as skill_tests } from './skills.tests.js';
+import { tests as module_tests } from './modules.tests.js';
 import { tests as sandbox_tests } from './sandbox.tests.js';
 import { tests as agent_tests } from './agent.tests.js';
 
@@ -33,7 +34,7 @@ const HOME = [2, 0, 2];
 const select = (tests, group) => tests.filter(test =>
     (!argv.only || argv.only === group) &&
     (!argv.filter || test.name.toLowerCase().includes(argv.filter.toLowerCase())));
-const selected_skill_tests = select([...skill_tests, ...sandbox_tests], 'skills');
+const selected_skill_tests = select([...skill_tests, ...module_tests, ...sandbox_tests], 'skills');
 const selected_agent_tests = select(agent_tests, 'agent');
 const failures = [];
 let passed = 0;

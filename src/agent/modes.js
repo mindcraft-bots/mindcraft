@@ -1,3 +1,4 @@
+import { recover, tryingToMove } from './modules/recovery.js';
 import * as skills from './library/skills.js';
 import * as world from './library/world.js';
 import * as mc from '../utils/mcdata.js';
@@ -182,7 +183,7 @@ const modes_list = [
         dig_time: 0, // seconds the dig in progress was going to take, at its slowest
         update: async function (agent) {
             // (y2a) nor when walled in with mobs about: after 20 s in its shelter the bot dug itself out into the arrows
-            if (agent.isIdle() || (skills.isSheltered(agent.bot) && world.getNearestEntityWhere(agent.bot, entity => mc.isHostile(entity), 16))) { 
+            if (agent.isIdle() || !tryingToMove(agent.bot) || (skills.isSheltered(agent.bot) && world.getNearestEntityWhere(agent.bot, entity => mc.isHostile(entity), 16))) {
                 this.prev_location = null;
                 this.stuck_time = 0;
                 this.last_time = Date.now();
@@ -212,19 +213,11 @@ const modes_list = [
                 } catch (err) { /* keep the usual time */ }
             }
             if (this.stuck_time > max_stuck_time) {
-                say(agent, 'I\'m stuck!');
-                this.stuck_time = 0;
-                this.prev_location = null;
-                this.last_time = Date.now();
+                const task = agent.actions.currentActionLabel;
+                const clear = !/pearl|pull|trade|build|farm/i.test(task);
+                this.unpause();
                 execute(this, agent, async () => {
-                    // the kill is for a moveAway that does not end. one that throws, interrupted or with no path, has ended
-                    const crashTimeout = setTimeout(() => { agent.cleanKill("Got stuck and couldn't get unstuck") }, 10000);
-                    try {
-                        await skills.moveAway(bot, 5);
-                    } finally {
-                        clearTimeout(crashTimeout);
-                    }
-                    say(agent, 'I\'m free.');
+                    await say(agent, await recover(agent, clear));
                 });
             }
             this.last_time = Date.now();

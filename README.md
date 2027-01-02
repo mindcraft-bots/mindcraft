@@ -17,10 +17,113 @@
 > [!Caution]
 Do not connect this bot to public servers with coding enabled. This project allows an LLM to write/execute code on your computer. The code is sandboxed, but still vulnerable to injection attacks. Code writing is disabled by default, you can enable it by setting `allow_insecure_coding` to `true` in `settings.js`. Ye be warned.
 
+## Discord controller
+
+The optional Discord process connects to the running dashboard on localhost. It shares the dashboard's agents, commands, settings, modes, sessions and records. Keep MindServer on localhost. No inbound Discord webhook or public dashboard is needed.
+
+1. Use Node 22 or 24 for the Discord process. Run `npm install` in this folder. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications). Follow [Discord's installation guide](https://docs.discord.com/developers/quick-start/getting-started) for **Guild Install** with the `bot` and `applications.commands` scopes. Give the bot Manage Channels, View Channel, Read Message History, Send Messages, Embed Links and Attach Files. It uses the Guilds intent only.
+2. If you don't have a local `.env` file, copy `.env.example` to `.env` beside `settings.js`. Set `DISCORD_TOKEN` to the bot token, `DISCORD_GUILD_ID` to the server ID, and `DISCORD_USER_IDS` to a comma-separated list of trusted operator IDs. Keep channel IDs blank for automatic setup. Never paste the token in chat or commit the file. The controller reads the file at startup. Environment variables take precedence.
+3. Run `npm start` with Minecraft running, or `npm start -- --stopped` to register the agents without joining a game. In another terminal run `npm run discord`. If you use a custom port, set the same `MINDSERVER_PORT` for both processes.
+4. Run **/setup** in the configured server as a listed operator with Manage Server. It creates a private Mindcraft category with **#mindcraft-control**, **#mindcraft-logs** and **#minecraft-chat**. The controller stores generated IDs in `discord-state.json`. Keep this local file so another setup can reuse the channels and refresh the button message. Repeating setup can replace a deleted channel or button message. For a manually configured server, set `DISCORD_CHANNEL_ID` and optionally `DISCORD_LOG_CHANNEL_ID` instead of running setup.
+5. Click **Open dashboard** or run **/mindcraft** in the control channel. Only listed users can operate the panel. They have dashboard-level control, including changing the server, model, AI restrictions and code settings. Give access only to people you trust to administer the host.
+
+The logs channel mirrors live agent output and connection changes. Server administrators can still see private channels. Logs may contain sensitive information. The mirror batches messages, disables mentions and can shorten or skip lines during bursts.
+
+Choose an agent and **Refresh** for health, food, location and current action. **Stop action** interrupts work. **Disconnect** stops that agent's process. **Commands** reads the agent's current command list and opens parameter forms. For targets, try `player:Alex` or `12,64,-3`. **Camera** requests a single frame using the dashboard renderer without asking an AI model. It requires the optional rendering dependencies. **Schematics** builds designs already saved or uploaded through the dashboard.
+
+**Game chat** shows the ten most recent Minecraft messages for the selected agent. **Ask agent** sends text through the dashboard chat path. Set the sender to your in-game username for requests like `follow me`. **Settings** edits one field at a time. Changes restart connected agents and apply to disconnected agents on their next start. Values that exceed the Discord form limit or look like credentials must be edited locally. Use **Sessions** to save changes across MindServer restarts. Loading a save replaces the working session for all agents. **Logs** browses agent output, all-agent output, history, bot conversations and the local console log. Long entries are shortened in Discord. Original logs stay under `bots/`.
+
+## Java connections
+
+Use Settings to set the Minecraft host and port. Leave `minecraft_version` on `auto` for a server that answers status pings. Mindcraft checks the protocol when each agent connects. You can also enter a release such as `1.16.5` or `26.3`.
+
+Java releases from 1.16 through 26.1.x use Mineflayer directly. Versions 26.2 through 26.4.1 use a local [ViaProxy 3.5.1](https://github.com/ViaVersion/ViaProxy/releases/tag/v3.5.1) process with a 1.21.11 client. Install Java 21 or newer on PATH. First use downloads the pinned jar from GitHub and checks its SHA-256 before starting it. Each agent gets a separate loopback port. The proxy detects the backend version using its status response. Firewalls, required mods and server rules can still prevent login. Newer blocks can appear as substitutes. Seed lookups still require a matching vanilla 1.21.11 world.
+
+For a Microsoft-authenticated server, use an account with Java Edition access that is available to this agent. Keep sign-in codes, passwords and account files out of Discord and logs.
+
+- For a direct connection, set `auth` to `microsoft` and follow Mineflayer's local sign-in prompt.
+- For a translated connection, disconnect the agent and run `npm run minecraft:login -- gemini` in the project folder. Substitute the agent's name if different. In ViaProxy, open **Accounts**, add the Microsoft account, finish sign-in and close the window without starting the proxy. In the agent's **Settings**, set `auth` to `microsoft` and `viaproxy_account` to `0` for the first account. Then choose **Connect**. Keep the ignored `tmp/viaproxy/<agent>/` directory private. It stores the local account data. Deleting it requires another sign-in.
+- Use `offline` only when the server accepts offline accounts. Save a dashboard session to retain your settings after a restart.
+
+## Minecraft controls
+
+In **#minecraft-chat**, listed operators can read player chat, whispers and server replies. The channel also accepts the same controls as **#mindcraft-control**. Discord administrators may see all mirrored messages. Ordinary Discord messages stay in Discord. Send one line at a time using the buttons or slash commands. The agent needs the relevant server permissions. These sends skip AI and are limited to one line per 750 ms per agent.
+
+| Button | Discord example | Effect |
+| --- | --- | --- |
+| Say | `/chat text:Hello everyone` | Public chat as the agent |
+| Whisper | `/msg player:Alex text:Meet at base` | Minecraft private message |
+| Game command | `/gamecmd command:/list` | Submit a server command |
+| Game chat | `/dashboard page:game` | Review recent messages |
+| Modules | `/modules` | Open direct controls, edit presets and stop actions |
+
+In the private Discord controls channel, use the launcher buttons or the commands below. Set `agent` when multiple agents are online. These commands use local Minecraft actions. Requesting a new design with `/build design` uses the model and counts against the AI budget.
+
+| Task | Discord | In-game chat |
+| --- | --- | --- |
+| Register a chamber switch | `/setpearl name:base x:12 y:64 z:-5 author:Alex` | Join as Alex before registration |
+| Trigger the switch | `/pull name:base` | `/msg gemini pull` or `/msg gemini pull base` |
+| Upload a design | `/upload file:` and attach the file | Use the dashboard to preview it |
+| Build a design | `/build file:` and attach the file | `!buildSchematic("cabin", "cabin.json")` for a saved design |
+| Buy from multiple villagers | `/trade item:minecraft:bread amount:10 pay:emerald limit:1 continuous:true` | `!trade minecraft:bread 10 emerald 1 true` |
+| Buy every affordable Mending book | `/trade item:enchanted_book[mending=1] amount:all limit:20 continuous:true` | `!trade mending all emerald 20 true` |
+| Harvest and replant | `/farm crop:carrots amount:32 radius:16` | `!farm carrots 32 16` |
+| Mine loaded ore | `/mine ore:diamond amount:3` | `!mine diamond 3` |
+| Predict nearby ore positions | `/mine ore:diamond amount:10 mode:locate` | `!mine diamond 10 locate` |
+| Prioritize a verified prediction | `/mine ore:iron amount:4 mode:seed` | `!mine iron 4 seed` |
+| Predict a structure | `/locate structure:village` | `!locate village` |
+| Stop | `/basic action:stop` | `!stop` |
+
+`/dashboard` opens the agent panel. Choose a page such as `settings`, `logs`, `modes` or `commands`. Use `/control action:status` to check a connection. Other control actions include `connect`, `disconnect`, `restart` and `stop`. Use `/command name:goTo` to open a command form by name. Commands without parameters run immediately.
+
+`/basic` includes inventory, stats, nearby entities and blocks, chest inspection, sleep, stay, follow, travel, equip, consume, crafting, smelting, giving and collecting. Use `target:player:Alex` for follow and `target:12,64,-3` for travel. You can also use the **Commands** forms.
+
+**Minecraft chat.** Set `only_chat_with` to your trusted Minecraft usernames. An empty list accepts commands from everyone. With vanilla Java, use `!farm carrots` or whisper `/msg gemini /farm carrots`. Replace `gemini` with the agent's username. A whisper targets one agent when several are connected. Vanilla servers intercept bare slash commands. To type `/farm carrots` directly on a Paper or Spigot server, install the optional plugin below.
+
+**Chambers.** Select **Set Pearl** while the approved player is online. Use the exact coordinates of the button or hand-operated trapdoor. The agent saves the server, dimension, switch type and approved player name and UUID. Leaving the author blank disables whisper access for that chamber. The old `/pearl` controller command still works for controller-only bindings. Re-register after changing worlds or LAN ports.
+
+The approved player can whisper `/msg gemini pull` for their most recent binding. Add the chamber name to select another. With a nonempty `only_chat_with` list, include that player too. Public messages cannot trigger this action. The server must supply player identity in vanilla whisper metadata. Offline servers can allow impersonation, so use authenticated servers for identity assurance. The controller can also use **Pull**. The agent uses Mineflayer's A* planner, checks line of sight and verifies the switch changed. Teleportation requires a working chamber with a loaded pearl.
+
+**Building.** Attach a file to `/build` for immediate construction. **Upload schematic** and `/upload` save a file up to 8 MiB for later review under **Schematics**. The agent walks, equips items, clicks reachable faces and verifies requested states. Choose a clear site and provide access to upper layers. Unsupported blocks, special interactions and complex redstone may leave a partial build. Check reported coordinates. A failed design request leaves a fallback for review.
+
+By default missing materials pause construction. With `/mode name:cheat enabled:true`, a survival bot missing materials requests creative mode, takes needed block types in empty inventory slots, and requests survival again after the build. The server must grant game-mode permission. A bot already in creative stays in creative. Check its game mode if disconnected during a build. Cheat mode affects other skills too, so turn it off after use.
+
+**Trading and farming.** Trade amounts count offer uses. A two-bread offer used ten times gives twenty bread. The price cap applies per use to the first item. Enchanted books can also cost one ordinary book each. Use `amount:all` for current stock. With `continuous:true` the agent moves to the next merchant and tries up to 32 villagers within 48 blocks. It stops for exhausted supplies, full inventory or unconfirmed results. It does not wait for restocks. Farming sweeps ripe plots row by row, reversing direction after each row. Carry spare planting items and leave inventory space.
+
+**Recovery.** Use **Clear exit** or `/recover` to try moving out. If boxed in, the bot can remove up to two adjacent terrain blocks above a stable floor. Automatic recovery ignores seed searches and trading windows and avoids digging during farming, trading, pearl operation or building. Switch it off with `/mode name:unstuck enabled:false`.
+
+### Local seed predictions
+
+Set `world_seed` under **Settings** to the signed numeric Java seed, keeping every digit. Leave it blank to disable lookups. Save the session to persist changes. Changing worlds requires changing this field. This feature assumes default vanilla Java 1.21.11 generation. Modified generation, older chunks, mined ores and different seeds can give different results.
+
+The agent starts a separate local JVM, waits for vanilla generation and shuts it down after each request. It uses an isolated reference world, the agent's dimension and its current position. Ore prediction reads nine chunks. Mining first checks the predicted block in the connected world and applies the existing mining safety checks. Structure results give X and Z. No server operator rights are needed in your game. The first lookup can take a few minutes. Local caches under `tmp/vanilla-1.21.11/runtime` and session settings contain seed data.
+
+On a fresh install, use Java 21 and put the [official Java 1.21.11 server jar](https://piston-data.mojang.com/v1/objects/64bb6d763bed0a9f1d632ec347938594144943ed/server.jar) in `tmp/vanilla-1.21.11/server.jar`. Read the [Minecraft EULA](https://www.minecraft.net/eula). Only if you agree, create `tmp/vanilla-1.21.11/eula.txt` containing `eula=true`. See [Mojang's server page](https://www.minecraft.net/en-us/download/server). Use a dedicated folder for this disposable server.
+
+Run `node tests/agent/run-modules.js` to test the modules on loopback port 25641. The test harness changes terrain and spawns fixtures in its own test world. It uses a separate directory from the reference world.
+
+### Optional in-game slash commands
+
+With a Java 21 JDK and a Spigot 1.21.11 API jar, run `./services/minecraft-commands/build.ps1 -ApiJar ./tmp/spigot-api.jar` in PowerShell. Copy `tmp/MindcraftCommands.jar` into your Paper or Spigot server's `plugins` directory and restart that server. Set `agent` in `plugins/MindcraftCommands/config.yml` to the bot's username and restart after changing it. The plugin forwards `/farm`, `/trade`, `/mine`, `/pearl name` and `/findstructure` as player whispers. Permission `mindcraft.control` defaults to operators. The agent's chat allowlist and chamber approval also apply.
+
+## Task-only AI
+
+Task-only mode is on by default, including for older sessions without this setting. The five AI buttons are **Farm**, **Build**, **Mine**, **Cut wood** and **Trade**. Minecraft chat and the dashboard recognize English requests such as `harvest wheat`, `build a barn`, `mine 12 iron ore`, `chop 16 oak logs` and `trade with a villager`. Building goes directly to schematic design. Use a specific task button if your wording is missed.
+
+Simple requests such as `stop`, `follow me`, `go to 10 64 -5`, `inventory`, `stay`, `sleep` and `equip iron_sword` run locally. Unrecognized chat is ignored. Direct commands like `!collectBlocks("oak_log", 8)` and saved schematics run without reasoning. A direct `!buildSchematic` without a file uses the design model. Set `only_chat_with` to trusted Minecraft usernames to limit who can request tasks in game.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `task_only_ai` | `true` | Turning it off restores the original unrestricted conversation and background AI behavior and bypasses these task limits. |
+| `ai_requests_per_minute` | `6` | Rolling 60-second allowance per running agent. |
+| `ai_requests_per_task` | `3` | Maximum model calls per task, also subject to `max_commands` for planning turns. |
+
+Set either numeric limit to zero to disable AI tasks. One AI task runs at a time per agent. Failed calls count. Limits reset when the agent process restarts and count Mindcraft model calls, not provider SDK transport retries. During task-only operation greetings, timers, automatic events, embedding selection and memory compaction make no model calls. Memory keeps recent text locally. Speech uses the system voice. Self-prompting goals, generated code and AI vision commands are disabled. Optional language translation still uses the configured translation service.
+
 # Getting Started
 ## Requirements
 
-- [Minecraft Java Edition](https://www.minecraft.net/en-us/store/minecraft-java-bedrock-edition-pc) (up to v1.21.11, recommend v1.21.6)
+- [Minecraft Java Edition](https://www.minecraft.net/en-us/store/minecraft-java-bedrock-edition-pc) (see [Java connections](#java-connections))
 - [Node.js Installed](https://nodejs.org/) (Node v18 or v20 LTS recommended. Node v24+ may cause issues with native dependencies)
 - At least one API key from a supported API provider. See [supported APIs](#model-customization). OpenAI is the default.
 
@@ -125,7 +228,7 @@ When running in docker, if you want the bot to join your local minecraft server,
 "host": "host.docker.internal", // instead of "localhost", to join your local minecraft from inside the docker container
 ```
 
-To connect to an unsupported minecraft version, you can try to use [viaproxy](services/viaproxy/README.md)
+See [Java connections](#java-connections) for the built-in ViaProxy setup.
 
 # Bot Profiles
 

@@ -1,10 +1,11 @@
+import { chooseVersion } from './versions.js';
 import { Server } from 'socket.io';
 import express from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import * as mindcraft from './mindcraft.js';
-import { readFileSync } from 'fs';
+import { readFileSync, promises as fs } from 'fs';
 import { profileDefaults } from '../utils/profiles.js';
 import { startFirehose, resumeFirehose, firehoseInfo, logEvent, firehosePage, savedFirehosePage } from './firehose.js';
 import * as sessions from './sessions.js';
@@ -172,8 +173,9 @@ class AgentConnection {
     }
 }
 
-export function registerAgent(settings) {
+export function registerAgent(settings, stopped = false) {
     let agentConnection = new AgentConnection(settings);
+    agentConnection.stopped = stopped;
     agent_connections[settings.profile.name] = agentConnection;
     if (io) agentsStatusUpdate();
 }
@@ -189,7 +191,7 @@ export function logoutAgent(agentName) {
 export function createMindServer(host_public = false, port = 8080, options = {}) {
     const app = express();
     server = http.createServer(app);
-    io = new Server(server);
+    io = new Server(server, { maxHttpBufferSize: 10 * 1024 * 1024 });
     // options: bots_dir and sessions_dir put the working copy and the saves somewhere else, autosave_ms is how
     // often autosave saves, and agent_control stands in for what starts and stops agent processes
     sessions.setDirs({ bots: options.bots_dir, sessions: options.sessions_dir });
@@ -283,6 +285,7 @@ export function createMindServer(host_public = false, port = 8080, options = {})
     // Socket.io connection handling
     io.on('connection', (socket) => {
         let curAgentName = null;
+        let connectingName = null;
         console.log('Client connected');
 
         agentsStatusUpdate(socket);
@@ -396,6 +399,7 @@ export function createMindServer(host_public = false, port = 8080, options = {})
 
         socket.on('connect-agent-process', (agentName) => {
             if (agent_connections[agentName]) {
+                connectingName = agentName;
                 agent_connections[agentName].socket = socket;
                 agentsStatusUpdate();
             }
@@ -415,10 +419,11 @@ export function createMindServer(host_public = false, port = 8080, options = {})
         });
 
         socket.on('disconnect', () => {
-            if (agent_connections[curAgentName]) {
-                console.log(`Agent ${curAgentName} disconnected`);
-                agent_connections[curAgentName].in_game = false;
-                agent_connections[curAgentName].socket = null;
+            const name = curAgentName ?? connectingName;
+            if (agent_connections[name]?.socket === socket) {
+                console.log(`Agent ${name} disconnected`);
+                agent_connections[name].in_game = false;
+                agent_connections[name].socket = null;
                 agentsStatusUpdate();
             }
             if (agent_listeners.includes(socket)) {
@@ -430,9 +435,15 @@ export function createMindServer(host_public = false, port = 8080, options = {})
         // socket (asking for it took the whole MindServer down): it keeps them for its next start, which is now
         // with {start: true}. A start that comes of this prompts the agent with its first message, if it has one,
         // in place of the word that it was restarted
-        socket.on('set-agent-settings', (agentName, settings, options) => {
+        socket.on('set-agent-settings', (agentName, settings, options, callback) => {
             const agent = agent_connections[agentName];
-            if (!agent) return;
+            if (!agent) return callback?.({ error: 'Agent not found.' });
+            if (session.busy) return callback?.({ error: 'Session is busy.' });
+            // A controller editing a single field must preserve newer changes made by other clients.
+            if (options?.patch) {
+                const profile = { ...agent.settings.profile, ...settings.profile };
+                settings = { ...agent.settings, ...settings, profile };
+            }
             agent.setSettings(settings);
             const first = typeof settings?.init_message === 'string' && settings.init_message.trim() ? settings.init_message : null;
             if (agent.socket) {
@@ -444,22 +455,29 @@ export function createMindServer(host_public = false, port = 8080, options = {})
                 mindcraft.setRestartMessage(agentName, first);
                 mindcraft.startAgent(agentName);
             }
+            callback?.({ success: true, restarting: !!agent.socket || !!options?.start });
         });
 
-        socket.on('restart-agent', (agentName) => {
+        socket.on('restart-agent', (agentName, callback) => {
+            if (!agent_connections[agentName]?.socket) return callback?.({ error: 'Agent is offline.' });
             console.log(`Restarting agent: ${agentName}`);
             // an agent that is not connected has no socket: asking for it took the whole MindServer down
             agent_connections[agentName]?.socket?.emit('restart-agent');
+            callback?.({ success: true });
         });
 
-        socket.on('stop-agent', (agentName) => {
-            if (agent_connections[agentName]) agent_connections[agentName].stopped = true; // kept with the session
+        socket.on('stop-agent', (agentName, callback) => {
+            if (!agent_connections[agentName]) return callback?.({ error: 'Agent not found.' });
+            agent_connections[agentName].stopped = true; // kept with the session
             mindcraft.stopAgent(agentName);
+            callback?.({ success: true });
         });
 
-        socket.on('start-agent', (agentName) => {
-            if (agent_connections[agentName]) agent_connections[agentName].stopped = false;
+        socket.on('start-agent', (agentName, callback) => {
+            if (!agent_connections[agentName]) return callback?.({ error: 'Agent not found.' });
+            agent_connections[agentName].stopped = false;
             mindcraft.startAgent(agentName);
+            callback?.({ success: true });
         });
 
         socket.on('destroy-agent', (agentName) => {
@@ -490,17 +508,24 @@ export function createMindServer(host_public = false, port = 8080, options = {})
             
         });
 
-		socket.on('send-message', (agentName, data) => {
-			if (!agent_connections[agentName]) {
-				console.warn(`Agent ${agentName} not in game, cannot send message via MindServer.`);
-                return;
-			}
-			try {
-                agent_connections[agentName].socket.emit('send-message', data);
-			} catch (error) {
-				console.error('Error: ', error);
-			}
-		});
+        socket.on('game-chat', line => {
+            if (curAgentName && agent_connections[curAgentName]?.socket === socket && typeof line === 'string')
+                io.to('game-chat').emit('game-chat', curAgentName, line.slice(0, 1800));
+        });
+        socket.on('watch-game-chat', () => socket.join('game-chat'));
+        socket.on('game-send', (agentName, payload, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.in_game || !agent.socket) return callback?.({ error: 'Agent offline.' });
+            agent.socket.timeout(5000).emit('game-send', payload, (err, result) =>
+                callback?.(err ? { error: 'No acknowledgement. Check game chat before retrying.' } : result));
+        });
+
+        socket.on('send-message', (agentName, data, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback?.({ error: 'Agent is offline.' });
+            agent.socket.emit('send-message', data);
+            callback?.({ success: true });
+        });
 
         // shows or hides what an agent sees. its camera only runs while frames are asked for, so hiding it frees that
         socket.on('set-view', (agentName, on) => {
@@ -508,6 +533,34 @@ export function createMindServer(host_public = false, port = 8080, options = {})
             if (!agent) return;
             agent.view_on = !!on;
             agentsStatusUpdate();
+        });
+
+        // One snapshot without subscribing to the dashboard's continuous stream.
+        socket.on('get-agent-view', (agentName, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback({ error: 'Agent is offline.' });
+            if (agent.view_pending) return callback({ error: 'Camera busy. Try again.' });
+            agent.view_pending = true;
+            agent.socket.timeout(8000).emit('get-view-frame', (err, view) => {
+                agent.view_pending = false;
+                callback(err ? { error: 'Camera timed out. Try again.' } : view);
+            });
+        });
+
+        socket.on('get-agent-state', (agentName, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback({ error: 'Agent is offline.' });
+            agent.socket.timeout(5000).emit('get-full-state', (err, state) => {
+                callback(err || !state ? { error: 'Agent state unavailable.' } : { state });
+            });
+        });
+
+        socket.on('run-task', (agentName, task, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback?.({ error: 'Agent is offline.' });
+            agent.socket.timeout(720000).emit('run-task', task, (err, res) => {
+                callback?.(err ? { error: 'Task timed out or agent disconnected. Check Logs.' } : res);
+            });
         });
 
         // the commands an agent has, as data, so the page can build a form for each without knowing them
@@ -536,6 +589,138 @@ export function createMindServer(host_public = false, port = 8080, options = {})
             if (!agent?.socket || !agent.in_game) return callback?.({ error: `${agentName} is not in game.` });
             const { from, ...rest } = command ?? {};
             agent.socket.emit('run-command', from || 'ADMIN', rest, (res) => callback?.(res));
+        });
+
+        const isSafeAgentName = (agentName) =>
+            typeof agentName === 'string' &&
+            agentName.length > 0 &&
+            agentName.length <= 32 &&
+            path.basename(agentName) === agentName &&
+            !/[\\/\0]/.test(agentName) &&
+            agentName !== '.' &&
+            agentName !== '..';
+
+        const summarizeSchematic = (sch, compressPhaseToCommands) => {
+            let fills = sch.clearBox ? 1 : 0;
+            let singles = 0;
+            for (const phase of [0, 1, 2, 3]) {
+                const c = compressPhaseToCommands(sch.blocks, phase);
+                fills += c.fills.length;
+                singles += c.singles.length;
+            }
+            return {
+                meta: sch.meta,
+                size: sch.size,
+                totalPlacedBlocks: sch.totalPlacedBlocks,
+                commands: fills + singles,
+                fills,
+                singles,
+                topMaterials: Object.entries(sch.materialCounts || {}).sort((a, b) => b[1] - a[1]).slice(0, 8),
+            };
+        };
+
+        // lists saved schematics for an agent (in bots/<name>/schematics/)
+        socket.on('list-schematics', async (agentName, callback) => {
+            try {
+                if (!isSafeAgentName(agentName)) {
+                    return callback?.({ error: 'Invalid agent name.' });
+                }
+                const dir = path.join(sessions.dirs.bots, agentName, 'schematics');
+                const entries = await fs.readdir(dir).catch(() => []);
+                const files = [];
+                for (const file of entries.filter(f => f.endsWith('.json')).sort().reverse().slice(0, 30)) {
+                    try {
+                        const raw = await fs.readFile(path.join(dir, file), 'utf8');
+                        const parsed = JSON.parse(raw);
+                        const sch = parsed.schematic || parsed;
+                        files.push({
+                            name: file,
+                            title: sch.meta?.title || file.replace(/\.json$/, ''),
+                            category: sch.meta?.category || 'schematic',
+                            style: sch.meta?.style || '',
+                            blocks: sch.totalPlacedBlocks ?? sch.blocks?.length ?? 0,
+                            size: sch.size || null,
+                        });
+                    } catch {
+                        files.push({ name: file, title: file, category: 'json', style: '', blocks: 0, size: null });
+                    }
+                }
+                callback?.({ files });
+            } catch (err) {
+                callback?.({ error: err.message });
+            }
+        });
+
+        // reads a saved schematic JSON file back into the dashboard paste editor
+        socket.on('load-schematic-file', async (agentName, fileName, callback) => {
+            try {
+                if (!isSafeAgentName(agentName)) {
+                    return callback?.({ error: 'Invalid agent name.' });
+                }
+                const safeFile = path.basename(String(fileName || ''));
+                if (!safeFile.endsWith('.json')) return callback?.({ error: 'Invalid schematic filename.' });
+                const content = await fs.readFile(path.join(sessions.dirs.bots, agentName, 'schematics', safeFile), 'utf8');
+                callback?.({ name: safeFile, content });
+            } catch (err) {
+                callback?.({ error: err.message });
+            }
+        });
+
+        // validates and previews pasted/uploaded schematic text or binary NBT before building
+        socket.on('preview-schematic', async (payload, callback) => {
+            try {
+                const { parseAnySchematic } = await import('../agent/building/schematic_parser.js');
+                const { compressPhaseToCommands } = await import('../agent/building/schematic_compiler.js');
+                const sch = await parseAnySchematic(payload?.content, payload?.filename || '', payload?.version || '1.21.11');
+                callback?.({
+                    success: true,
+                    ...summarizeSchematic(sch, compressPhaseToCommands),
+                });
+            } catch (err) {
+                callback?.({ error: err.message });
+            }
+        });
+
+        // uploads, validates, and saves any schematic format to bots/<agent>/schematics/ (works even while offline)
+        socket.on('upload-schematic', async (agentName, payload, callback) => {
+            try {
+                if (!isSafeAgentName(agentName)) {
+                    return callback?.({ error: 'Invalid agent name.' });
+                }
+                const { parseAnySchematic } = await import('../agent/building/schematic_parser.js');
+                const { compressPhaseToCommands } = await import('../agent/building/schematic_compiler.js');
+                const version = payload?.version || agent_connections[agentName]?.settings?.minecraft_version || '1.21.11';
+                const resolvedVersion = version === 'auto' ? '1.21.11' : chooseVersion(version).client;
+                const sch = await parseAnySchematic(payload?.content, payload?.filename || '', resolvedVersion);
+
+                const dir = path.join(sessions.dirs.bots, agentName, 'schematics');
+                await fs.mkdir(dir, { recursive: true });
+                const slug = String(sch.meta?.title || payload?.filename || 'uploaded')
+                    .toLowerCase()
+                    .replace(/\.[^.]+$/, '')
+                    .replace(/[^a-z0-9]+/g, '_')
+                    .replace(/^_+|_+$/g, '')
+                    .slice(0, 40) || 'uploaded';
+                const fileName = `${new Date().toISOString().replace(/[:.]/g, '-')}_${slug}.json`;
+                const savedPath = path.join(dir, fileName);
+                await fs.writeFile(savedPath, JSON.stringify({ schematic: sch }, null, 2), 'utf8');
+
+                callback?.({
+                    success: true,
+                    fileName,
+                    savedPath,
+                    ...summarizeSchematic(sch, compressPhaseToCommands),
+                });
+            } catch (err) {
+                callback?.({ error: err.message });
+            }
+        });
+
+        // sends a pasted/uploaded schematic to an in-game agent to construct immediately
+        socket.on('build-schematic', (agentName, payload, callback) => {
+            const agent = agent_connections[agentName];
+            if (!agent?.socket || !agent.in_game) return callback?.({ error: `${agentName} is not in game.` });
+            agent.socket.emit('build-schematic', payload ?? {}, (res) => callback?.(res));
         });
 
         // switches one of an agent's modes. it is kept in the agent's profile here too, so a restart does not undo it
@@ -667,9 +852,9 @@ export function createMindServer(host_public = false, port = 8080, options = {})
     if (host_public) {
         console.log('Public hosting not supported yet. Using localhost.');
     }
-    const host = 'localhost';
+    const host = '127.0.0.1';
     server.listen(port, host, () => {
-        console.log(`MindServer running at http://localhost:${port}`);
+        console.log(`MindServer running at http://${host}:${port} (http://localhost:${port})`);
     });
 
     return server;

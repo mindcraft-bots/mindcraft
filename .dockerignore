@@ -3,3 +3,9 @@ node_modules
 bots/*/
 !bots/*
 keys.json
+discord.local.json
+.env
+.env.*
+discord-state.json*
+discord-*.log
+tmp/

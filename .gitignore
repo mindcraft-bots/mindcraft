@@ -7,6 +7,13 @@ scratch.js
 bots/**/action-code/**
 bots/**/
 keys.json
+discord.local.json
+.env
+.env.*
+!.env.example
+discord-state.json
+discord-state.json.tmp
+discord-*.log
 claude.md
 human_goals.md
 services/viaproxy/jars/**

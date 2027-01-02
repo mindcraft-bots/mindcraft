@@ -9,7 +9,6 @@ import { plugin as autoEat } from 'mineflayer-auto-eat';
 import plugin from 'mineflayer-armor-manager';
 import { startTickPhase } from './tick.js';
 const armorManager = plugin;
-let mc_version = settings.minecraft_version;
 let mcdata = null;
 let Item = null;
 
@@ -53,16 +52,16 @@ export const WOOL_COLORS = [
 ]
 
 
-export function initBot(username) {
+export function initBot(username, connection = {}) {
     const options = {
         username: username,
-        host: settings.host,
-        port: settings.port,
-        auth: settings.auth,
-        version: mc_version,
+        host: connection.host ?? settings.host,
+        port: connection.port ?? settings.port,
+        auth: connection.auth ?? settings.auth,
+        version: connection.version ?? settings.minecraft_version,
         checkTimeoutInterval: 60000,  // 60s keep-alive check (default 30s) — reduces disconnects on slow servers
     }
-    if (!mc_version || mc_version === "auto") {
+    if (!options.version || options.version === "auto") {
         delete options.version;
     }
     // how many chunks around it the bot asks the server for. The server gives the smaller of this and its own
@@ -72,6 +71,9 @@ export function initBot(username) {
     if (view_distance > 0) options.viewDistance = view_distance;
 
     const bot = createBot(options);
+    bot.mindcraftServer = connection.serverId;
+    bot.targetVersion = connection.targetVersion;
+    if (connection.close) bot.once('end', connection.close);
     // what acts before the pathfinder and the other plugins in a tick: see tick.js
     startTickPhase(bot, 'early');
 
@@ -157,9 +159,8 @@ export function initBot(username) {
 export { isHuntable, isHostile, isNeutral, isHarmless, isBabyPiglin, noteAggro } from '../agent/library/mobs.js';
 
 export function useVersion(version) {
-    mc_version = version;
-    mcdata = minecraftData(mc_version);
-    Item = prismarine_items(mc_version);
+    mcdata = minecraftData(version);
+    Item = prismarine_items(version);
 }
 
 // blocks that don't work with collectBlock, need to be manually collected
@@ -381,7 +382,9 @@ export function getBlockTool(blockName) {
 }
 
 export function makeItem(name, amount=1) {
-    return new Item(getItemId(name), amount);
+    const id = getItemId(name);
+    if (!Number.isInteger(id) || id <= 0) throw new Error('Cannot create an unknown or empty item: ' + name);
+    return new Item(id, amount);
 }
 
 /**

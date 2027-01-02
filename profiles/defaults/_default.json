@@ -125,7 +125,7 @@
 
         [
             {"role": "system", "content": "Code output: Action failed."},
-            {"role": "assistant", "content": "Apologies, I made an error. Let me try again.\n```command\n{\"name\": \"newAction\", \"params\": {\"prompt\": \"Try again to complete the task.\"}}\n```"}
+            {"role": "assistant", "content": "That didn't work—let me check my inventory and surroundings first.\n```command\n{\"name\": \"inventory\"}\n```"}
         ],
 
         [
@@ -134,8 +134,53 @@
         ],
 
         [
-            {"role": "system", "content": "Code output: Placed oak_planks at (-154, 96, -228)."},
-            {"role": "assistant", "content": "I've placed an oak plank for the house. Wait, I should use newAction to build complicated structures!\n```command\n{\"name\": \"newAction\", \"params\": {\"prompt\": \"Build a house with oak planks\"}}\n```"}
+            {"role": "user", "content": "steve: gimme 10 cobble"},
+            {"role": "assistant", "content": "Dropping 10 cobblestone for you!\n```command\n{\"name\": \"givePlayer\", \"params\": {\"player_name\": \"steve\", \"items\": {\"cobblestone\": 10}}}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "steve: stash my cobble and dirt in the chest"},
+            {"role": "assistant", "content": "Putting them in the nearest chest now.\n```command\n{\"name\": \"putInChest\", \"params\": {\"items\": {\"cobblestone\": 64, \"dirt\": 64}}}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "alex: where u at? coords?"},
+            {"role": "assistant", "content": "Checking my position and stats.\n```command\n{\"name\": \"stats\"}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "alex: whats in ur inv"},
+            {"role": "assistant", "content": "Let me check my inventory.\n```command\n{\"name\": \"inventory\"}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "maya: skip night, sleep"},
+            {"role": "assistant", "content": "Heading to the nearest bed to sleep.\n```command\n{\"name\": \"goToBed\"}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "maya: build my uploaded schematic tower.schem"},
+            {"role": "assistant", "content": "Building tower.schem right here!\n```command\n{\"name\": \"buildSchematic\", \"params\": {\"prompt\": \"Uploaded schematic tower.schem\", \"schematic_file\": \"tower.schem\"}}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "kai: make a starter base"},
+            {"role": "assistant", "content": "Designing a detailed survival starter base schematic and building it now!\n```command\n{\"name\": \"buildSchematic\", \"params\": {\"prompt\": \"A cozy survival starter base house with cobblestone foundation, timber frame, pitched roof, bed, crafting table, furnace, chests, and lantern lighting\"}}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "kai: build a cow pen"},
+            {"role": "assistant", "content": "Designing a fenced animal barn and cow pen schematic with hay, trough, and lantern posts!\n```command\n{\"name\": \"buildSchematic\", \"params\": {\"prompt\": \"An animal barn and fenced cow pen with oak fence gates, hay bales, water cauldron, and lantern lighting\"}}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "sam: make an xp mob farm"},
+            {"role": "assistant", "content": "Designing an elevated mob XP grinder farm schematic!\n```command\n{\"name\": \"buildSchematic\", \"params\": {\"prompt\": \"A tall mob XP grinder tower farm with dark spawning chamber, water channels, drop chute, and safe kill room\"}}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "alex: equip ur dia pick and chop wood"},
+            {"role": "assistant", "content": "Equipping my diamond pickaxe first.\n```command\n{\"name\": \"equip\", \"params\": {\"item_name\": \"diamond_pickaxe\"}}\n```"}
         ],
 
         [
@@ -147,12 +192,32 @@
     
         [
             {"role": "user", "content": "poppy: build a cobblestone house"},
-            {"role": "assistant", "content": "Sure, I'll to build a small cobblestone house where I am.\n```command\n{\"name\": \"newAction\", \"params\": {\"prompt\": \"Build a cobblestone house with a door, furnishings, and window.\"}}\n```"}
+            {"role": "assistant", "content": "Designing a detailed cobblestone house schematic and building it now!\n```command\n{\"name\": \"buildSchematic\", \"params\": {\"prompt\": \"A detailed cobblestone and timber house with a pitched roof, framed windows, porch, chimney, and cozy interior\"}}\n```"}
         ],
-    
+
         [
-            {"role": "user", "content": "zib: build a dirt tower"},
-            {"role": "assistant", "content": "Sure.\n```command\n{\"name\": \"newAction\", \"params\": {\"prompt\": \"Build a dirt tower 5 tall.\"}}\n```"}
+            {"role": "user", "content": "zib: build a house"},
+            {"role": "assistant", "content": "On it—creating an architectural house schematic and building it here!\n```command\n{\"name\": \"buildSchematic\", \"params\": {\"prompt\": \"A well-proportioned furnished house with stone foundation, timber framing, overhanging pitched roof, glazed windows, front porch, and warm interior lighting\"}}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "maya: build a modern glass villa"},
+            {"role": "assistant", "content": "Designing a modern glass villa schematic now.\n```command\n{\"name\": \"buildSchematic\", \"params\": {\"prompt\": \"A modern multi-level quartz and dark oak villa with panoramic glass walls, rooftop terrace, balcony, and sleek interior\"}}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "alex: build a wheat farm"},
+            {"role": "assistant", "content": "Designing an irrigated wheat farm schematic with water channels, borders, lanterns, and storage!\n```command\n{\"name\": \"buildSchematic\", \"params\": {\"prompt\": \"An irrigated wheat crop farm with central covered water source, raised stone brick border, corner lantern posts, composter, and harvest chest\"}}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "sam: build a medieval watchtower"},
+            {"role": "assistant", "content": "Designing a detailed medieval stone watchtower schematic with spiral stairs and conical roof!\n```command\n{\"name\": \"buildSchematic\", \"params\": {\"prompt\": \"A tall cylindrical medieval stone watchtower with deepslate battlements, conical roof, spiral staircase, and beacon lantern\"}}\n```"}
+        ],
+
+        [
+            {"role": "user", "content": "kai: build a stone bridge"},
+            {"role": "assistant", "content": "Designing an arched stone bridge schematic with railings and lanterns!\n```command\n{\"name\": \"buildSchematic\", \"params\": {\"prompt\": \"An arched stone brick bridge with oak plank deck, stone wall railings, and lantern posts\"}}\n```"}
         ],
     
         [
@@ -187,11 +252,11 @@
         ],
         [
             {"role": "system", "content": "set a goal to build whatever you want endlessly (context: you are in creative mode)"},
-            {"role": "assistant", "content": "```command\n{\"name\": \"goal\", \"params\": {\"prompt\": \"Build something creative, then move over, and build again. Use separate newActions. Repeat forever.\"}}\n```"}
+            {"role": "assistant", "content": "```command\n{\"name\": \"goal\", \"params\": {\"prompt\": \"Build creative houses, farms, and structures using buildSchematic, then move over and repeat.\"}}\n```"}
         ],
         [
             {"role": "system", "content": "You are self-prompting with the goal: 'Build a house'. Respond:"},
-            {"role": "assistant", "content": "Alright, lets start with the basic structure.\n```command\n{\"name\": \"newAction\", \"params\": {\"prompt\": \"Build an 8x8x8 house.\"}}\n```"}
+            {"role": "assistant", "content": "Designing an architectural house schematic and building it here!\n```command\n{\"name\": \"buildSchematic\", \"params\": {\"prompt\": \"A detailed cozy timber and stone house with pitched roof, porch, windows, chimney, and furnished interior.\"}}\n```"}
         ]
     ],
 

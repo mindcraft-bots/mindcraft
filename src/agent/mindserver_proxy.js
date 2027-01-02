@@ -1,7 +1,9 @@
+import { listenToGame, sendGameLine } from './game_chat.js';
 import { io } from 'socket.io-client';
 import { setSettings } from './settings.js';
 import { getFullState } from './library/full_state.js';
-import { getCommandSpec, buildCommand } from './commands/index.js';
+import { getCommandSpec, buildCommand, backgroundCommands } from './commands/index.js';
+import { taskVerbs } from './task_policy.js';
 
 // agent's individual connection to the mindserver
 // always connect to localhost
@@ -22,7 +24,7 @@ class MindServerProxy {
         if (this.connected) return;
         
         this.name = name;
-        this.socket = io(`http://localhost:${port}`);
+        this.socket = io(`http://127.0.0.1:${port}`);
 
         await new Promise((resolve, reject) => {
             this.socket.on('connect', resolve);
@@ -49,9 +51,15 @@ class MindServerProxy {
 
         this.socket.on('restart-agent', (agentName) => {
             console.log(`Restarting agent: ${agentName}`);
-            this.agent.cleanKill();
+            if (!this.agent?.bot?.entity) process.exit(2);
+            this.agent.cleanKill('Controller requested restart.', 2);
         });
 		
+        this.socket.on('game-send', (payload, callback) => {
+            try { callback?.(sendGameLine(this.agent?.bot, payload)); }
+            catch (err) { callback?.({ error: err.message }); }
+        });
+
         this.socket.on('send-message', (data) => {
             try {
                 this.agent.respondFunc(data.from, data.message);
@@ -85,7 +93,18 @@ class MindServerProxy {
         });
 
         this.socket.on('get-commands', (callback) => {
-            callback(getCommandSpec());
+            callback(getCommandSpec().filter(c => !this.agent.taskPolicy || !backgroundCommands.has('!' + c.name)));
+        });
+
+        this.socket.on('run-task', async ({ kind, detail }, callback) => {
+            if (!Object.hasOwn(taskVerbs, kind) || typeof detail !== 'string' || !detail.trim())
+                return callback({ error: 'Choose a task and provide details.' });
+            try {
+                const result = await this.agent.runTask('ADMIN', kind, taskVerbs[kind] + ' ' + detail.trim());
+                callback({ result: typeof result === 'string' ? result : 'Task ended. See Logs for output.' });
+            } catch (error) {
+                callback({ error: error.message });
+            }
         });
 
         // what the model is shown of the conversation right now: the turns still in context, and the memory the older ones were summarized into
@@ -102,7 +121,7 @@ class MindServerProxy {
         this.socket.on('run-command', async (from, command, callback) => {
             try {
                 const built = buildCommand(command?.name, command?.params);
-                const result = await this.agent.runUserCommand(from, built);
+                const result = await this.agent.runUserCommand(from, built, null, true);
                 callback({ result: result ?? null, error: built.error ?? null });
             } catch (error) {
                 callback({ error: error.message });
@@ -123,6 +142,54 @@ class MindServerProxy {
                 callback(vision ? await vision.getViewFrame() : { status: 'view loading' });
             } catch (error) {
                 callback({ status: `view failed: ${error.message}` });
+            }
+        });
+
+        this.socket.on('build-schematic', async (payload, callback) => {
+            try {
+                if (!this.agent?.bot) return callback?.({ error: 'Agent not ready.' });
+                const { parseAnySchematic } = await import('./building/schematic_parser.js');
+                const { constructSchematicInWorld } = await import('./building/schematic_builder.js');
+                const { promises: fs } = await import('fs');
+                const path = await import('path');
+
+                const schematic = await parseAnySchematic(
+                    payload?.content,
+                    payload?.filename || '',
+                    this.agent.bot.version || '1.21.11'
+                );
+
+                const dir = path.resolve(`./bots/${this.agent.name}/schematics`);
+                await fs.mkdir(dir, { recursive: true });
+                const slug = String(schematic.meta?.title || 'pasted')
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, '_')
+                    .replace(/^_+|_+$/g, '')
+                    .slice(0, 40) || 'pasted';
+                const savedPath = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}_${slug}.json`);
+                await fs.writeFile(savedPath, JSON.stringify({ schematic }, null, 2), 'utf8');
+
+                let buildResult = null;
+                const actionRes = await this.agent.actions.runAction('action:buildSchematic', async () => {
+                    buildResult = await constructSchematicInWorld(this.agent.bot, schematic, {
+                        forcePhysical: !!payload?.forcePhysical,
+                    });
+                }, { timeout: 10 });
+
+                callback?.({
+                    success: !!buildResult?.built,
+                    summary: buildResult?.built
+                        ? `Built "${schematic.meta?.title}" (${schematic.size.x}x${schematic.size.y}x${schematic.size.z}, ${schematic.totalPlacedBlocks} blocks) in ${buildResult.elapsedSec}s.`
+                        : buildResult?.reason || `Build stopped (${buildResult?.interrupted ? 'interrupted' : 'failed'}).`,
+                    meta: schematic.meta,
+                    size: schematic.size,
+                    totalPlacedBlocks: schematic.totalPlacedBlocks,
+                    elapsedSec: buildResult?.elapsedSec,
+                    savedPath,
+                    output: actionRes?.message,
+                });
+            } catch (err) {
+                callback?.({ error: err?.message || String(err) });
             }
         });
 
@@ -193,6 +260,10 @@ class MindServerProxy {
 
     login() {
         this.socket.emit('login-agent', this.agent.name);
+        if (this.chatBot !== this.agent.bot) {
+            this.chatBot = this.agent.bot;
+            listenToGame(this.chatBot, line => this.socket.volatile.emit('game-chat', line));
+        }
     }
 
     shutdown() {

@@ -1,5 +1,4 @@
 import { Vec3 } from 'vec3';
-import { Camera } from "./camera.js";
 import fs from 'fs';
 
 const VIEW_IDLE_MS = 10000; // the view's camera stops this long after the last frame was asked for
@@ -22,15 +21,20 @@ export class VisionInterpreter {
         }, VIEW_IDLE_MS / 2);
     }
 
-    startCamera() {
+    async startCamera() {
+        if (this.camera || this._camera_loading) return;
+        this._camera_loading = true;
         console.log('Starting camera.');
         try {
+            const { Camera } = await import('./camera.js');
             // the view in the page is small, so it sees less far than vision does, for a quarter of the memory
             this.camera = new Camera(this.agent.bot, this.fp, this.allow_vision ? 12 : 6);
             this.camera_error = null;
         } catch (err) {
             this.camera_error = err;
             console.warn('Could not start the camera:', err);
+        } finally {
+            this._camera_loading = false;
         }
     }
 
@@ -46,7 +50,7 @@ export class VisionInterpreter {
      */
     async getViewFrame() {
         this.last_view_request = Date.now();
-        if (!this.camera && !this.camera_error) this.startCamera();
+        if (!this.camera && !this.camera_error) await this.startCamera();
         const error = this.camera_error ?? this.camera?.error;
         if (error) return { status: `view failed: ${error.message ?? error}` };
         if (!this.camera?.ready) return { status: 'view loading' };

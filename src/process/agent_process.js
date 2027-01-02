@@ -52,8 +52,8 @@ export class AgentProcess {
             logoutAgent(this.name);
             
             if (code !== 0 && signal !== 'SIGINT') {
-                // agent must run for at least 10 seconds before restarting
-                if (Date.now() - last_restart < 10000) {
+                // Code 2 is an explicit restart from the controller, not a startup failure.
+                if (code !== 2 && Date.now() - last_restart < 10000) {
                     console.error(`Agent process exited too quickly and will not be restarted.`);
                     return;
                 }

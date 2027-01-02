@@ -41,8 +41,9 @@ export async function serverInfo(ip, port, timeout = 1000, verbose = false) {
             const serverInfo = {
                 host: ip,
                 port,
-                name: response.description.text || 'No description provided.',
+                name: response.description?.text || 'No description provided.',
                 ping: response.latency,
+                protocol: response.version?.protocol,
                 version: numericVersion
             };
 
@@ -105,13 +106,10 @@ export async function findServers(ip, earlyExit = false, timeout = 100) {
  * Gets the MC server info from the host and port.
  * @param {string} host - The host to search for.
  * @param {number} port - The port to search for.
- * @param {string} version - The version to search for.
  * @returns {Promise<Object>} - A Promise that resolves to the server info object.
  */
-export async function getServer(host, port, version) {
+export async function getServer(host, port) {
     let server = null;
-    let serverString = "";
-    let serverVersion = "";
     
     // Search for server
     if (port == -1)
@@ -132,23 +130,6 @@ export async function getServer(host, port, version) {
     // Server not found
     if (server == null) 
         throw new Error(`MC server not found. (Host: ${host}, Port: ${port}) Check the host and port in settings.js, and ensure the server is running and open to public or LAN.`);
-
-    serverString = `(Host: ${server.host}, Port: ${server.port}, Version: ${server.version})`;
-
-    if (version === "auto") 
-        serverVersion = server.version;
-    else
-        serverVersion = version;
-    // Server version unsupported / mismatch
-    const isSupported = mc.supportedVersions.some(v => 
-        serverVersion === v || (serverVersion.startsWith(v) && serverVersion.charAt(v.length) === '.')
-    ); // Checks version or parent version (e.g. if 1.7 is supported then 1.7.2 will be allowed)
-     if (!isSupported)
-        throw new Error(`MC server was found ${serverString}, but version is unsupported. Supported versions are: ${mc.supportedVersions.join(", ")}.`);
-    else if (version !== "auto" && server.version !== version)
-        throw new Error(`MC server was found ${serverString}, but version is incorrect. Expected ${version}, but found ${server.version}. Check the server version in settings.js.`);
-    else
-        console.log(`MC server found. ${serverString}`);
 
     return server;
 }

@@ -1,3 +1,5 @@
+import { prepareConnection } from '../mindcraft/versions.js';
+import { installPull } from './modules/pearl.js';
 import { History } from './history.js';
 import { Coder } from './coder.js';
 import { VisionInterpreter } from './vision/vision_interpreter.js';
@@ -6,10 +8,13 @@ import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
 import { watchAggro, isHostile } from './library/mobs.js';
 import { installReflexes } from './reflexes.js';
-import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands } from './commands/index.js';
+import { containsLegacyCommand, parseLegacyCommand, parseCommandBlock, formatCommand, commandExists, executeCommand, isAction, blacklistCommands, buildCommand } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
+import { routeTask, TaskPolicy, TaskLimit } from './task_policy.js';
+import { parseModuleMessage } from './modules/spec.js';
 import { SelfPrompter } from './self_prompter.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
+import { applyMinecraftHint } from './minecraft_lingo.js';
 import { serverProxy, sendOutputToServer } from './mindserver_proxy.js';
 import settings from './settings.js';
 import { speak } from './speak.js';
@@ -41,6 +46,7 @@ export class Agent {
         this._disconnectHandled = false;
 
         // Initialize components
+        this.taskPolicy = settings.task_only_ai === false ? null : new TaskPolicy(settings);
         this.actions = new ActionManager(this);
         this.prompter = new Prompter(this, settings.profile);
         this.name = (this.prompter.getName() || '').trim();
@@ -68,7 +74,15 @@ export class Agent {
         blacklistCommands(this.blocked_actions);
 
         console.log(this.name, 'logging into minecraft...');
-        this.bot = initBot(this.name);
+        try {
+            const connection = await prepareConnection(settings, this.name);
+            log(this.name, 'Java ' + connection.targetVersion + (connection.close ? ' through local ViaProxy with ' + connection.version : ' direct'));
+            this.bot = initBot(this.name, connection);
+        } catch (err) {
+            log(this.name, 'Connection setup failed. ' + err.message);
+            process.exit(0);
+            return;
+        }
         watchAggro(this.bot);
         installReflexes(this.bot);
         
@@ -79,9 +93,9 @@ export class Agent {
 
             // Log and Analyze
             // handleDisconnection handles logging to console and server
-            const { type } = handleDisconnection(this.name, reason);
+            const { isFatal } = handleDisconnection(this.name, reason);
      
-            process.exit(1);
+            process.exit(this.bot.entity && !isFatal ? 1 : 0);
         };
         
         // Bind events
@@ -111,7 +125,7 @@ export class Agent {
         const spawnTimeout = setTimeout(() => {
             const msg = `Bot has not spawned after ${spawnTimeoutDuration} seconds. Exiting.`;
             log(this.name, msg);
-            process.exit(1);
+            process.exit(0);
         }, spawnTimeoutDuration * 1000);
         this.bot.once('spawn', async () => {
             try {
@@ -160,8 +174,8 @@ export class Agent {
 
                 console.log(this.name, 'received message from', username, ':', message);
 
-                let translation = await handleEnglishTranslation(message);
-                this.gatherMessage(username, translation);
+                let translation = /^[!/]/.test(message) ? message : await handleEnglishTranslation(message);
+                await this.gatherMessage(username, translation);
             } catch (error) {
                 console.error('Error handling message:', error);
             }
@@ -169,7 +183,11 @@ export class Agent {
 
 		this.respondFunc = respondFunc;
 
-        this.bot.on('whisper', respondFunc);
+        installPull(this, settings.only_chat_with);
+        this.bot.on('whisper', (user, text) => {
+            if (/^[!/]?(pull|pearl)(?:\s|$)/i.test(text.trim())) return;
+            return respondFunc(user, text);
+        });
         
         this.bot.on('chat', (username, message, translate) => {
             // the output of another player's command, like "[steve: Set the time to 1000]", looks like chat from them
@@ -203,13 +221,13 @@ export class Agent {
             return eat(...args);
         };
 
-        if (save_data?.self_prompt) {
+        if (!this.taskPolicy && save_data?.self_prompt) {
             if (init_message) {
                 this.history.add('system', init_message);
             }
             await this.self_prompter.handleLoad(save_data.self_prompt, save_data.self_prompting_state);
         }
-        if (save_data?.timers?.length) this.restoreTimers(save_data.timers);
+        if (!this.taskPolicy && save_data?.timers?.length) this.restoreTimers(save_data.timers);
         if (note) this.bot.modes.behavior_log += note + '\n';
         if (init_message) {
             await this.handleMessage('system', init_message, 2);
@@ -247,18 +265,15 @@ export class Agent {
             return false;
         }
 
-        let used_command = false;
-        if (max_responses === null) {
-            max_responses = settings.max_commands === -1 ? Infinity : settings.max_commands;
-        }
-        if (max_responses === -1) {
-            max_responses = Infinity;
-        }
-
         const self_prompt = source === 'system' || source === this.name;
         const from_other_bot = serverProxy.isOtherAgent(source);
 
         if (!self_prompt && !from_other_bot) { // from a player, who can type commands the old way, like !stop
+            const direct = parseModuleMessage(message);
+            if (direct) {
+                await this.runUserCommand(source, direct.error ? direct : buildCommand(direct.name, direct.params));
+                return true;
+            }
             const user_command_name = containsLegacyCommand(message);
             if (user_command_name) {
                 if (!commandExists(user_command_name)) {
@@ -270,11 +285,54 @@ export class Agent {
             }
         }
 
-        // Now translate the message
-        message = await handleEnglishTranslation(message);
-        console.log('received message from', source, ':', message);
+        if (this.taskPolicy) {
+            if (self_prompt || from_other_bot) return false;
+            const route = routeTask(message, source, this.name);
+            if (!route) return false;
+            if (route.name) {
+                await this.runUserCommand(source, buildCommand(route.name, route.params));
+                return true;
+            }
+            return this.runTask(source, route.task, message);
+        }
+        return this.answer(source, await handleEnglishTranslation(message), max_responses);
+    }
 
-        const checkInterrupt = () => this.self_prompter.shouldInterrupt(self_prompt) || this.shut_up;
+    async runTask(source, kind, message) {
+        this.shut_up = false;
+        const work = async () => {
+            // The schematic designer already uses a model. Skip the extra planning turn.
+            if (kind === 'building') {
+                const command = buildCommand('buildSchematic', { prompt: message });
+                if (command.error) throw new TaskLimit(command.error);
+                return this.executeUserCommand(source, command);
+            }
+            return this.answer(source, message);
+        };
+        try {
+            return await (this.taskPolicy ? this.taskPolicy.run(kind, work) : work());
+        } catch (err) {
+            if (!(err instanceof TaskLimit)) throw err;
+            this.routeResponse(source, err.message);
+            return err.message;
+        }
+    }
+
+    async answer(source, message, max_responses=null) {
+        let used_command = false;
+        let lastResult;
+        max_responses ??= settings.max_commands ?? -1;
+        if (max_responses === -1) max_responses = Infinity;
+        if (this.taskPolicy) max_responses = Math.min(max_responses, this.taskPolicy.perTask);
+        const self_prompt = source === 'system' || source === this.name;
+        const from_other_bot = serverProxy.isOtherAgent(source);
+        console.log('received message from', source, ':', message);
+        if (!self_prompt && !from_other_bot) {
+            message = applyMinecraftHint(message);
+        }
+
+        const checkInterrupt = () => this.self_prompter.shouldInterrupt(self_prompt) || this.shut_up ||
+            (this.taskPolicy && !this.taskPolicy.current());
         
         let behavior_log = this.bot.modes.flushBehaviorLog().trim();
         if (behavior_log.length > 0) {
@@ -306,6 +364,7 @@ export class Agent {
                 this.prompting--;
             }
 
+            if (checkInterrupt()) break;
             console.log(`${this.name} full response to ${source}: ""${res}""`);
 
             if (res.trim().length === 0) {
@@ -321,6 +380,7 @@ export class Agent {
                 const pre_message = res.substring(0, command.start).trim();
 
                 if (command.error) {
+                    lastResult = command.error;
                     // a hallucinated command, bad JSON or wrong params: the model gets the error and tries again
                     console.warn('Agent wrote a bad command:', command.error);
                     if (pre_message.length > 0)
@@ -335,6 +395,7 @@ export class Agent {
                 this.routeResponse(source, pre_message, command);
 
                 let execute_res = await executeCommand(this, command);
+                lastResult = execute_res;
                 const command_name = command.commandName;
 
                 console.log('Agent executed:', command_name, 'and got:', execute_res);
@@ -344,8 +405,13 @@ export class Agent {
                     await this.history.add('system', execute_res);
                 else
                     break;
+                if (this.taskPolicy && (i + 1 >= max_responses || command_name === '!buildSchematic')) {
+                    this.routeResponse(source, execute_res);
+                    break;
+                }
             }
             else { // conversation response
+                lastResult = res;
                 this.routeResponse(source, res);
                 await this.history.add(this.name, res);
                 break;
@@ -355,7 +421,7 @@ export class Agent {
         }
         this.history.save();
 
-        return used_command;
+        return this.taskPolicy ? lastResult : used_command;
     }
 
     /**
@@ -365,7 +431,18 @@ export class Agent {
      * @param {string} message - what they wrote, if they typed it. Defaults to a newAction's prompt.
      * @returns {Promise<string | undefined>} what the command reported.
      */
-    async runUserCommand(source, command, message = null) {
+    async runUserCommand(source, command, message = null, controller = false) {
+        if (!controller && ['!setPearl', '!pearl', '!pull', '!recover'].includes(command.commandName))
+            return 'Use the private controller, or whisper pull from the registered player.';
+        if (this.taskPolicy) {
+            if (command.commandName === '!buildSchematic' && !command.params.schematic_file?.trim())
+                return this.runTask(source, 'building', command.params.prompt);
+            if (['!stop', '!stfu'].includes(command.commandName)) this.taskPolicy.cancel();
+        }
+        return this.executeUserCommand(source, command, message);
+    }
+
+    async executeUserCommand(source, command, message = null) {
         if (command.error) {
             this.routeResponse(source, command.error);
             return command.error;
@@ -421,7 +498,7 @@ export class Agent {
         }
         else {
             if (settings.speak) {
-                speak(to_translate, this.prompter.profile.speak_model);
+                speak(to_translate, this.taskPolicy ? 'system' : this.prompter.profile.speak_model);
             }
             if (settings.chat_ingame) {
                 const limit = settings.max_ingame_chat_chars;
@@ -552,6 +629,7 @@ export class Agent {
      * nothing is.
      */
     gatherMessage(source, message) {
+        if (this.taskPolicy || parseModuleMessage(message)) return this.handleMessage(source, message);
         const cooldown = settings.listen_cooldown ?? 1000;
         if (!(cooldown > 0) || containsLegacyCommand(message)) return this.handleMessage(source, message);
         this.player_messages.push({ source, message });

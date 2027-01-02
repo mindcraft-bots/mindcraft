@@ -1,6 +1,15 @@
 import * as skills from '../library/skills.js';
+import { modules } from '../modules/spec.js';
+import { farm } from '../modules/farm.js';
+import { trade } from '../modules/trade.js';
+import { recover } from '../modules/recovery.js';
+import { pearl, setPearl, pull } from '../modules/pearl.js';
+import { mine, locateStructure } from '../modules/mining.js';
+import * as world from '../library/world.js';
 import settings from '../settings.js';
 import { serverProxy } from '../mindserver_proxy.js';
+import { designHouseSchematic, loadSchematicFromFile } from '../building/schematic_designer.js';
+import { constructSchematicInWorld, chooseSiteOrientation } from '../building/schematic_builder.js';
 import { resolveTarget, findTarget, CHEST, FURNACE, BED, ATTACKED, VILLAGER, USED_ON, DESTINATION, LOOKED_AT, FOLLOWED } from './target.js';
 
 function runAsAction (actionFn, resume = false, timeout = -1) {
@@ -34,6 +43,20 @@ async function forEachItem(agent, items, fn) {
 }
 
 export const actionsList = [
+    ...Object.entries({ pearl, setPearl, pull, recover, trade, farm, mine, locateStructure }).map(([name, execute]) => ({
+        name: '!' + name,
+        ...modules[name],
+        operatorOnly: ['pearl', 'setPearl', 'pull', 'recover', 'locateStructure'].includes(name),
+        perform: runAsAction(async (agent, ...args) => {
+            try {
+                const result = await execute(agent, ...args);
+                if (result) skills.log(agent.bot, result);
+            } catch (err) {
+                console.warn(name + ' stopped:', err.message);
+                skills.log(agent.bot, name + ' stopped: ' + err.message);
+            }
+        }, false, 10),
+    })),
     {
         name: '!newAction',
         description: 'Perform new and unknown custom behaviors that are not available as a command.', 
@@ -506,6 +529,42 @@ export const actionsList = [
         perform: runAsAction(async (agent) => {
             await skills.goToSurface(agent.bot);
         })
+    },
+    {
+        name: '!buildSchematic',
+        description: 'Design a structure or build a saved schematic with inventory items. Checks every requested block state.',
+        params: {
+            'prompt': { type: 'string', description: 'What to design and build, e.g. "cozy medieval timber house", "irrigated wheat and carrot farm", "stone watchtower with spiral stairs", or "arched stone bridge".' },
+            'schematic_file': { type: 'string', description: 'Optional saved schematic filename (.json, .schem, .litematic, .schematic, .mcfunction) to build directly.', optional: true, default: '' }
+        },
+        perform: runAsAction(async (agent, prompt, schematic_file) => {
+            const bot = agent.bot;
+            let schematic;
+            let savedPath = '';
+            if (schematic_file && schematic_file.trim()) {
+                schematic = await loadSchematicFromFile(schematic_file.trim(), bot.version || '1.21.11', agent.name);
+            } else {
+                const preferredEntrance = chooseSiteOrientation(bot);
+                agent.taskPolicy?.spend();
+                const designed = await designHouseSchematic(prompt, {
+                    agentName: agent.name,
+                    model: agent.prompter?.code_model,
+                    version: bot.version || '1.21.11',
+                    biome: world.getBiomeName(bot),
+                    gamemode: bot.game?.gameMode,
+                    preferredEntrance,
+                    forceEntrance: preferredEntrance,
+                });
+                if (designed.usedFallback) {
+                    skills.log(bot, 'The model could not design this build. Review the saved fallback in Schematics before building.');
+                    return;
+                }
+                schematic = designed.schematic;
+                savedPath = designed.filePath;
+                skills.log(bot, `Designed schematic "${schematic.meta.title}" (${schematic.meta.category}, ${schematic.meta.style}, ${schematic.totalPlacedBlocks} blocks)${savedPath ? ` -> ${savedPath}` : ''}.`);
+            }
+            if (!bot.interrupt_code) await constructSchematicInWorld(bot, schematic);
+        }, false, 10)
     },
     {
         name: '!useOn',

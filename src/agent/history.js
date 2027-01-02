@@ -35,6 +35,12 @@ export class History {
     }
 
     async summarizeMemories(turns) {
+        if (this.agent.taskPolicy) {
+            const recent = turns.map(t => t.role + ': ' + t.content).join('\n');
+            this.memory = this.max_memory_chars > 0
+                ? [this.memory, recent].filter(Boolean).join('\n').slice(-this.max_memory_chars) : '';
+            return;
+        }
         console.log("Storing memories...");
         const new_memory = await this.agent.prompter.promptMemSaving(turns);
         if (!new_memory || new_memory.trim().length === 0) {
